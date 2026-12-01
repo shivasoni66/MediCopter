@@ -12,9 +12,19 @@ services:
         value: production
       - key: DEVICE_ID
         value: MEDICOPTER-01
+      - key: DB_CONNECT_TIMEOUT_MS
+        value: 15000
+      - key: DB_RECONNECT_INTERVAL_MS
+        value: 15000
+      - key: BATTERY_CELL_COUNT
+        sync: false
       - key: MONGODB_URI
         sync: false
       - key: DEVICE_TOKEN
+        sync: false
+      - key: OPERATOR_TOKEN
+        sync: false
+      - key: OPERATOR_SESSION_SECRET
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false

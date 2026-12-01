@@ -697,10 +697,14 @@
                     return;
                 }
 
+                const battCellsRaw = document.getElementById('set-battery-cells')?.value || '';
+                const batteryCellCount = battCellsRaw ? Number(battCellsRaw) : null;
+
                 hasCenteredOnHardwareGps = false;
                 telemetry.saveSettings({
                     droneName: document.getElementById('set-drone-name').value.trim() || 'MEDICOPTER',
                     droneId: document.getElementById('set-drone-id').value.trim() || 'MEDICOPTER-01',
+                    batteryCellCount,
                     apiBaseUrl: apiUrl,
                     socketUrl: socketUrl || apiUrl,
                     wsEndpoint: socketUrl || apiUrl,
@@ -753,6 +757,47 @@
                     ? 'text-[12px] font-semibold text-[#16A34A] mt-1.5'
                     : 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
             });
+
+            const loginBtn = document.getElementById('btn-operator-login');
+            const logoutBtn = document.getElementById('btn-operator-logout');
+            if (loginBtn) {
+                loginBtn.addEventListener('click', async () => {
+                    const tokenInput = document.getElementById('set-operator-token');
+                    const authFb = document.getElementById('operator-auth-feedback');
+                    const apiInput = document.getElementById('set-api-url').value.trim() || document.getElementById('set-ws-url').value.trim();
+                    loginBtn.disabled = true;
+                    loginBtn.textContent = 'Signing in...';
+                    if (authFb) {
+                        authFb.textContent = 'Verifying operator credentials...';
+                        authFb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
+                    }
+                    const res = await telemetry.loginOperator(tokenInput ? tokenInput.value : '', apiInput);
+                    loginBtn.disabled = false;
+                    loginBtn.textContent = 'Sign In';
+                    if (res.ok) {
+                        if (tokenInput) tokenInput.value = '';
+                        if (authFb) {
+                            authFb.textContent = `Session active${res.expiresAt ? ' (expires ' + new Date(res.expiresAt).toLocaleTimeString() + ')' : ''}.`;
+                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                        }
+                    } else if (authFb) {
+                        authFb.textContent = res.error || 'Operator authentication failed.';
+                        authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                    }
+                });
+            }
+            if (logoutBtn) {
+                logoutBtn.addEventListener('click', () => {
+                    telemetry.logoutOperator();
+                    const tokenInput = document.getElementById('set-operator-token');
+                    const authFb = document.getElementById('operator-auth-feedback');
+                    if (tokenInput) tokenInput.value = '';
+                    if (authFb) {
+                        authFb.textContent = 'Signed out. Operator session cleared.';
+                        authFb.className = 'text-[12px] font-medium text-[#64748B] mt-1.5';
+                    }
+                });
+            }
 
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {

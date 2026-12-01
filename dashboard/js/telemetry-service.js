@@ -12,13 +12,17 @@
     'use strict';
 
     const SETTINGS_KEY = 'medicopter_settings_v6';
+    const OPERATOR_SESSION_KEY = 'medicopter_operator_session_v1';
     const MISSIONS_KEY = 'medicopter_missions_v1';
     const FLIGHTS_KEY = 'medicopter_flights_v2';
     const STALE_THRESHOLD_MS = 3500;
     const SUBSYSTEM_STALE_MS = 5000;
     const CONNECT_TIMEOUT_MS = 6000;
     const UINT16_MAX = 65535;
-    const MIN_PLAUSIBLE_BATT_V = 3.0;
+    const MIN_CELL_VOLTS = 3.0;
+    const MAX_CELL_VOLTS = 4.4;
+    const MIN_MULTICELL_PLAUSIBLE_BATT_V = 6.0;
+    const MIN_PLAUSIBLE_BATT_V = MIN_MULTICELL_PLAUSIBLE_BATT_V;
     const MAX_PLAUSIBLE_BATT_V = 60.0;
     const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
@@ -42,6 +46,7 @@
         homeLat: null,
         homeLng: null,
         geofenceRadiusM: null,
+        batteryCellCount: null,
         units: 'metric',
         mapDefaultLayer: 'satellite',
         followDroneDefault: true,
@@ -108,23 +113,103 @@
 
     function parseCellVoltagesMv(rawCells) {
         if (!Array.isArray(rawCells) || !rawCells.length) {
-            return { cellSumV: null, validCellsMv: [], hasUnavailableCells: false };
+            return { cellSumV: null, validCellsMv: [], hasUnavailableCells: false, allCellsPlausible: false };
         }
         let sumMv = 0;
         const validCellsMv = [];
         let hasUnavailableCells = false;
+        let allCellsPlausible = true;
         for (const raw of rawCells) {
             if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw >= UINT16_MAX) {
                 hasUnavailableCells = true;
                 continue;
             }
-            sumMv += raw;
-            validCellsMv.push(Math.round(raw));
+            const mv = Math.round(raw);
+            if (mv < 2500 || mv > 4450) {
+                allCellsPlausible = false;
+            }
+            sumMv += mv;
+            validCellsMv.push(mv);
         }
         return {
             cellSumV: validCellsMv.length > 0 ? +(sumMv / 1000).toFixed(2) : null,
             validCellsMv,
-            hasUnavailableCells
+            hasUnavailableCells,
+            allCellsPlausible: validCellsMv.length > 0 && allCellsPlausible
+        };
+    }
+
+    function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource }) {
+        const validCfgCells =
+            Number.isInteger(configuredCellCount) && configuredCellCount >= 1 && configuredCellCount <= 12
+                ? configuredCellCount
+                : null;
+        const hasCellArray = parsedCells.cellSumV !== null && parsedCells.validCellsMv.length > 0;
+        const verifiedCellCount =
+            validCfgCells || (parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible ? parsedCells.validCellsMv.length : null);
+
+        const minPackV = verifiedCellCount
+            ? +(Math.max(verifiedCellCount === 1 ? MIN_CELL_VOLTS : MIN_MULTICELL_PLAUSIBLE_BATT_V, verifiedCellCount * MIN_CELL_VOLTS)).toFixed(2)
+            : MIN_MULTICELL_PLAUSIBLE_BATT_V;
+        const maxPackV = verifiedCellCount
+            ? +(Math.min(MAX_PLAUSIBLE_BATT_V, verifiedCellCount * MAX_CELL_VOLTS)).toFixed(2)
+            : MAX_PLAUSIBLE_BATT_V;
+
+        function isPlausibleCandidate(v, fromCells) {
+            if (v === null || !Number.isFinite(v)) return { ok: false, reason: 'Voltage missing or non-finite' };
+            if (fromCells && validCfgCells && parsedCells.validCellsMv.length !== validCfgCells) {
+                return { ok: false, reason: `Reported ${parsedCells.validCellsMv.length} cells does not match ${validCfgCells}S pack` };
+            }
+            if (fromCells && !parsedCells.allCellsPlausible) {
+                return { ok: false, reason: 'Individual cell voltage outside 2.50-4.45 V' };
+            }
+            if (v < minPackV || v > maxPackV) {
+                const label = verifiedCellCount ? `${verifiedCellCount}S (${minPackV.toFixed(1)}-${maxPackV.toFixed(1)} V)` : `multi-cell >= ${minPackV.toFixed(1)} V`;
+                return { ok: false, reason: `Reading ${v.toFixed(2)} V outside ${label}` };
+            }
+            return { ok: true, reason: null };
+        }
+
+        let candidateV = null;
+        let candidateVSource = rawSource || null;
+        let selectedFromCells = false;
+
+        if (hasCellArray && isPlausibleCandidate(parsedCells.cellSumV, true).ok) {
+            candidateV = parsedCells.cellSumV;
+            candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+            selectedFromCells = true;
+        } else if (scalarRawV !== null && rawVoltageValid !== false && isPlausibleCandidate(scalarRawV, false).ok) {
+            candidateV = +scalarRawV.toFixed(2);
+            candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+        } else if (hasCellArray && parsedCells.cellSumV > 0) {
+            candidateV = parsedCells.cellSumV;
+            candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+            selectedFromCells = true;
+        } else if (scalarRawV !== null && scalarRawV > 0) {
+            candidateV = +scalarRawV.toFixed(2);
+            candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+        }
+
+        let isValidVoltage = false;
+        let reason = null;
+        if (candidateV !== null) {
+            if (rawVoltageValid === false) {
+                reason = `Bridge flagged voltage reading (${candidateV.toFixed(2)} V) implausible`;
+            } else {
+                const check = isPlausibleCandidate(candidateV, selectedFromCells);
+                isValidVoltage = check.ok;
+                reason = check.reason;
+            }
+        }
+
+        return {
+            candidateV,
+            candidateVSource,
+            isValidVoltage,
+            isImplausibleLowVoltage: candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV <= MAX_PLAUSIBLE_BATT_V,
+            verifiedCellCount,
+            packConfigured: Boolean(validCfgCells),
+            voltageValidationReason: reason
         };
     }
 
@@ -214,6 +299,25 @@
         } catch (_) {}
     }
 
+    function safeSessionGet(key, fallback) {
+        try {
+            if (typeof sessionStorage === 'undefined') return fallback;
+            const raw = sessionStorage.getItem(key);
+            return raw ? JSON.parse(raw) : fallback;
+        } catch (_) {
+            return fallback;
+        }
+    }
+
+    function safeSessionSet(key, val) {
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                if (val === null) sessionStorage.removeItem(key);
+                else sessionStorage.setItem(key, JSON.stringify(val));
+            }
+        } catch (_) {}
+    }
+
     function sanitizeSettings(raw) {
         const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
         const hLat = validFiniteNumber(merged.homeLat === '' || merged.homeLat === null ? null : Number(merged.homeLat), -90, 90);
@@ -221,6 +325,12 @@
         const geoR = validFiniteNumber(merged.geofenceRadiusM === '' || merged.geofenceRadiusM === null ? null : Number(merged.geofenceRadiusM), 10, 50000);
         const apiBaseUrl = String(merged.apiBaseUrl || '').trim().replace(/\/+$/, '');
         const socketUrl = String(merged.socketUrl || merged.wsEndpoint || '').trim().replace(/\/+$/, '');
+        const rawBattCells = merged.batteryCellCount === '' || merged.batteryCellCount === null || merged.batteryCellCount === undefined
+            ? null
+            : Math.round(Number(merged.batteryCellCount));
+        const batteryCellCount = rawBattCells !== null && Number.isInteger(rawBattCells) && rawBattCells >= 1 && rawBattCells <= 12
+            ? rawBattCells
+            : null;
         return {
             droneName: String(merged.droneName || 'MEDICOPTER').trim() || 'MEDICOPTER',
             droneId: String(merged.droneId || 'MEDICOPTER-01').trim() || 'MEDICOPTER-01',
@@ -231,6 +341,7 @@
             homeLat: hLat !== null && hLng !== null ? hLat : null,
             homeLng: hLat !== null && hLng !== null ? hLng : null,
             geofenceRadiusM: geoR,
+            batteryCellCount,
             units: merged.units === 'imperial' ? 'imperial' : 'metric',
             mapDefaultLayer: merged.mapDefaultLayer === 'standard' ? 'standard' : 'satellite',
             followDroneDefault: merged.followDroneDefault !== false,
@@ -258,6 +369,12 @@
             this.deviceWsOpen = false;
             this.connectionState = this._getResolvedSocketUrl() ? 'connecting' : 'disconnected';
             this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
+
+            const savedOpSession = safeSessionGet(OPERATOR_SESSION_KEY, null);
+            this._operatorToken = options.operatorToken || (savedOpSession && savedOpSession.token) || '';
+            this.operatorSessionExpiresAt = (savedOpSession && savedOpSession.expiresAt) || null;
+            this.operatorAuthenticated = Boolean(this._operatorToken);
+            this.operatorAuthRequired = false;
 
             this._alertSeq = 1;
             const hasBackend = Boolean(this._getResolvedApiUrl());
@@ -522,21 +639,14 @@
                 a.read = true;
                 this._emit();
             }
-            const apiUrl = this._getResolvedApiUrl();
-            if (apiUrl && this._fetch && !String(id).startsWith('LOCAL-')) {
-                try {
-                    const res = await this._fetch(`${apiUrl}/api/alerts/${encodeURIComponent(id)}/read`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' }
-                    });
-                    if (res.ok) {
-                        const data = await res.json();
-                        if (data && data.alert) {
-                            this._upsertRemoteAlert(data.alert);
-                            this._emit();
-                        }
-                    }
-                } catch (_) {}
+            if (!String(id).startsWith('LOCAL-')) {
+                const res = await this._apiRequest(`/api/alerts/${encodeURIComponent(id)}/read`, {
+                    method: 'PATCH'
+                });
+                if (res.ok && res.data && res.data.alert) {
+                    this._upsertRemoteAlert(res.data.alert);
+                    this._emit();
+                }
             }
         }
 
@@ -544,12 +654,9 @@
             const unreadRemote = this.state.alerts.filter((a) => !a.read && !String(a.id).startsWith('LOCAL-'));
             this.state.alerts.forEach((a) => { a.read = true; });
             this._emit();
-            const apiUrl = this._getResolvedApiUrl();
-            if (apiUrl && this._fetch) {
-                unreadRemote.forEach((a) => {
-                    this._fetch(`${apiUrl}/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => {});
-                });
-            }
+            unreadRemote.forEach((a) => {
+                this._apiRequest(`/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => {});
+            });
         }
 
         clearLogs() {
@@ -583,20 +690,96 @@
             this.reconnect('');
         }
 
+        _getOperatorAuthToken() {
+            return String(this._operatorToken || '').trim();
+        }
+
+        async loginOperator(rawToken, apiUrlOverride = '') {
+            const tokenInput = String(rawToken || '').trim();
+            const apiUrl = normalizeHttpBaseUrl(apiUrlOverride || this._getResolvedApiUrl() || this._getResolvedSocketUrl());
+            if (!apiUrl || !this._fetch) {
+                return { ok: false, error: 'Configure a valid Backend API Base URL first.' };
+            }
+            if (!tokenInput) {
+                return { ok: false, error: 'Enter an operator access token.' };
+            }
+            try {
+                const res = await this._fetch(`${apiUrl}/api/auth/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ token: tokenInput })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.sessionToken) {
+                    return {
+                        ok: false,
+                        status: res.status,
+                        error: data.error || `Authentication failed (HTTP ${res.status})`
+                    };
+                }
+                this._operatorToken = data.sessionToken;
+                this.operatorSessionExpiresAt = data.expiresAt || null;
+                this.operatorAuthenticated = true;
+                this.operatorAuthRequired = false;
+                safeSessionSet(OPERATOR_SESSION_KEY, {
+                    token: data.sessionToken,
+                    expiresAt: data.expiresAt || null
+                });
+                this._addLog('Auth', 'Operator session authenticated cleanly.');
+                this._emit();
+                if (this._getResolvedSocketUrl()) {
+                    this._startBackendConnection();
+                } else {
+                    await this._hydrateFromBackendRest();
+                }
+                return { ok: true, expiresAt: data.expiresAt || null };
+            } catch (err) {
+                return { ok: false, error: err.message || 'Network error authenticating operator.' };
+            }
+        }
+
+        logoutOperator() {
+            this._operatorToken = '';
+            this.operatorSessionExpiresAt = null;
+            this.operatorAuthenticated = false;
+            this.operatorAuthRequired = Boolean(this._getResolvedApiUrl());
+            safeSessionSet(OPERATOR_SESSION_KEY, null);
+            this._stopBackendConnection();
+            this.backendConnected = false;
+            this.socketStatusLabel = 'DISCONNECTED';
+            this.connectionError = 'Operator signed out. Sign in under Settings to access live telemetry and controls.';
+            this._addLog('Auth', 'Operator session signed out.');
+            this._emit();
+        }
+
         async _apiRequest(path, options = {}) {
             const apiUrl = this._getResolvedApiUrl();
             if (!apiUrl || !this._fetch) {
                 return { ok: false, unconfigured: true, error: 'Backend API Base URL not configured.' };
             }
+            const opToken = this._getOperatorAuthToken();
+            const headers = {
+                'Content-Type': 'application/json',
+                ...(opToken ? { Authorization: `Bearer ${opToken}` } : {}),
+                ...(options.headers || {})
+            };
             const res = await this._fetch(`${apiUrl}${path}`, {
                 ...options,
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...(options.headers || {})
-                }
+                headers
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
+                if (res.status === 401) {
+                    this.operatorAuthenticated = false;
+                    this.operatorAuthRequired = true;
+                    this.connectionError = data.error || 'Operator authentication required — sign in under Settings.';
+                    if (data.code === 'OPERATOR_SESSION_EXPIRED' || data.code === 'OPERATOR_AUTH_INVALID') {
+                        this._operatorToken = '';
+                        this.operatorSessionExpiresAt = null;
+                        safeSessionSet(OPERATOR_SESSION_KEY, null);
+                    }
+                    this._emit();
+                }
                 return {
                     ok: false,
                     status: res.status,
@@ -999,10 +1182,12 @@
                     }, 4000);
 
                     try {
+                        const opToken = this._getOperatorAuthToken();
                         testSock = this._socketFactory(socketTarget, {
                             transports: ['websocket', 'polling'],
                             reconnection: false,
-                            timeout: 3500
+                            timeout: 3500,
+                            ...(opToken ? { auth: { token: opToken } } : {})
                         });
                         testSock.on('connect', () => {
                             done({
@@ -1075,12 +1260,14 @@
             }
 
             try {
+                const opToken = this._getOperatorAuthToken();
                 const sock = this._socketFactory(socketUrl, {
                     transports: ['websocket', 'polling'],
                     reconnection: true,
                     reconnectionDelay: 1500,
                     reconnectionDelayMax: 15000,
-                    timeout: CONNECT_TIMEOUT_MS
+                    timeout: CONNECT_TIMEOUT_MS,
+                    ...(opToken ? { auth: { token: opToken } } : {})
                 });
                 this.socket = sock;
                 this.ws = {
@@ -1261,6 +1448,9 @@
             s.voltage = snapIn.voltage ?? null;
             s.voltageStatus = snapIn.voltageStatus || 'unavailable';
             s.voltageRawRejected = snapIn.voltageRawRejected ?? null;
+            s.voltageValidationReason = snapIn.voltageValidationReason ?? null;
+            s.verifiedCellCount = snapIn.verifiedCellCount ?? null;
+            s.packConfigured = Boolean(snapIn.packConfigured);
             s.voltageSource = snapIn.voltageSource || 'N/A';
             s.validCellsMv = Array.isArray(snapIn.validCellsMv) ? [...snapIn.validCellsMv] : [];
             if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
@@ -1351,24 +1541,23 @@
                     ? p.voltage
                     : null;
 
-            let candidateV = null;
-            let candidateVSource = typeof p.voltageSource === 'string' && p.voltageSource.trim() ? p.voltageSource.trim() : null;
-            if (parsedCells.cellSumV !== null && parsedCells.cellSumV >= MIN_PLAUSIBLE_BATT_V && parsedCells.cellSumV <= MAX_PLAUSIBLE_BATT_V) {
-                candidateV = parsedCells.cellSumV;
-                candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
-            } else if (scalarRawV !== null && scalarRawV >= MIN_PLAUSIBLE_BATT_V && scalarRawV <= MAX_PLAUSIBLE_BATT_V && p.voltageValid !== false) {
-                candidateV = +scalarRawV.toFixed(2);
-                candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
-            } else if (parsedCells.cellSumV !== null && parsedCells.cellSumV > 0) {
-                candidateV = parsedCells.cellSumV;
-                candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
-            } else if (scalarRawV !== null && scalarRawV > 0) {
-                candidateV = +scalarRawV.toFixed(2);
-                candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
-            }
-
-            const isValidVoltage = candidateV !== null && candidateV >= MIN_PLAUSIBLE_BATT_V && candidateV <= MAX_PLAUSIBLE_BATT_V && p.voltageValid !== false;
-            const isImplausibleLowVoltage = candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV < MAX_PLAUSIBLE_BATT_V;
+            const rawSource = typeof p.voltageSource === 'string' && p.voltageSource.trim() ? p.voltageSource.trim() : null;
+            const battEval = evaluateBatteryVoltage({
+                parsedCells,
+                scalarRawV,
+                rawVoltageValid: p.voltageValid,
+                configuredCellCount: this.settings.batteryCellCount,
+                rawSource
+            });
+            const {
+                candidateV,
+                candidateVSource,
+                isValidVoltage,
+                isImplausibleLowVoltage,
+                verifiedCellCount,
+                packConfigured,
+                voltageValidationReason
+            } = battEval;
             const currentAmps = validFiniteNumber(p.currentAmps, 0, 500);
             const batteryPct = validFiniteNumber(p.batteryPct, 0, 100);
             const remainingCapacityMah = validFiniteNumber(p.remainingCapacityMah, 0, 200000);
@@ -1471,11 +1660,14 @@
             s.yaw = yaw !== null ? Math.round(yaw) : null;
 
             const hasFreshValidVolt = s.voltage !== null && s.voltageStatus === 'valid' && this.lastBattVoltAt !== null && (now - this.lastBattVoltAt <= SUBSYSTEM_STALE_MS);
+            s.verifiedCellCount = verifiedCellCount ?? this.settings.batteryCellCount ?? null;
+            s.packConfigured = packConfigured || Boolean(this.settings.batteryCellCount);
             if (isValidVoltage) {
                 const voltAge = validFiniteNumber(p.battVoltAgeMs, 0, 600000);
                 s.voltage = candidateV;
                 s.voltageStatus = 'valid';
                 s.voltageRawRejected = null;
+                s.voltageValidationReason = null;
                 s.voltageSource = candidateVSource || 'MAVLink';
                 s.validCellsMv = parsedCells.validCellsMv;
                 this.lastBattVoltAt = voltAge !== null ? now - voltAge : now;
@@ -1486,6 +1678,7 @@
                     s.voltage = null;
                     s.voltageStatus = 'invalid';
                     s.voltageRawRejected = candidateV;
+                    s.voltageValidationReason = voltageValidationReason;
                     s.voltageSource = candidateVSource || 'MAVLink';
                     s.validCellsMv = [];
                     this.lastBattVoltAt = voltAge !== null ? now - voltAge : now;
@@ -1493,16 +1686,18 @@
                         'invalid_battery_voltage',
                         'warning',
                         'Invalid Battery Voltage Reading',
-                        `Pixhawk reported implausible voltage (${candidateV.toFixed(1)} V). Check power module.`,
+                        `${voltageValidationReason || `Pixhawk reported implausible voltage (${candidateV.toFixed(2)} V)`}. Check power module.`,
                         'Battery & Power Module'
                     );
                 } else {
                     s.voltageRawRejected = candidateV;
+                    s.voltageValidationReason = voltageValidationReason;
                 }
             } else if (!hasFreshValidVolt && ('voltage' in p || 'voltages' in p || 'batteryVoltagesMv' in p)) {
                 s.voltage = null;
                 s.voltageStatus = 'unavailable';
                 s.voltageRawRejected = null;
+                s.voltageValidationReason = null;
                 s.validCellsMv = [];
             }
 
@@ -1883,7 +2078,18 @@
                 else flightStageLabel = stage ? stage.label : s.flightMode;
             }
 
-            const batteryReady = !isStale && s.voltage !== null && s.voltageStatus === 'valid';
+            const cfgCells = this.settings.batteryCellCount;
+            const snapVoltageValid =
+                !isStale &&
+                s.voltage !== null &&
+                s.voltageStatus === 'valid' &&
+                (!cfgCells || (s.voltage >= cfgCells * MIN_CELL_VOLTS && s.voltage <= cfgCells * MAX_CELL_VOLTS));
+            const effectiveVoltageStatus = isStale
+                ? 'unavailable'
+                : s.voltageStatus === 'valid' && !snapVoltageValid
+                ? 'invalid'
+                : s.voltageStatus;
+            const batteryReady = !isStale && snapVoltageValid && effectiveVoltageStatus === 'valid';
             const autonomousReady = Boolean(hasHeartbeat && gpsQuality.autonomousReady && batteryReady);
             const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
 
@@ -1947,9 +2153,12 @@
                 groundSpeed: !isStale ? s.groundSpeed : null,
                 groundSpeedKmh: !isStale && s.groundSpeed !== null ? +(s.groundSpeed * 3.6).toFixed(1) : null,
                 batteryPct: !isStale ? s.batteryPct : null,
-                voltage: !isStale && s.voltageStatus === 'valid' ? s.voltage : null,
-                voltageStatus: isStale ? 'unavailable' : s.voltageStatus,
-                voltageRawRejected: !isStale ? s.voltageRawRejected : null,
+                voltage: batteryReady ? s.voltage : null,
+                voltageStatus: effectiveVoltageStatus,
+                voltageRawRejected: !isStale ? (effectiveVoltageStatus === 'invalid' && s.voltageRawRejected === null ? s.voltage : s.voltageRawRejected) : null,
+                voltageValidationReason: !isStale ? s.voltageValidationReason : null,
+                verifiedCellCount: !isStale ? (s.verifiedCellCount ?? cfgCells ?? null) : (cfgCells ?? null),
+                packConfigured: Boolean(s.packConfigured || cfgCells),
                 voltageSource: !isStale ? s.voltageSource : 'N/A',
                 validCellsMv: !isStale ? [...s.validCellsMv] : [],
                 currentAmps: !isStale ? s.currentAmps : null,
@@ -1987,13 +2196,16 @@
                     telemetry: {
                         heartbeatFresh: hasHeartbeat,
                         batteryReady,
-                        batteryVoltageStatus: isStale ? 'unavailable' : s.voltageStatus,
+                        batteryVoltageStatus: effectiveVoltageStatus,
                         gpsModuleConnected: gpsQuality.moduleStatus,
                         gpsPositionQuality: gpsQuality.qualityLabel,
                         gpsFreshness: gpsQuality.freshness,
                         autonomousReady
                     }
                 },
+                operatorAuthenticated: this.operatorAuthenticated,
+                operatorAuthRequired: this.operatorAuthRequired,
+                operatorSessionExpiresAt: this.operatorSessionExpiresAt,
                 missions: this.missions.map((m) => ({ ...m })),
                 activeMissionId: this.activeMissionId,
                 activeMission: this._getActiveMission(),

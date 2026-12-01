@@ -2,6 +2,7 @@
 
 const { Server } = require('socket.io');
 const { normalizeOrigin } = require('../config/environment');
+const { extractSocketCredential, verifyOperatorCredential } = require('../middleware/operator-auth');
 const { createLogger } = require('../utils/logger');
 
 const log = createLogger('dashboard-socket');
@@ -23,6 +24,20 @@ function createDashboardSocket({ httpServer, config, telemetryService, emitter }
         },
         pingTimeout: 20000,
         pingInterval: 25000
+    });
+
+    io.use((socket, next) => {
+        const cred = extractSocketCredential(socket);
+        const result = verifyOperatorCredential(cred, config);
+        if (!result.ok) {
+            log.warn('Rejected unauthenticated dashboard Socket.IO handshake', {
+                socketId: socket.id,
+                code: result.code
+            });
+            return next(new Error(result.error));
+        }
+        socket.data.operatorAuth = result;
+        return next();
     });
 
     const events = [

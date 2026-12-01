@@ -19,10 +19,12 @@ const { createMissionController } = require('./src/controllers/mission.controlle
 const { createFlightController } = require('./src/controllers/flight.controller');
 const { createAlertController } = require('./src/controllers/alert.controller');
 const { createHealthRoutes } = require('./src/routes/health.routes');
+const { createAuthRoutes } = require('./src/routes/auth.routes');
 const { createTelemetryRoutes } = require('./src/routes/telemetry.routes');
 const { createMissionsRoutes } = require('./src/routes/missions.routes');
 const { createFlightsRoutes } = require('./src/routes/flights.routes');
 const { createAlertsRoutes } = require('./src/routes/alerts.routes');
+const { createRequireOperatorAuth } = require('./src/middleware/operator-auth');
 const { requireDatabase, notFoundHandler, errorHandler } = require('./src/middleware/error-handler');
 const { createLogger } = require('./src/utils/logger');
 
@@ -76,7 +78,7 @@ function createBackendApp(configOverrides = {}) {
                 return callback(new Error(`CORS: Origin '${clean}' not allowed`));
             },
             methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-            allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+            allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'x-operator-token'],
             maxAge: 600
         })
     );
@@ -94,6 +96,7 @@ function createBackendApp(configOverrides = {}) {
     app.use('/api', apiLimiter);
 
     const requireDb = requireDatabase(dbManager);
+    const requireOperatorAuth = createRequireOperatorAuth(config);
     const telemetryController = createTelemetryController({ config, telemetryService });
     const missionController = createMissionController({ config, emitter });
     const flightController = createFlightController({ flightService });
@@ -106,16 +109,19 @@ function createBackendApp(configOverrides = {}) {
             version: '1.0.0',
             health: '/health',
             apiHealth: '/api/health',
+            readiness: '/health/ready',
+            authStatus: '/api/auth/status',
             deviceWebSocket: '/device',
             dashboardSocketIo: '/socket.io'
         });
     });
 
     app.use('/', createHealthRoutes({ dbManager, telemetryService }));
-    app.use('/api', createTelemetryRoutes({ telemetryController }));
-    app.use('/api/missions', createMissionsRoutes({ missionController, requireDb }));
-    app.use('/api/flights', createFlightsRoutes({ flightController, requireDb }));
-    app.use('/api/alerts', createAlertsRoutes({ alertController, requireDb }));
+    app.use('/api/auth', createAuthRoutes({ config }));
+    app.use('/api', createTelemetryRoutes({ telemetryController, requireOperatorAuth }));
+    app.use('/api/missions', createMissionsRoutes({ missionController, requireDb, requireOperatorAuth }));
+    app.use('/api/flights', createFlightsRoutes({ flightController, requireDb, requireOperatorAuth }));
+    app.use('/api/alerts', createAlertsRoutes({ alertController, requireDb, requireOperatorAuth }));
 
     // Telemetry-only safety policy: block command submission routes explicitly
     app.post('/api/commands', (_req, res) => {

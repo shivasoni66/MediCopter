@@ -13,8 +13,13 @@ const { createBackendApp } = require('../server');
 const fixtures = require('../../tests/fixtures/hardware-packets');
 
 const TEST_DEVICE_TOKEN = 'test-only-token-a9b8c7d6e5f40123456789abcdef0123456789abcdef';
+const TEST_OPERATOR_TOKEN = 'test-operator-token-f1e2d3c4b5a69876543210fedcba9876543210';
+const TEST_OP_SESSION_SECRET = 'test-op-session-secret-00112233445566778899aabbccddeeff';
 const TEST_DEVICE_ID = 'MEDICOPTER-01';
 const TEST_ORIGIN = 'http://localhost:8787';
+
+const { createDatabaseManager } = require('../src/config/database');
+const { validateAndNormalizeTelemetry } = require('../src/utils/telemetry-validator');
 
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,11 +116,12 @@ function connectDeviceWs(url, headers = {}) {
     });
 }
 
-function connectDashboardSocket(baseUrl, origin = TEST_ORIGIN) {
+function connectDashboardSocket(baseUrl, origin = TEST_ORIGIN, token = TEST_OPERATOR_TOKEN) {
     return new Promise((resolve, reject) => {
         const sock = ioClient(baseUrl, {
             transports: ['websocket', 'polling'],
             extraHeaders: origin ? { Origin: origin } : {},
+            auth: token ? { token } : undefined,
             reconnection: true,
             reconnectionDelay: 150
         });
@@ -142,6 +148,67 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
     process.env.LOG_LEVEL = 'silent';
 
     // -------------------------------------------------------------------------
+    // PART 0: Pack-Aware Battery Validator & DB Background Reconnect Unit Checks
+    // -------------------------------------------------------------------------
+    {
+        const v301 = validateAndNormalizeTelemetry({
+            timestampMs: 12000,
+            armed: false,
+            flightMode: 'ALT_HOLD',
+            voltage: 3.01,
+            voltageValid: true,
+            batteryPct: 99,
+            gpsFix: '3D Fix',
+            satellites: 10,
+            hdop: 0.9,
+            lat: 23.183,
+            lng: 77.301
+        }, TEST_DEVICE_ID, { batteryCellCount: null });
+        assert.strictEqual(v301.ok, true);
+        assert.strictEqual(v301.normalized.isValidVoltage, false, '3.01 V bench reading must be rejected without 1S config');
+        assert.strictEqual(v301.normalized.isImplausibleLowVoltage, true);
+
+        const v505 = validateAndNormalizeTelemetry({
+            timestampMs: 12100,
+            voltage: 5.05,
+            voltageValid: true
+        }, TEST_DEVICE_ID, { batteryCellCount: null });
+        assert.strictEqual(v505.normalized.isValidVoltage, false, '5.05 V USB rail reading must be rejected');
+
+        const v3sOn4s = validateAndNormalizeTelemetry({
+            timestampMs: 12200,
+            voltage: 10.5,
+            voltageValid: true
+        }, TEST_DEVICE_ID, { batteryCellCount: 4 });
+        assert.strictEqual(v3sOn4s.normalized.isValidVoltage, false, '10.5 V must fail configured 4S pack (12.0-17.6V)');
+
+        const v4sCells = validateAndNormalizeTelemetry({
+            timestampMs: 12300,
+            voltages: [3850, 3860, 3840, 3850, 65535, 65535]
+        }, TEST_DEVICE_ID, { batteryCellCount: 4 });
+        assert.strictEqual(v4sCells.normalized.isValidVoltage, true);
+        assert.strictEqual(v4sCells.normalized.candidateV, 15.4);
+
+        const unitDbPort = await getFreePort();
+        const dbRec = createDatabaseManager({
+            nodeEnv: 'production',
+            mongodbUri: `mongodb://127.0.0.1:${unitDbPort}/reconn_test`,
+            dbConnectTimeoutMs: 250,
+            dbReconnectIntervalMs: 1200,
+            enableDbReconnect: true
+        });
+        const okConn = await dbRec.connect();
+        assert.strictEqual(okConn, false);
+        const stAfterFail = dbRec.getStatus();
+        assert.strictEqual(stAfterFail.connected, false);
+        assert.strictEqual(stAfterFail.ready, false);
+        assert.strictEqual(stAfterFail.reconnectScheduled, true, 'Background reconnect timer must be scheduled after DB failure');
+        await dbRec.disconnect();
+        assert.strictEqual(dbRec.getStatus().reconnectScheduled, false);
+        console.log('[PASS] 0. Pack-aware battery validator (3.01V / 5V / 4S bounds) & DB reconnect scheduler');
+    }
+
+    // -------------------------------------------------------------------------
     // PART 1: MongoDB Connection Failure & Unreachable Database Behavior
     // -------------------------------------------------------------------------
     const deadDbPort = await getFreePort();
@@ -151,6 +218,8 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         mongodbUri: `mongodb://127.0.0.1:${deadDbPort}/fail_db`,
         dbConnectTimeoutMs: 500,
         deviceToken: TEST_DEVICE_TOKEN,
+        operatorToken: TEST_OPERATOR_TOKEN,
+        operatorSessionSecret: TEST_OP_SESSION_SECRET,
         defaultDeviceId: TEST_DEVICE_ID,
         allowedOrigins: [TEST_ORIGIN]
     });
@@ -162,6 +231,7 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(hRes.status, 200);
         const hBody = await hRes.json();
         assert.strictEqual(hBody.status, 'degraded');
+        assert.strictEqual(hBody.ready, false);
         assert.strictEqual(hBody.database.connected, false);
         assert.strictEqual(hBody.database.status, 'unavailable');
 
@@ -172,14 +242,21 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
 
         const strictRes = await fetch(`${failBase}/health?strict=true`);
         assert.strictEqual(strictRes.status, 503);
+        const readyFailRes = await fetch(`${failBase}/health/ready`);
+        assert.strictEqual(readyFailRes.status, 503);
 
+        // Protected routes must reject unauthenticated callers before DB check (401)
+        const unauthFailRes = await fetch(`${failBase}/api/missions`);
+        assert.strictEqual(unauthFailRes.status, 401);
+
+        const opHdr = { 'x-operator-token': TEST_OPERATOR_TOKEN };
         for (const p of ['/api/missions', '/api/flights', '/api/alerts']) {
-            const res = await fetch(`${failBase}${p}`);
+            const res = await fetch(`${failBase}${p}`, { headers: opHdr });
             assert.strictEqual(res.status, 503, `${p} must return 503 when MongoDB is unavailable`);
             const errJson = await res.json();
             assert.strictEqual(errJson.code, 'DB_UNAVAILABLE');
         }
-        console.log('[PASS] 1. Health & MongoDB connection failure reported cleanly (503 on DB routes)');
+        console.log('[PASS] 1. Health/readiness (/health/ready -> 503) & MongoDB connection failure reported cleanly');
     } finally {
         await failServer.stop();
     }
@@ -193,6 +270,8 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         nodeEnv: 'test',
         mongodbUri: mongo.uri,
         deviceToken: TEST_DEVICE_TOKEN,
+        operatorToken: TEST_OPERATOR_TOKEN,
+        operatorSessionSecret: TEST_OP_SESSION_SECRET,
         defaultDeviceId: TEST_DEVICE_ID,
         allowedOrigins: [TEST_ORIGIN],
         staleThresholdMs: 700,
@@ -204,21 +283,48 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
     const wsDeviceUrl = `ws://127.0.0.1:${port}/device`;
 
     try {
-        // 2. Express health + Disconnected initial device status + CORS checks
+        // 2. Express health/readiness + Operator API Auth Enforcement + Disconnected device + CORS checks
         const health = await (await fetch(`${baseUrl}/api/health`)).json();
         assert.strictEqual(health.ok, true);
+        assert.strictEqual(health.ready, true);
         assert.strictEqual(health.status, 'ok');
         assert.strictEqual(health.database.connected, true);
+        const readyOkRes = await fetch(`${baseUrl}/health/ready`);
+        assert.strictEqual(readyOkRes.status, 200);
 
-        const devStatusInit = await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`)).json();
+        // Operator auth: missing / wrong / DEVICE_TOKEN cross-use MUST all fail (401)
+        for (const p of ['/api/missions', '/api/alerts', '/api/flights', '/api/telemetry/latest', '/api/telemetry/history', '/api/devices']) {
+            const unauth = await fetch(`${baseUrl}${p}`);
+            assert.strictEqual(unauth.status, 401, `${p} must require operator authentication`);
+        }
+        const wrongOp = await fetch(`${baseUrl}/api/missions`, { headers: { Authorization: 'Bearer wrong-secret' } });
+        assert.strictEqual(wrongOp.status, 401);
+        const crossTokenLogin = await fetch(`${baseUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: TEST_DEVICE_TOKEN })
+        });
+        assert.strictEqual(crossTokenLogin.status, 401, 'DEVICE_TOKEN must NEVER authenticate operator sessions');
+
+        const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: TEST_OPERATOR_TOKEN })
+        });
+        assert.strictEqual(opLoginRes.status, 200);
+        const { sessionToken } = await opLoginRes.json();
+        assert.ok(sessionToken && sessionToken.startsWith('v1.'));
+        const opAuthHeaders = { Authorization: `Bearer ${sessionToken}` };
+
+        const devStatusInit = await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`, { headers: opAuthHeaders })).json();
         assert.strictEqual(devStatusInit.device.connectionState, 'disconnected');
         assert.strictEqual(devStatusInit.device.wsConnected, false);
 
         const disallowedOriginRes = await fetch(`${baseUrl}/api/devices`, {
-            headers: { Origin: 'https://evil-origin.example' }
+            headers: { Origin: 'https://evil-origin.example', ...opAuthHeaders }
         });
         assert.strictEqual(disallowedOriginRes.status, 403, 'Disallowed CORS origin must be rejected');
-        console.log('[PASS] 2. Express /health, /api/health, initial disconnected device, and CORS restriction');
+        console.log('[PASS] 2. Health/readiness, Operator API Auth (401/session/device-token separation), and CORS');
 
         // 3. Invalid Device Auth rejected before WS upgrade (401 / 403)
         await assert.rejects(
@@ -235,19 +341,24 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         );
         console.log('[PASS] 3. Invalid/missing device token rejected (401) and unauthorized deviceId blocked (403)');
 
-        // 4. Dashboard Socket.IO connect + Telemetry-only Command Lock check
-        const { sock: dashSock, events: dashEvents } = await connectDashboardSocket(baseUrl);
+        // 4. Dashboard Socket.IO auth check + connect + Telemetry-only Command Lock check
+        await assert.rejects(() => connectDashboardSocket(baseUrl, TEST_ORIGIN, ''));
+        const { sock: dashSock, events: dashEvents } = await connectDashboardSocket(baseUrl, TEST_ORIGIN, sessionToken);
         await waitForEvent(dashEvents, 'device:status', (d) => d.connectionState === 'disconnected');
 
         dashSock.emit('command', { command: 'TAKEOFF' });
         const ack = await waitForEvent(dashEvents, 'command:ack');
         assert.strictEqual(ack.accepted, false);
 
-        const cmdApiRes = await fetch(`${baseUrl}/api/commands`, { method: 'POST', body: JSON.stringify({ command: 'ARM' }), headers: { 'Content-Type': 'application/json' } });
+        const cmdApiRes = await fetch(`${baseUrl}/api/commands`, {
+            method: 'POST',
+            body: JSON.stringify({ command: 'ARM' }),
+            headers: { 'Content-Type': 'application/json', ...opAuthHeaders }
+        });
         assert.strictEqual(cmdApiRes.status, 403);
-        console.log('[PASS] 4. Dashboard Socket.IO connected & telemetry-only command lock verified');
+        console.log('[PASS] 4. Dashboard Socket.IO operator auth & telemetry-only command lock verified');
 
-        // 5. Device WebSocket Authenticated Connection + Valid / Missing GPS / Missing Battery / Null RPM / Invalid Packets
+        // 5. Device WebSocket Authenticated Connection + Valid / Missing GPS / 3.01V rejection / Missing Battery / Null RPM
         const { ws: devWs1, messages: devMsgs1 } = await connectDeviceWs(wsDeviceUrl, {
             'x-device-token': TEST_DEVICE_TOKEN,
             'x-device-id': TEST_DEVICE_ID
@@ -259,7 +370,7 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         devWs1.send(JSON.stringify({ timestampMs: 1000, lat: 199.5, lng: 77.3, batteryPct: 250 }));
         await delay(120);
         assert.ok(devMsgs1.some((m) => m.ack && m.ack.accepted === false));
-        let latest = (await (await fetch(`${baseUrl}/api/telemetry/latest`)).json()).telemetry;
+        let latest = (await (await fetch(`${baseUrl}/api/telemetry/latest`, { headers: opAuthHeaders })).json()).telemetry;
         assert.strictEqual(latest.packetCount, 0, 'Invalid packets must not increment packetCount');
 
         // 5b. Pixhawk heartbeat with No Fix + (0,0) null-island guard + missing battery + null RPM
@@ -272,10 +383,27 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(noFixUpd.batteryPct, null);
         assert.strictEqual(noFixUpd.rpm, null);
 
-        // 5c. Observed poor GPS + 0.1V implausible battery voltage w/ 99% batteryPct + 160° -> SSE
+        // 5c. Bench 3.01 V false-valid guard with good GPS -> MUST reject voltage and block autonomousReady
+        dashEvents.length = 0;
+        devWs1.send(JSON.stringify({
+            ...fixtures.observedBenchPoorGpsInvalidBatt,
+            deviceId: TEST_DEVICE_ID,
+            satellites: 10,
+            hdop: 0.9,
+            voltage: 3.01,
+            voltageValid: true,
+            batteryPct: 99
+        }));
+        const volt301Upd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltageStatus === 'invalid');
+        assert.strictEqual(volt301Upd.voltage, null);
+        assert.strictEqual(volt301Upd.voltageRawRejected, 3.01);
+        assert.strictEqual(volt301Upd.health.telemetry.batteryReady, false);
+        assert.strictEqual(volt301Upd.health.telemetry.autonomousReady, false);
+
+        // 5d. Observed poor GPS + 0.1V implausible battery voltage w/ 99% batteryPct + 160° -> SSE
         dashEvents.length = 0;
         devWs1.send(JSON.stringify({ ...fixtures.observedBenchPoorGpsInvalidBatt, deviceId: TEST_DEVICE_ID }));
-        const benchUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.flightMode === 'ALT_HOLD');
+        const benchUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.gpsQuality && t.gpsQuality.qualityLevel === 'poor');
         assert.strictEqual(benchUpd.flightStageLabel, 'Grounded / Disarmed');
         assert.strictEqual(benchUpd.headingCompass, 'SSE');
         assert.strictEqual(benchUpd.voltage, null);
@@ -284,20 +412,21 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(benchUpd.gpsQuality.qualityLevel, 'poor');
         assert.strictEqual(benchUpd.rpm, null);
 
-        // 5d. Valid BATTERY_STATUS.voltages[] + Improved GPS -> Good Quality & Autonomous Ready
+        // 5e. Valid BATTERY_STATUS.voltages[] + Improved GPS -> Good Quality & Autonomous Ready
         dashEvents.length = 0;
         devWs1.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID }));
         const goodUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltage === 15.4);
         assert.strictEqual(goodUpd.voltageStatus, 'valid');
+        assert.strictEqual(goodUpd.health.telemetry.batteryReady, true);
         assert.strictEqual(goodUpd.health.telemetry.autonomousReady, true);
-        console.log('[PASS] 5. Authenticated /device WS, invalid packet rejection, missing GPS/battery, null RPM & Socket.IO broadcast');
+        console.log('[PASS] 5. Authenticated /device WS, 3.01V rejection, missing GPS/battery, null RPM & Socket.IO');
 
         // 6. Stale Telemetry (> 700ms configured threshold)
         dashEvents.length = 0;
         const staleEvt = await waitForEvent(dashEvents, 'telemetry:stale', () => true, 2500);
         assert.strictEqual(staleEvt.deviceId, TEST_DEVICE_ID);
         await waitForEvent(dashEvents, 'alert:new', (a) => a.alert && a.alert.condKey === 'telemetry_stale');
-        const devStale = (await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`)).json()).device;
+        const devStale = (await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`, { headers: opAuthHeaders })).json()).device;
         assert.strictEqual(devStale.stale, true);
         assert.strictEqual(devStale.connectionState, 'stale');
         console.log('[PASS] 6. Stale telemetry detection, Socket.IO telemetry:stale & alert:new');
@@ -321,14 +450,14 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         dashEvents.length = 0;
         const badMissionRes = await fetch(`${baseUrl}/api/missions`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...opAuthHeaders },
             body: JSON.stringify({ title: '', lat: 999, lng: 77 })
         });
         assert.strictEqual(badMissionRes.status, 400);
 
         const createMisRes = await fetch(`${baseUrl}/api/missions`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...opAuthHeaders },
             body: JSON.stringify({
                 title: 'Emergency Insulin Dispatch',
                 destinationName: 'Bhopal Trauma Center',
@@ -343,12 +472,12 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(createdMission.storageType, 'MongoDB Atlas');
         await waitForEvent(dashEvents, 'mission:update', (m) => m.action === 'created' && m.mission.id === createdMission.id);
 
-        const listMissions = await (await fetch(`${baseUrl}/api/missions`)).json();
+        const listMissions = await (await fetch(`${baseUrl}/api/missions`, { headers: opAuthHeaders })).json();
         assert.strictEqual(listMissions.missions.length, 1);
 
         const putRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...opAuthHeaders },
             body: JSON.stringify({ title: 'Emergency Blood Dispatch', priority: 'Urgent' })
         });
         assert.strictEqual(putRes.status, 200);
@@ -363,27 +492,27 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(fltEvt.flight.storageType, 'MongoDB Atlas');
         assert.strictEqual(fltEvt.flight.missionCode, createdMission.id);
 
-        const flightsRes = await (await fetch(`${baseUrl}/api/flights`)).json();
+        const flightsRes = await (await fetch(`${baseUrl}/api/flights`, { headers: opAuthHeaders })).json();
         assert.strictEqual(flightsRes.flights.length, 1);
-        const oneFlightRes = await fetch(`${baseUrl}/api/flights/${fltEvt.flight.flightId}`);
+        const oneFlightRes = await fetch(`${baseUrl}/api/flights/${fltEvt.flight.flightId}`, { headers: opAuthHeaders });
         assert.strictEqual(oneFlightRes.status, 200);
         console.log('[PASS] 8 & 9. Mission CRUD (400/201/200) + Flight history MongoDB persistence & flight:completed');
 
         // Delete mission cleanup test
-        const delRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, { method: 'DELETE' });
+        const delRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, { method: 'DELETE', headers: opAuthHeaders });
         assert.strictEqual(delRes.status, 200);
-        const missingMisRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`);
+        const missingMisRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, { headers: opAuthHeaders });
         assert.strictEqual(missingMisRes.status, 404);
 
         // 10. Alert Persistence + PATCH /api/alerts/:id/read + Sampled Telemetry History
-        const alertsJson = await (await fetch(`${baseUrl}/api/alerts`)).json();
+        const alertsJson = await (await fetch(`${baseUrl}/api/alerts`, { headers: opAuthHeaders })).json();
         assert.ok(alertsJson.alerts.length >= 1, 'Expected persisted MongoDB alerts');
         const unreadTarget = alertsJson.alerts[0];
-        const readRes = await fetch(`${baseUrl}/api/alerts/${unreadTarget.id}/read`, { method: 'PATCH' });
+        const readRes = await fetch(`${baseUrl}/api/alerts/${unreadTarget.id}/read`, { method: 'PATCH', headers: opAuthHeaders });
         assert.strictEqual(readRes.status, 200);
         assert.strictEqual((await readRes.json()).alert.read, true);
 
-        const histRes = await (await fetch(`${baseUrl}/api/telemetry/history?limit=10`)).json();
+        const histRes = await (await fetch(`${baseUrl}/api/telemetry/history?limit=10`, { headers: opAuthHeaders })).json();
         assert.ok(histRes.count >= 1, 'Expected sampled telemetry history record');
         console.log('[PASS] 10. Alert MongoDB persistence, PATCH /read & sampled telemetry history');
 

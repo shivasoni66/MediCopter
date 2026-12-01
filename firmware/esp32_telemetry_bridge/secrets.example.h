@@ -10,6 +10,9 @@
 
 // 2. Render Cloud Backend Connection & Device Auth
 // Generate a strong random token: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+#ifndef BRIDGE_MODE
+#define BRIDGE_MODE         BRIDGE_MODE_CLOUD
+#endif
 #define DEVICE_ID           "MEDICOPTER-01"
 #define DEVICE_TOKEN        "REPLACE_WITH_STRONG_64_CHAR_HEX_TOKEN"
 #define BACKEND_WS_HOST     "YOUR_BACKEND.onrender.com"

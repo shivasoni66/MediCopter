@@ -8,11 +8,20 @@
 // Transport Mode Selection
 // - BRIDGE_MODE_CLOUD (1): Outbound TLS WebSocket client -> wss://<BACKEND_HOST>:443/device (Render production)
 // - BRIDGE_MODE_LOCAL (2): Local WebSocket server on port 8765 (optional LAN dev mode)
+#ifndef BRIDGE_MODE_CLOUD
 #define BRIDGE_MODE_CLOUD       1
+#endif
+#ifndef BRIDGE_MODE_LOCAL
 #define BRIDGE_MODE_LOCAL       2
+#endif
 
 #ifndef BRIDGE_MODE
 #define BRIDGE_MODE             BRIDGE_MODE_CLOUD
+#endif
+
+// Optional confirmed LiPo cell count (e.g. 3 or 4). Set to 0 if unconfirmed (enforces >= 6.0V multi-cell floor).
+#ifndef BATTERY_CELL_COUNT
+#define BATTERY_CELL_COUNT      0
 #endif
 
 // USB Serial Debug Console

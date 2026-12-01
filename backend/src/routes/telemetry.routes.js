@@ -2,9 +2,12 @@
 
 const express = require('express');
 
-function createTelemetryRoutes({ telemetryController }) {
+function createTelemetryRoutes({ telemetryController, requireOperatorAuth }) {
     const router = express.Router();
 
+    if (requireOperatorAuth) {
+        router.use(['/devices', '/telemetry'], requireOperatorAuth);
+    }
     router.get('/devices', telemetryController.listDevices);
     router.get('/devices/:deviceId/status', telemetryController.getDeviceStatus);
     router.get('/telemetry/latest', telemetryController.getLatestTelemetry);

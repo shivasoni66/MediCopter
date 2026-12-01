@@ -736,7 +736,7 @@
                     <!-- Section 1: Drone & Home Base Configuration -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Drone &amp; Operator Home Configuration</h2>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <div>
                                 <label for="set-drone-name" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Drone Name</label>
                                 <input id="set-drone-name" type="text" class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
@@ -744,6 +744,18 @@
                             <div>
                                 <label for="set-drone-id" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Drone ID</label>
                                 <input id="set-drone-id" type="text" class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                            </div>
+                            <div>
+                                <label for="set-battery-cells" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Battery Pack Cells</label>
+                                <select id="set-battery-cells" class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
+                                    <option value="">Unconfigured (&ge;6.0 V multi-cell)</option>
+                                    <option value="2">2S LiPo (6.0–8.8 V)</option>
+                                    <option value="3">3S LiPo (9.0–13.2 V)</option>
+                                    <option value="4">4S LiPo (12.0–17.6 V)</option>
+                                    <option value="6">6S LiPo (18.0–26.4 V)</option>
+                                    <option value="8">8S LiPo (24.0–35.2 V)</option>
+                                    <option value="12">12S LiPo (36.0–52.8 V)</option>
+                                </select>
                             </div>
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-[#E2E8F0]">
@@ -790,6 +802,18 @@
                                     <button id="btn-test-ws" type="button" class="h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Test</button>
                                 </div>
                                 <div id="settings-test-result" class="text-[12px] text-[#64748B] mt-1.5"></div>
+                            </div>
+                            <div class="sm:col-span-2 pt-2 border-t border-[#E2E8F0]">
+                                <div class="flex items-center justify-between gap-2 mb-1.5">
+                                    <label for="set-operator-token" class="block text-[13px] font-medium text-[#64748B]">Operator Access Token</label>
+                                    <span id="operator-auth-status" class="text-[12px] font-medium text-[#64748B]">Not signed in</span>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <input id="set-operator-token" type="password" autocomplete="off" placeholder="Enter backend OPERATOR_TOKEN to authenticate session (never saved to source or localStorage)" class="flex-1 min-w-[220px] h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                                    <button id="btn-operator-login" type="button" class="h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-semibold transition-colors">Sign In</button>
+                                    <button id="btn-operator-logout" type="button" class="h-10 px-3 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Sign Out</button>
+                                </div>
+                                <div id="operator-auth-feedback" class="text-[12px] text-[#64748B] mt-1.5"></div>
                             </div>
                         </div>
                     </div>

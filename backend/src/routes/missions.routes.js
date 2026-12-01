@@ -2,9 +2,10 @@
 
 const express = require('express');
 
-function createMissionsRoutes({ missionController, requireDb }) {
+function createMissionsRoutes({ missionController, requireDb, requireOperatorAuth }) {
     const router = express.Router();
 
+    if (requireOperatorAuth) router.use(requireOperatorAuth);
     router.use(requireDb);
     router.get('/', missionController.listMissions);
     router.post('/', missionController.createMission);

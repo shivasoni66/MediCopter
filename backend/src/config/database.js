@@ -22,6 +22,33 @@ function createDatabaseManager(config) {
 
     let boundListeners = false;
     let TelemetrySampleModel = null;
+    let reconnectTimer = null;
+    let connectPromise = null;
+    let isDisconnecting = false;
+
+    const reconnectIntervalMs = Math.max(1000, Number(config.dbReconnectIntervalMs || 15000));
+    const canAutoReconnect = config.enableDbReconnect !== undefined
+        ? Boolean(config.enableDbReconnect)
+        : config.nodeEnv !== 'test';
+
+    function scheduleReconnect(reason) {
+        if (isDisconnecting || !config.mongodbUri || !canAutoReconnect) {
+            return false;
+        }
+        if (reconnectTimer) {
+            return true;
+        }
+        log.warn('Scheduling MongoDB background reconnect', {
+            delayMs: reconnectIntervalMs,
+            reason
+        });
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect().catch(() => {});
+        }, reconnectIntervalMs);
+        if (reconnectTimer.unref) reconnectTimer.unref();
+        return true;
+    }
 
     function getTelemetrySampleModel() {
         if (TelemetrySampleModel) return TelemetrySampleModel;
@@ -62,6 +89,10 @@ function createDatabaseManager(config) {
         mongoose.set('bufferCommands', false);
 
         mongoose.connection.on('connected', () => {
+            if (reconnectTimer) {
+                clearTimeout(reconnectTimer);
+                reconnectTimer = null;
+            }
             state.connected = true;
             state.status = 'connected';
             state.lastError = null;
@@ -71,9 +102,12 @@ function createDatabaseManager(config) {
 
         mongoose.connection.on('disconnected', () => {
             state.connected = false;
-            state.status = state.configured ? 'unavailable' : 'unconfigured';
+            state.status = isDisconnecting
+                ? (state.configured ? 'disconnected' : 'unconfigured')
+                : (state.configured ? 'unavailable' : 'unconfigured');
             state.updatedAt = new Date().toISOString();
             log.warn('MongoDB disconnected');
+            scheduleReconnect('connection_lost');
         });
 
         mongoose.connection.on('error', (err) => {
@@ -82,6 +116,9 @@ function createDatabaseManager(config) {
             state.lastError = sanitizeMongoError(err);
             state.updatedAt = new Date().toISOString();
             log.error('MongoDB connection error', { error: state.lastError });
+            if (mongoose.connection.readyState !== 1) {
+                scheduleReconnect('connection_error');
+            }
         });
     }
 
@@ -97,39 +134,63 @@ function createDatabaseManager(config) {
             return false;
         }
 
+        if (connectPromise) {
+            return connectPromise;
+        }
+
+        isDisconnecting = false;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
         state.configured = true;
         state.status = 'connecting';
-        try {
-            if (mongoose.connection.readyState === 1) {
+
+        connectPromise = (async () => {
+            try {
+                if (mongoose.connection.readyState === 1) {
+                    state.connected = true;
+                    state.status = 'connected';
+                    state.lastError = null;
+                    return true;
+                }
+                if (mongoose.connection.readyState === 2) {
+                    await mongoose.disconnect().catch(() => {});
+                }
+                await mongoose.connect(config.mongodbUri, {
+                    serverSelectionTimeoutMS: config.dbConnectTimeoutMs,
+                    connectTimeoutMS: config.dbConnectTimeoutMs,
+                    socketTimeoutMS: Math.max(config.dbConnectTimeoutMs * 2, 20000),
+                    heartbeatFrequencyMS: 10000
+                });
+                getTelemetrySampleModel();
                 state.connected = true;
                 state.status = 'connected';
                 state.lastError = null;
+                state.updatedAt = new Date().toISOString();
                 return true;
+            } catch (err) {
+                state.connected = false;
+                state.status = 'unavailable';
+                state.lastError = sanitizeMongoError(err);
+                state.updatedAt = new Date().toISOString();
+                log.error('Failed to connect to MongoDB Atlas', { error: state.lastError });
+                scheduleReconnect('initial_connect_failed');
+                return false;
+            } finally {
+                connectPromise = null;
             }
-            if (mongoose.connection.readyState === 2) {
-                await mongoose.disconnect().catch(() => {});
-            }
-            await mongoose.connect(config.mongodbUri, {
-                serverSelectionTimeoutMS: config.dbConnectTimeoutMs,
-                connectTimeoutMS: config.dbConnectTimeoutMs
-            });
-            getTelemetrySampleModel();
-            state.connected = true;
-            state.status = 'connected';
-            state.lastError = null;
-            state.updatedAt = new Date().toISOString();
-            return true;
-        } catch (err) {
-            state.connected = false;
-            state.status = 'unavailable';
-            state.lastError = sanitizeMongoError(err);
-            state.updatedAt = new Date().toISOString();
-            log.error('Failed to connect to MongoDB Atlas', { error: state.lastError });
-            return false;
-        }
+        })();
+
+        return connectPromise;
     }
 
     async function disconnect() {
+        isDisconnecting = true;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
         try {
             if (mongoose.connection.readyState !== 0) {
                 await mongoose.disconnect();
@@ -148,7 +209,11 @@ function createDatabaseManager(config) {
         return {
             configured: state.configured,
             connected: isLive,
-            status: isLive ? 'connected' : state.configured ? 'unavailable' : 'unconfigured',
+            ready: isLive,
+            status: isLive ? 'connected' : state.status === 'connecting' ? 'connecting' : state.configured ? 'unavailable' : 'unconfigured',
+            reconnectScheduled: Boolean(reconnectTimer),
+            connectTimeoutMs: config.dbConnectTimeoutMs,
+            reconnectIntervalMs,
             error: isLive ? null : state.lastError,
             updatedAt: state.updatedAt
         };

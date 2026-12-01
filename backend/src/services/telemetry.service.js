@@ -70,6 +70,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 voltage: null,
                 voltageStatus: 'unavailable',
                 voltageRawRejected: null,
+                voltageValidationReason: null,
+                verifiedCellCount: config.batteryCellCount ?? null,
+                packConfigured: Boolean(config.batteryCellCount),
                 voltageSource: 'N/A',
                 validCellsMv: [],
                 currentAmps: null,
@@ -228,6 +231,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             voltage: !isStale && s.voltageStatus === 'valid' ? s.voltage : null,
             voltageStatus: isStale ? 'unavailable' : s.voltageStatus,
             voltageRawRejected: !isStale ? s.voltageRawRejected : null,
+            voltageValidationReason: !isStale ? s.voltageValidationReason : null,
+            verifiedCellCount: !isStale ? s.verifiedCellCount : (config.batteryCellCount ?? null),
+            packConfigured: s.packConfigured,
             voltageSource: !isStale ? s.voltageSource : 'N/A',
             validCellsMv: !isStale ? [...s.validCellsMv] : [],
             currentAmps: !isStale ? s.currentAmps : null,
@@ -352,7 +358,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
     }
 
     async function ingestPacket(authenticatedDeviceId, rawPayload) {
-        const validation = validateAndNormalizeTelemetry(rawPayload, authenticatedDeviceId);
+        const validation = validateAndNormalizeTelemetry(rawPayload, authenticatedDeviceId, {
+            batteryCellCount: config.batteryCellCount
+        });
         if (!validation.ok) {
             return { ok: false, error: validation.error };
         }
@@ -457,10 +465,14 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             rec.lastBattVoltAt !== null &&
             nowMs - rec.lastBattVoltAt <= SUBSYSTEM_STALE_MS;
 
+        s.verifiedCellCount = n.verifiedCellCount;
+        s.packConfigured = n.packConfigured;
+
         if (n.isValidVoltage) {
             s.voltage = n.candidateV;
             s.voltageStatus = 'valid';
             s.voltageRawRejected = null;
+            s.voltageValidationReason = null;
             s.voltageSource = n.candidateVSource || 'MAVLink';
             s.validCellsMv = n.validCellsMv;
             rec.lastBattVoltAt = n.battVoltAgeMs !== null ? nowMs - n.battVoltAgeMs : nowMs;
@@ -470,26 +482,30 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 s.voltage = null;
                 s.voltageStatus = 'invalid';
                 s.voltageRawRejected = n.candidateV;
+                s.voltageValidationReason = n.voltageValidationReason;
                 s.voltageSource = n.candidateVSource || 'MAVLink';
                 s.validCellsMv = [];
                 rec.lastBattVoltAt = n.battVoltAgeMs !== null ? nowMs - n.battVoltAgeMs : nowMs;
                 if (alertService) {
+                    const detail = n.voltageValidationReason || `Pixhawk reported implausible voltage (${n.candidateV.toFixed(2)} V).`;
                     await alertService.raiseConditionAlert({
                         deviceId: rec.deviceId,
                         condKey: 'invalid_battery_voltage',
                         level: 'warning',
                         title: 'Invalid Battery Voltage Reading',
-                        message: `Pixhawk reported implausible voltage (${n.candidateV.toFixed(1)} V). Check power module.`,
+                        message: `${detail} Check power module / cell configuration.`,
                         relatedHardware: 'Battery & Power Module'
                     });
                 }
             } else {
                 s.voltageRawRejected = n.candidateV;
+                s.voltageValidationReason = n.voltageValidationReason;
             }
         } else if (!hasFreshValidVolt && n.hasVoltageField) {
             s.voltage = null;
             s.voltageStatus = 'unavailable';
             s.voltageRawRejected = null;
+            s.voltageValidationReason = null;
             s.validCellsMv = [];
         }
 

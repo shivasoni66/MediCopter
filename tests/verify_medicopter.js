@@ -222,7 +222,12 @@ function createHarness() {
     assert.ok(!elems['dash-alt-source'].textContent.includes('Barometric'));
     console.log('[PASS] Live Bench Audit Matrix rendered identically across Dashboard, GPS & Telemetry pages');
 
-    // BATTERY_STATUS.voltages[] (UINT16_MAX skipped = 15.40V) + Improved GPS + Overwrite protection
+    // BATTERY_STATUS.voltages[] (UINT16_MAX skipped = 15.40V) + 3.01V bench noise rejection + Overwrite protection
+    svc.ingestTelemetryPacket({ ...fixtures.observedBenchPoorGpsInvalidBatt, gpsFix: '3D Fix', satellites: 10, hdop: 0.9, voltage: 3.01, voltageValid: true });
+    assert.strictEqual(svc.getLatestTelemetry().voltageStatus, 'invalid', 'Frontend must reject 3.01V bench voltage');
+    assert.strictEqual(svc.getLatestTelemetry().health.telemetry.batteryReady, false);
+    assert.strictEqual(svc.getLatestTelemetry().health.telemetry.autonomousReady, false);
+
     svc.ingestTelemetryPacket(fixtures.validBattCellsAndImprovedGps);
     assert.strictEqual(svc.getLatestTelemetry().voltage, 15.4);
     assert.strictEqual(svc.getLatestTelemetry().health.telemetry.autonomousReady, true);
@@ -232,21 +237,23 @@ function createHarness() {
     assert.strictEqual(svc.getLatestTelemetry().voltage, 15.4);
     assert.strictEqual(svc.sendCommand('START_MISSION').ok, false);
     svc.stop();
-    console.log('[PASS] BATTERY_STATUS.voltages[] sum, overwrite protection, and telemetry-only lock verified');
+    console.log('[PASS] BATTERY_STATUS.voltages[] sum, 3.01V rejection, overwrite protection, and telemetry-only lock verified');
 
-    // 3. End-to-End Frontend TelemetryService <-> Real Backend (Express + /device WS + Socket.IO)
+    // 3. End-to-End Frontend TelemetryService <-> Real Backend (Express + /device WS + Socket.IO + Operator Auth)
     process.env.LOG_LEVEL = 'silent';
     const deadDbPort = await new Promise((resolve) => {
         const s = net.createServer();
         s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
     });
     const testToken = 'frontend-e2e-test-token-123456';
+    const testOpToken = 'frontend-e2e-operator-token-789012';
     const backend = createBackendApp({
         port: 0,
         nodeEnv: 'test',
         mongodbUri: `mongodb://127.0.0.1:${deadDbPort}/e2e_no_db`,
         dbConnectTimeoutMs: 250,
         deviceToken: testToken,
+        operatorToken: testOpToken,
         defaultDeviceId: 'MEDICOPTER-01',
         allowedOrigins: ['http://localhost:8787'],
         staleThresholdMs: 3500
@@ -255,11 +262,16 @@ function createHarness() {
     const backendUrl = `http://127.0.0.1:${port}`;
 
     try {
+        const unauthDevices = await fetch(`${backendUrl}/api/devices`);
+        assert.strictEqual(unauthDevices.status, 401, 'Unauthenticated operator request must fail 401');
+
         const realSvc = new global.window.MedicopterTelemetryService({
             settings: { apiBaseUrl: backendUrl, socketUrl: backendUrl, droneId: 'MEDICOPTER-01' },
             socketFactory: (url, opts) => ioClient(url, { ...opts, extraHeaders: { Origin: 'http://localhost:8787' } }),
             fetch: global.fetch
         });
+        const loginRes = await realSvc.loginOperator(testOpToken, backendUrl);
+        assert.strictEqual(loginRes.ok, true, `Operator sign-in failed: ${loginRes.error}`);
         realSvc.start();
 
         await new Promise((resolve) => setTimeout(resolve, 250));

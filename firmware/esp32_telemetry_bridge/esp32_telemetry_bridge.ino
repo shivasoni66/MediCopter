@@ -22,8 +22,28 @@
 #include <time.h>
 #include <MAVLink.h>
 
-#include "bridge_config.h"
+// Preserve explicit compiler -DBRIDGE_MODE=... override cleanly across secrets.h / bridge_config.h
+#ifndef BRIDGE_MODE_CLOUD
+#define BRIDGE_MODE_CLOUD       1
+#endif
+#ifndef BRIDGE_MODE_LOCAL
+#define BRIDGE_MODE_LOCAL       2
+#endif
+
+#ifdef BRIDGE_MODE
+#define _CLI_BRIDGE_MODE_OVERRIDE BRIDGE_MODE
+#undef BRIDGE_MODE
+#endif
+
 #include "secrets.h"
+
+#ifdef _CLI_BRIDGE_MODE_OVERRIDE
+#undef BRIDGE_MODE
+#define BRIDGE_MODE _CLI_BRIDGE_MODE_OVERRIDE
+#undef _CLI_BRIDGE_MODE_OVERRIDE
+#endif
+
+#include "bridge_config.h"
 
 #if BRIDGE_MODE == BRIDGE_MODE_CLOUD
 #include <WebSocketsClient.h>
@@ -264,14 +284,17 @@ static String buildTelemetryJson() {
         doc["yaw"] = nullptr;
     }
 
-    // Battery Voltage: Prefer valid BATTERY_STATUS.voltages[] sum or valid SYS_STATUS (>=3.0V).
+    // Battery Voltage: Pack-aware plausibility (>=6.0V unconfigured multi-cell, or N*3.0..N*4.4V when BATTERY_CELL_COUNT > 0).
     // Forward raw implausible voltage with voltageValid=false so backend/dashboard flags it properly.
+    const int cfgCells = BATTERY_CELL_COUNT;
+    const float minBattV = (cfgCells > 0) ? (cfgCells == 1 ? 3.0f : cfgCells * 3.0f) : 6.0f;
+    const float maxBattV = (cfgCells > 0) ? (cfgCells * 4.4f) : 60.0f;
     float chosenVoltageV = -1.0f;
     const char* chosenSource = "None";
-    if (snap.cellVoltageSumV >= 3.0f && snap.cellVoltageSumV <= 100.0f) {
+    if (snap.cellVoltageSumV >= minBattV && snap.cellVoltageSumV <= maxBattV && (cfgCells <= 0 || snap.battCellCount == cfgCells)) {
         chosenVoltageV = snap.cellVoltageSumV;
         chosenSource = "BATTERY_STATUS.voltages[]";
-    } else if (snap.sysVoltageV >= 3.0f && snap.sysVoltageV <= 100.0f) {
+    } else if (snap.sysVoltageV >= minBattV && snap.sysVoltageV <= maxBattV) {
         chosenVoltageV = snap.sysVoltageV;
         chosenSource = "SYS_STATUS.voltage_battery";
     } else if (snap.cellVoltageSumV > 0.0f) {
@@ -283,8 +306,12 @@ static String buildTelemetryJson() {
     }
 
     if (snap.hasBattVoltage && chosenVoltageV > 0.0f) {
+        bool plausible = (chosenVoltageV >= minBattV && chosenVoltageV <= maxBattV);
+        if (strcmp(chosenSource, "BATTERY_STATUS.voltages[]") == 0 && cfgCells > 0 && snap.battCellCount != cfgCells) {
+            plausible = false;
+        }
         doc["voltage"] = roundf(chosenVoltageV * 100.0f) / 100.0f;
-        doc["voltageValid"] = (chosenVoltageV >= 3.0f && chosenVoltageV <= 100.0f);
+        doc["voltageValid"] = plausible;
         doc["voltageSource"] = chosenSource;
         doc["battVoltAgeMs"] = nowMs - snap.lastBattVoltMs;
     } else {
@@ -792,14 +819,18 @@ void setup() {
     g_ws.onEvent(onLocalWebSocketEvent);
 #endif
 
-    // Hardware Watchdog
+    // Hardware Watchdog (reconfigure already-initialized TWDT on Arduino-ESP32 3.x)
     esp_task_wdt_config_t wdtCfg = {
         .timeout_ms = WDT_TIMEOUT_SEC * 1000,
         .idle_core_mask = 0,
         .trigger_panic = true
     };
-    esp_task_wdt_init(&wdtCfg);
-    esp_task_wdt_add(NULL);
+    if (esp_task_wdt_reconfigure(&wdtCfg) == ESP_ERR_INVALID_STATE) {
+        esp_task_wdt_init(&wdtCfg);
+    }
+    if (esp_task_wdt_status(NULL) != ESP_OK) {
+        esp_task_wdt_add(NULL);
+    }
 
     // Start independent UART MAVLink reader task on Core 1
     xTaskCreatePinnedToCore(uartMavlinkTask, "uart_mavlink", 4096, NULL, 2, NULL, 1);

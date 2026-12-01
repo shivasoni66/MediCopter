@@ -1,7 +1,10 @@
 'use strict';
 
 const UINT16_MAX = 65535;
-const MIN_PLAUSIBLE_BATT_V = 3.0;
+const MIN_CELL_VOLTS = 3.0;
+const MAX_CELL_VOLTS = 4.4;
+const MIN_MULTICELL_PLAUSIBLE_BATT_V = 6.0; // Minimum 2S dead floor (rejects USB/bench 3.01V-5.99V noise)
+const MIN_PLAUSIBLE_BATT_V = MIN_MULTICELL_PLAUSIBLE_BATT_V;
 const MAX_PLAUSIBLE_BATT_V = 60.0;
 const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 const VALID_GPS_FIXES = new Set(['No Fix', '2D Fix', '3D Fix', 'DGPS', 'RTK Float', '3D RTK Fix']);
@@ -52,23 +55,107 @@ function formatTime(date = new Date()) {
 
 function parseCellVoltagesMv(rawCells) {
     if (!Array.isArray(rawCells) || rawCells.length === 0) {
-        return { cellSumV: null, validCellsMv: [], hasUnavailableCells: false };
+        return { cellSumV: null, validCellsMv: [], hasUnavailableCells: false, allCellsPlausible: false };
     }
     let sumMv = 0;
     const validCellsMv = [];
     let hasUnavailableCells = false;
+    let allCellsPlausible = true;
     for (const raw of rawCells) {
         if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw >= UINT16_MAX) {
             hasUnavailableCells = true;
             continue;
         }
-        sumMv += raw;
-        validCellsMv.push(Math.round(raw));
+        const mv = Math.round(raw);
+        if (mv < 2500 || mv > 4450) {
+            allCellsPlausible = false;
+        }
+        sumMv += mv;
+        validCellsMv.push(mv);
     }
     return {
         cellSumV: validCellsMv.length > 0 ? +(sumMv / 1000).toFixed(2) : null,
         validCellsMv,
-        hasUnavailableCells
+        hasUnavailableCells,
+        allCellsPlausible: validCellsMv.length > 0 && allCellsPlausible
+    };
+}
+
+function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource }) {
+    const validCfgCells =
+        Number.isInteger(configuredCellCount) && configuredCellCount >= 1 && configuredCellCount <= 12
+            ? configuredCellCount
+            : null;
+    const hasCellArray = parsedCells.cellSumV !== null && parsedCells.validCellsMv.length > 0;
+    const verifiedCellCount =
+        validCfgCells || (parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible ? parsedCells.validCellsMv.length : null);
+
+    const minPackV = verifiedCellCount
+        ? +(Math.max(verifiedCellCount === 1 ? MIN_CELL_VOLTS : MIN_MULTICELL_PLAUSIBLE_BATT_V, verifiedCellCount * MIN_CELL_VOLTS)).toFixed(2)
+        : MIN_MULTICELL_PLAUSIBLE_BATT_V;
+    const maxPackV = verifiedCellCount
+        ? +(Math.min(MAX_PLAUSIBLE_BATT_V, verifiedCellCount * MAX_CELL_VOLTS)).toFixed(2)
+        : MAX_PLAUSIBLE_BATT_V;
+
+    function isPlausibleCandidate(v, fromCells) {
+        if (v === null || !Number.isFinite(v)) return { ok: false, reason: 'Voltage missing or non-finite' };
+        if (fromCells && validCfgCells && parsedCells.validCellsMv.length !== validCfgCells) {
+            return {
+                ok: false,
+                reason: `Reported ${parsedCells.validCellsMv.length} cells does not match configured ${validCfgCells}S pack`
+            };
+        }
+        if (fromCells && !parsedCells.allCellsPlausible) {
+            return { ok: false, reason: 'Individual cell voltage outside 2.50-4.45 V range' };
+        }
+        if (v < minPackV || v > maxPackV) {
+            const label = verifiedCellCount ? `${verifiedCellCount}S pack range (${minPackV.toFixed(1)}-${maxPackV.toFixed(1)} V)` : `multi-cell threshold (>= ${minPackV.toFixed(1)} V)`;
+            return { ok: false, reason: `Reading ${v.toFixed(2)} V outside expected ${label}` };
+        }
+        return { ok: true, reason: null };
+    }
+
+    let candidateV = null;
+    let candidateVSource = rawSource || null;
+    let selectedFromCells = false;
+
+    if (hasCellArray && isPlausibleCandidate(parsedCells.cellSumV, true).ok) {
+        candidateV = parsedCells.cellSumV;
+        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+        selectedFromCells = true;
+    } else if (scalarRawV !== null && rawVoltageValid !== false && isPlausibleCandidate(scalarRawV, false).ok) {
+        candidateV = +scalarRawV.toFixed(2);
+        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+    } else if (hasCellArray && parsedCells.cellSumV > 0) {
+        candidateV = parsedCells.cellSumV;
+        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+        selectedFromCells = true;
+    } else if (scalarRawV !== null && scalarRawV > 0) {
+        candidateV = +scalarRawV.toFixed(2);
+        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+    }
+
+    let isValidVoltage = false;
+    let reason = null;
+    if (candidateV !== null) {
+        if (rawVoltageValid === false) {
+            reason = `Bridge flagged voltage reading (${candidateV.toFixed(2)} V) implausible`;
+        } else {
+            const check = isPlausibleCandidate(candidateV, selectedFromCells);
+            isValidVoltage = check.ok;
+            reason = check.reason;
+        }
+    }
+
+    const isImplausibleLowVoltage = candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV <= MAX_PLAUSIBLE_BATT_V;
+    return {
+        candidateV,
+        candidateVSource,
+        isValidVoltage,
+        isImplausibleLowVoltage,
+        verifiedCellCount,
+        packConfigured: Boolean(validCfgCells),
+        voltageValidationReason: reason
     };
 }
 
@@ -140,7 +227,7 @@ function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, sa
     };
 }
 
-function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId) {
+function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options = {}) {
     if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
         return { ok: false, error: 'Telemetry payload must be a JSON object.' };
     }
@@ -307,25 +394,23 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId) {
     }
 
     const parsedCells = parseCellVoltagesMv(rawCellsInput);
-    let candidateV = null;
-    let candidateVSource = typeof rawInput.voltageSource === 'string' && rawInput.voltageSource.trim() ? rawInput.voltageSource.trim() : null;
-
-    if (parsedCells.cellSumV !== null && parsedCells.cellSumV >= MIN_PLAUSIBLE_BATT_V && parsedCells.cellSumV <= MAX_PLAUSIBLE_BATT_V) {
-        candidateV = parsedCells.cellSumV;
-        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
-    } else if (scalarRawV !== null && scalarRawV >= MIN_PLAUSIBLE_BATT_V && scalarRawV <= MAX_PLAUSIBLE_BATT_V && rawInput.voltageValid !== false) {
-        candidateV = +scalarRawV.toFixed(2);
-        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
-    } else if (parsedCells.cellSumV !== null && parsedCells.cellSumV > 0) {
-        candidateV = parsedCells.cellSumV;
-        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
-    } else if (scalarRawV !== null && scalarRawV > 0) {
-        candidateV = +scalarRawV.toFixed(2);
-        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
-    }
-
-    const isValidVoltage = candidateV !== null && candidateV >= MIN_PLAUSIBLE_BATT_V && candidateV <= MAX_PLAUSIBLE_BATT_V && rawInput.voltageValid !== false;
-    const isImplausibleLowVoltage = candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV < MAX_PLAUSIBLE_BATT_V;
+    const rawSource = typeof rawInput.voltageSource === 'string' && rawInput.voltageSource.trim() ? rawInput.voltageSource.trim() : null;
+    const batteryEval = evaluateBatteryVoltage({
+        parsedCells,
+        scalarRawV,
+        rawVoltageValid: rawInput.voltageValid,
+        configuredCellCount: options.batteryCellCount ?? null,
+        rawSource
+    });
+    const {
+        candidateV,
+        candidateVSource,
+        isValidVoltage,
+        isImplausibleLowVoltage,
+        verifiedCellCount,
+        packConfigured,
+        voltageValidationReason
+    } = batteryEval;
 
     const isNullIslandWithoutFix = rawLat === 0 && rawLng === 0 && gpsFix === 'No Fix';
     const hasValidGpsFix = rawLat !== null && rawLng !== null && gpsFix !== 'No Fix' && !isNullIslandWithoutFix;
@@ -388,6 +473,9 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId) {
             candidateVSource,
             isValidVoltage,
             isImplausibleLowVoltage,
+            verifiedCellCount,
+            packConfigured,
+            voltageValidationReason,
             hasVoltageField: rawVoltInput !== undefined || rawCellsInput !== undefined,
             validCellsMv: parsedCells.validCellsMv,
             battVoltAgeMs: validFiniteNumber(rawInput.battVoltAgeMs, 0, 600000),
@@ -415,11 +503,16 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId) {
 module.exports = {
     STAGES,
     UINT16_MAX,
+    MIN_CELL_VOLTS,
+    MAX_CELL_VOLTS,
+    MIN_MULTICELL_PLAUSIBLE_BATT_V,
     MIN_PLAUSIBLE_BATT_V,
     MAX_PLAUSIBLE_BATT_V,
     validFiniteNumber,
     bearingToCompass,
     formatTime,
+    parseCellVoltagesMv,
+    evaluateBatteryVoltage,
     evaluateGpsQuality,
     validateAndNormalizeTelemetry
 };

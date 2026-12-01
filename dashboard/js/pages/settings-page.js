@@ -7,6 +7,8 @@
     function syncSettingsForm(s) {
         document.getElementById('set-drone-name').value = s.droneName;
         document.getElementById('set-drone-id').value = s.droneId;
+        const cellsEl = document.getElementById('set-battery-cells');
+        if (cellsEl) cellsEl.value = s.batteryCellCount ? String(s.batteryCellCount) : '';
         document.getElementById('set-api-url').value = s.apiBaseUrl || '';
         document.getElementById('set-ws-url').value = s.socketUrl || '';
         document.getElementById('set-home-name').value = s.homeName || '';
@@ -44,6 +46,20 @@
                 : `DB: ${db.status || 'unavailable'}${db.error ? ' (' + db.error + ')' : ''}`;
         }
         document.getElementById('diag-error').textContent = errTxt;
+
+        const opStatusEl = document.getElementById('operator-auth-status');
+        if (opStatusEl) {
+            if (snap.operatorAuthenticated) {
+                opStatusEl.textContent = 'Authenticated (Session active)';
+                opStatusEl.className = 'text-[12px] font-semibold text-[#16A34A]';
+            } else if (snap.operatorAuthRequired) {
+                opStatusEl.textContent = 'Sign-in required (401)';
+                opStatusEl.className = 'text-[12px] font-semibold text-[#D97706]';
+            } else {
+                opStatusEl.textContent = 'Not signed in';
+                opStatusEl.className = 'text-[12px] font-medium text-[#64748B]';
+            }
+        }
     }
 
     global.MedicopterPages = global.MedicopterPages || {};

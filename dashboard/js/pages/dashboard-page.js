@@ -11,8 +11,8 @@
         const armedTxt = snap.armed === true ? 'ARMED' : snap.armed === false ? 'DISARMED' : 'N/A';
         document.getElementById('dash-stage').textContent = snap.flightStageLabel || 'Waiting for Pixhawk';
         document.getElementById('dash-mode').textContent = snap.hasHeartbeat
-            ? `${snap.flightMode} · ${armedTxt} · ${snap.esp32Ip}`
-            : `WS: ${snap.wsStatusLabel} · ${snap.esp32Ip}`;
+            ? `${snap.flightMode} · ${armedTxt} · ${snap.backendHost || snap.esp32Ip}`
+            : `SIO:${snap.socketStatusLabel || 'DISCONNECTED'} · Dev:${snap.deviceConnectionStatus || 'Disconnected'}`;
 
         // Battery % and Voltage rendered independently without inventing voltage from %
         document.getElementById('dash-batt-pct').textContent = typeof snap.batteryPct === 'number' ? `${snap.batteryPct}%` : 'N/A';

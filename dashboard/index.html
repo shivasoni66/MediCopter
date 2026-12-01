@@ -18,7 +18,7 @@
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap"
         rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261127-1" />
+    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261201-1" />
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <script>
         tailwind.config = {
@@ -623,7 +623,7 @@
                                 </div>
                             </form>
                             <div class="mt-4 pt-3 border-t border-[#E2E8F0]">
-                                <div class="text-[13px] font-medium text-[#64748B] mb-2">Mission Queue (Local Operator Config)</div>
+                                <div class="text-[13px] font-medium text-[#64748B] mb-2">Mission Queue</div>
                                 <div id="mis-list-container" class="flex flex-col gap-2"></div>
                             </div>
                         </div>
@@ -657,7 +657,7 @@
             <section id="page-history" class="page-section hidden flex flex-col gap-6">
                 <div>
                     <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Flight History</h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Confirmed hardware flight sessions stored locally in browser storage (no backend database connected)</p>
+                    <p id="history-storage-subtitle" class="text-[12px] text-[#64748B] mt-1">Confirmed hardware flight sessions archived via backend &amp; MongoDB Atlas</p>
                 </div>
 
                 <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-wrap items-center justify-between gap-3">
@@ -666,6 +666,7 @@
                             class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] w-full sm:w-72 focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                         <select id="history-filter" class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
                             <option value="all">All Recorded Flights</option>
+                            <option value="MongoDB Atlas">MongoDB Atlas</option>
                             <option value="Local Browser Storage">Local Browser Storage</option>
                             <option value="Confirmed">Confirmed Landings</option>
                         </select>
@@ -728,7 +729,7 @@
             <section id="page-settings" class="page-section hidden flex flex-col gap-6 max-w-4xl">
                 <div>
                     <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Settings</h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Configure aircraft identity, ESP32 WebSocket endpoint, optional home/geofence coordinates, and notifications</p>
+                    <p class="text-[12px] text-[#64748B] mt-1">Configure aircraft identity, cloud backend API &amp; Socket.IO endpoints, optional home/geofence coordinates, and notifications</p>
                 </div>
 
                 <form id="settings-form" class="flex flex-col gap-6">
@@ -765,30 +766,30 @@
                         </div>
                     </div>
 
-                    <!-- Section 2: Hardware Connection + Live Diagnostics -->
+                    <!-- Section 2: Cloud Backend & Device Connection Diagnostics -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Hardware Connection</h2>
+                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Backend &amp; Hardware Connection</h2>
                         <div id="set-live-diag" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">WebSocket State</span><div id="diag-ws-state" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">CLOSED (disconnected)</div></div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">ESP32 IP / Host</span><div id="diag-esp32-ip" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">Not Configured</div></div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Wi-Fi RSSI</span><div id="diag-wifi-rssi" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">N/A</div></div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Socket.IO State</span><div id="diag-ws-state" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">DISCONNECTED</div></div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Device Connection Status</span><div id="diag-esp32-ip" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">Not Configured</div></div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">ESP32 Wi-Fi RSSI</span><div id="diag-wifi-rssi" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">N/A</div></div>
                             <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Last Telemetry</span><div id="diag-last-rx" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">N/A (0 pkts)</div></div>
                             <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Telemetry Source</span><div id="diag-source" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">N/A</div></div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Connection Error</span><div id="diag-error" class="font-mono text-[#64748B] text-[12px] mt-1 truncate">None</div></div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span class="text-[12px] text-[#64748B]">Connection / DB Status</span><div id="diag-error" class="font-mono text-[#64748B] text-[12px] mt-1 truncate">None</div></div>
                         </div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                             <div class="sm:col-span-2">
-                                <label for="set-ws-url" class="block text-[13px] font-medium text-[#64748B] mb-1.5">ESP32 WebSocket / REST Telemetry URL</label>
+                                <label for="set-api-url" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Backend REST API Base URL</label>
+                                <input id="set-api-url" type="text" placeholder="https://your-backend.onrender.com (or http://localhost:10000)" class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="set-ws-url" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Backend Socket.IO URL</label>
                                 <div class="flex gap-2">
-                                    <input id="set-ws-url" type="text" placeholder="ws://<ESP32_IP>:8765/" class="flex-1 h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                                    <input id="set-ws-url" type="text" placeholder="https://your-backend.onrender.com (defaults to API Base URL)" class="flex-1 h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                                     <button id="btn-test-ws" type="button" class="h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Test</button>
                                 </div>
                                 <div id="settings-test-result" class="text-[12px] text-[#64748B] mt-1.5"></div>
-                            </div>
-                            <div class="sm:col-span-2">
-                                <label for="set-api-url" class="block text-[13px] font-medium text-[#64748B] mb-1.5">Backend REST API Base URL (Not Yet Connected)</label>
-                                <input id="set-api-url" type="text" placeholder="Not configured" class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                             </div>
                         </div>
                     </div>
@@ -841,7 +842,7 @@
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px] text-[#64748B]">
                             <div><span class="block text-[12px]">Application</span><strong class="text-[#1E293B]">MEDICOPTER GCS v2.4</strong></div>
                             <div><span class="block text-[12px]">Flight Controller</span><strong class="text-[#1E293B]">Pixhawk 2.4.8 (ArduCopter)</strong></div>
-                            <div><span class="block text-[12px]">Wireless Link</span><strong class="text-[#1E293B]">ESP32 DevKit V1 · WebSocket</strong></div>
+                            <div><span class="block text-[12px]">Wireless Link</span><strong class="text-[#1E293B]">ESP32 Outbound WSS · Socket.IO</strong></div>
                         </div>
 
                         <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#E2E8F0]">
@@ -875,18 +876,19 @@
     </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-    <script src="./js/telemetry-service.js?v=20261127-1"></script>
-    <script src="./js/components/ui-helpers.js?v=20261127-1"></script>
-    <script src="./js/components/header-sidebar.js?v=20261127-1"></script>
-    <script src="./js/pages/dashboard-page.js?v=20261127-1"></script>
-    <script src="./js/pages/gps-page.js?v=20261127-1"></script>
-    <script src="./js/pages/telemetry-page.js?v=20261127-1"></script>
-    <script src="./js/pages/missions-page.js?v=20261127-1"></script>
-    <script src="./js/pages/hardware-page.js?v=20261127-1"></script>
-    <script src="./js/pages/history-page.js?v=20261127-1"></script>
-    <script src="./js/pages/alerts-page.js?v=20261127-1"></script>
-    <script src="./js/pages/settings-page.js?v=20261127-1"></script>
-    <script src="./js/app.js?v=20261127-1"></script>
+    <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
+    <script src="./js/telemetry-service.js?v=20261201-1"></script>
+    <script src="./js/components/ui-helpers.js?v=20261201-1"></script>
+    <script src="./js/components/header-sidebar.js?v=20261201-1"></script>
+    <script src="./js/pages/dashboard-page.js?v=20261201-1"></script>
+    <script src="./js/pages/gps-page.js?v=20261201-1"></script>
+    <script src="./js/pages/telemetry-page.js?v=20261201-1"></script>
+    <script src="./js/pages/missions-page.js?v=20261201-1"></script>
+    <script src="./js/pages/hardware-page.js?v=20261201-1"></script>
+    <script src="./js/pages/history-page.js?v=20261201-1"></script>
+    <script src="./js/pages/alerts-page.js?v=20261201-1"></script>
+    <script src="./js/pages/settings-page.js?v=20261201-1"></script>
+    <script src="./js/app.js?v=20261201-1"></script>
     <script>
         window.addEventListener('DOMContentLoaded', function () {
             window.MedicopterApp.init();

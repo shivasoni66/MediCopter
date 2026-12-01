@@ -1,14 +1,18 @@
-# MEDICOPTER Telemetry WebSocket & Command Contract
+# MEDICOPTER Telemetry WebSocket, Socket.IO & Cloud Contract
 
-This contract defines the JSON schema consumed by `dashboard/js/telemetry-service.js` and produced by `firmware/esp32_telemetry_bridge/esp32_telemetry_bridge.ino` (and any future backend server).
+This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/esp32_telemetry_bridge/`), **MEDICOPTER Cloud Backend** (`backend/`), and the **8-page Web Dashboard** (`dashboard/`).
 
-## 1. WebSocket Telemetry Stream (`ws://` or `wss://`)
+## 1. Device WebSocket Endpoint (`/device`)
 
-Operator-configured endpoint: `ws://<ESP32_IP>:8765/` (1–5 Hz).  
-Missing, unavailable, or invalid sensor values MUST be transmitted as `null` (rendered as `N/A`, `Invalid Reading`, or `Unavailable` in the dashboard—never fabricated).
+- **Cloud Transport (Production)**: ESP32 connects outbound as a WebSocket client over verified TLS (`wss://<BACKEND_HOST>:443/device`) using Root CA certificates in `root_ca.h`.
+- **Authentication Headers (verified before HTTP 101 Upgrade)**:
+  - `x-device-token: <DEVICE_TOKEN>` (or `Authorization: Bearer <DEVICE_TOKEN>`)
+  - `x-device-id: <DEVICE_ID>` (e.g. `MEDICOPTER-01`)
+- Missing, unavailable, or invalid sensor values MUST be transmitted as `null` (rendered as `N/A`, `Invalid Reading`, or `Unavailable`—never fabricated).
 
 ```json
 {
+  "deviceId": "MEDICOPTER-01",
   "source": "esp32_mavlink_bridge",
   "timestampMs": "<uint32_ms>",
   "wifiRssiDbm": "<int_dbm | null>",
@@ -52,16 +56,15 @@ Missing, unavailable, or invalid sensor values MUST be transmitted as `null` (re
 }
 ```
 
-## 2. Command Safety Status
+## 2. Dashboard Real-Time Socket.IO Events (`/socket.io`)
 
-`firmware/esp32_telemetry_bridge` v1.0 is strictly **telemetry-only**: browser flight execution commands are disabled in the dashboard and rejected with `accepted: false` on the bridge.
+- `device:status` — `{ deviceId, connectionState, wsConnected, wsStatusLabel, telemetryValid, stale, packetCount, lastTelemetryAt, lastHeartbeatAt, wifiRssiDbm }`
+- `telemetry:update` — Validated telemetry snapshot for all 8 dashboard pages
+- `telemetry:stale` — Emitted when `> 3500 ms` elapse without a valid telemetry frame
+- `mission:update` — `{ action: "created" | "updated" | "deleted", mission }`
+- `flight:completed` — `{ flight }` persisted to MongoDB Atlas after confirmed armed airborne flight + disarm
+- `alert:new` / `alert:resolved` — `{ alert }` deduplicated hardware, battery, GPS, or link status alerts
 
-```json
-{
-  "ack": {
-    "command": "<COMMAND_NAME>",
-    "accepted": false,
-    "message": "Command rejected: ESP32 bridge v1.0 is telemetry-only (flight command forwarding disabled)."
-  }
-}
-```
+## 3. Command Safety Lock
+
+`backend/` and `firmware/esp32_telemetry_bridge/` v1.0 are strictly **telemetry-only**: any command request over `/api/commands`, Socket.IO `command`, or `/device` returns `accepted: false` (`TELEMETRY_ONLY_LOCK`) and is never forwarded to Pixhawk.

@@ -46,7 +46,7 @@
         if (selected) {
             detailBox.classList.remove('hidden');
             document.getElementById('hist-det-id').textContent = `${selected.flightId} · Mission: ${selected.missionCode}`;
-            document.getElementById('hist-det-dest').textContent = `${selected.destination} (${selected.storageType || 'Local Browser Storage'} — no backend database connected)`;
+            document.getElementById('hist-det-dest').textContent = `${selected.destination} (${selected.storageType || 'Local Browser Storage'})`;
             document.getElementById('hist-det-route').textContent =
                 selected.waypoints && selected.waypoints.length
                     ? selected.waypoints.map((w) => w.label).join(' → ')

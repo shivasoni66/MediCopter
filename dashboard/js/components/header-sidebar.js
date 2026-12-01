@@ -1,5 +1,5 @@
 /**
- * Shared Header, Sidebar & Real Hardware Connection Chrome Component
+ * Shared Header, Sidebar & Cloud Backend / Device Connection Chrome Component
  */
 (function (global) {
     'use strict';
@@ -18,8 +18,7 @@
         document.getElementById('sidebar-rate').textContent =
             `Packets Rx: ${snap.packetCount ?? 0} · ${snap.lastPacketTimeStr || 'N/A'}`;
 
-        // Real Hardware Connection States:
-        // LIVE HARDWARE (#16A34A), CONNECTING (#D97706), STALE DATA (#D97706), DISCONNECTED (#DC2626)
+        // Connection Badges: LIVE HARDWARE (#16A34A), STALE DATA (#D97706), CONNECTING (#D97706), DISCONNECTED (#DC2626)
         const connBadge = document.getElementById('hdr-conn-badge');
         const connText = document.getElementById('hdr-conn-text');
         if (snap.connectionState === 'connected_valid') {
@@ -42,11 +41,11 @@
 
         const hwMeta = document.getElementById('hdr-hw-meta');
         if (hwMeta) {
-            const ipTxt = snap.esp32Ip || 'Not Configured';
-            const wsTxt = snap.wsStatusLabel || 'CLOSED';
+            const sioTxt = snap.socketStatusLabel || 'DISCONNECTED';
+            const devTxt = snap.deviceConnectionStatus || 'Disconnected';
             const rssiTxt = typeof snap.wifiRssiDbm === 'number' ? `${snap.wifiRssiDbm} dBm` : 'N/A';
             const lastTxt = snap.lastPacketTimeStr || 'N/A';
-            hwMeta.textContent = `${ipTxt} · WS:${wsTxt} · RSSI:${rssiTxt} · ${lastTxt}`;
+            hwMeta.textContent = `SIO:${sioTxt} · Dev:${devTxt} · RSSI:${rssiTxt} · ${lastTxt}`;
         }
 
         document.getElementById('hdr-gps-text').textContent =

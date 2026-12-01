@@ -1,5 +1,5 @@
 /**
- * Page 5: Hardware Status Renderer (Separated Connection Health & Telemetry Health)
+ * Page 5: Hardware Status Renderer (Backend, Device WS & Subsystem Health)
  */
 (function (global) {
     'use strict';
@@ -9,18 +9,19 @@
 
         const banner = document.getElementById('hw-mode-banner');
         const wsOpen = snap.wsStatusLabel === 'OPEN';
-        const fullyHealthy = wsOpen && snap.telemetryValid && snap.health.telemetry.autonomousReady;
+        const fullyHealthy = snap.backendConnected && wsOpen && snap.telemetryValid && snap.health.telemetry.autonomousReady;
         banner.className = fullyHealthy
             ? 'p-3.5 rounded-[8px] bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] text-[13px] font-medium'
             : snap.connectionState === 'disconnected'
             ? 'p-3.5 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[13px] font-medium'
             : 'p-3.5 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[13px] font-medium';
 
-        const endpointLabel = snap.settings.wsEndpoint || 'Endpoint Not Configured';
+        const dbTxt = snap.databaseStatus ? snap.databaseStatus.status : 'unconfigured';
         const tHealth = snap.health.telemetry;
         banner.textContent =
-            `Connection Health: ${snap.wsStatusLabel} (${endpointLabel}, ${snap.packetCount} pkts, Last: ${snap.lastPacketTimeStr}) · ` +
-            `Telemetry Health: GPS ${tHealth.gpsPositionQuality} | Battery Volt ${tHealth.batteryVoltageStatus === 'valid' ? 'OK' : tHealth.batteryVoltageStatus} | Auto Readiness: ${tHealth.autonomousReady ? 'Ready' : 'Blocked'}`;
+            `Backend Socket.IO: ${snap.socketStatusLabel || 'DISCONNECTED'} (${snap.backendHost || 'Not Configured'}, DB: ${dbTxt}) · ` +
+            `Device ${snap.settings.droneId}: ${snap.deviceConnectionStatus || 'Disconnected'} (${snap.packetCount} pkts, Last: ${snap.lastPacketTimeStr}) · ` +
+            `GPS ${tHealth.gpsPositionQuality} | Battery Volt ${tHealth.batteryVoltageStatus === 'valid' ? 'OK' : tHealth.batteryVoltageStatus} | Auto Readiness: ${tHealth.autonomousReady ? 'Ready' : 'Blocked'}`;
 
         document.getElementById('hw-cards-grid').innerHTML = snap.hardwareComponents
             .map((c) => {

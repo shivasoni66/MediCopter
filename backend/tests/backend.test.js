@@ -1,0 +1,408 @@
+'use strict';
+
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const net = require('net');
+const assert = require('assert');
+const { spawn } = require('child_process');
+const WebSocket = require('ws');
+const { io: ioClient } = require('socket.io-client');
+const { createBackendApp } = require('../server');
+
+const fixtures = require('../../tests/fixtures/hardware-packets');
+
+const TEST_DEVICE_TOKEN = 'test-only-token-a9b8c7d6e5f40123456789abcdef0123456789abcdef';
+const TEST_DEVICE_ID = 'MEDICOPTER-01';
+const TEST_ORIGIN = 'http://localhost:8787';
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function getFreePort() {
+    return new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.unref();
+        srv.on('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const { port } = srv.address();
+            srv.close(() => resolve(port));
+        });
+    });
+}
+
+function findMongodBinary() {
+    const candidates = [
+        'C:\\Program Files\\MongoDB\\Server\\8.3\\bin\\mongod.exe',
+        'C:\\Program Files\\MongoDB\\Server\\8.2\\bin\\mongod.exe',
+        'C:\\Program Files\\MongoDB\\Server\\8.0\\bin\\mongod.exe',
+        'C:\\Program Files\\MongoDB\\Server\\7.0\\bin\\mongod.exe',
+        'mongod'
+    ];
+    for (const c of candidates) {
+        if (c === 'mongod' || fs.existsSync(c)) return c;
+    }
+    return null;
+}
+
+async function waitForPortOpen(port, host = '127.0.0.1', timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const open = await new Promise((resolve) => {
+            const sock = net.createConnection({ port, host });
+            sock.once('connect', () => { sock.destroy(); resolve(true); });
+            sock.once('error', () => { sock.destroy(); resolve(false); });
+        });
+        if (open) return;
+        await delay(150);
+    }
+    throw new Error(`Timed out waiting for ${host}:${port} to listen`);
+}
+
+async function startEphemeralMongod() {
+    if (process.env.TEST_MONGODB_URI) {
+        return { uri: process.env.TEST_MONGODB_URI, stop: async () => {} };
+    }
+    const bin = findMongodBinary();
+    if (!bin) {
+        throw new Error('mongod binary not found and TEST_MONGODB_URI not set');
+    }
+    const port = await getFreePort();
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicopter-mongod-'));
+    const proc = spawn(bin, ['--dbpath', dbDir, '--port', String(port), '--bind_ip', '127.0.0.1'], {
+        stdio: 'ignore',
+        windowsHide: true
+    });
+
+    try {
+        await waitForPortOpen(port, '127.0.0.1', 15000);
+    } catch (err) {
+        proc.kill();
+        fs.rmSync(dbDir, { recursive: true, force: true });
+        throw err;
+    }
+
+    return {
+        uri: `mongodb://127.0.0.1:${port}/medicopter_test`,
+        stop: async () => {
+            await new Promise((resolve) => {
+                proc.once('exit', resolve);
+                proc.kill('SIGTERM');
+                setTimeout(resolve, 2500);
+            });
+            fs.rmSync(dbDir, { recursive: true, force: true });
+        }
+    };
+}
+
+function connectDeviceWs(url, headers = {}) {
+    return new Promise((resolve, reject) => {
+        const ws = new WebSocket(url, { headers });
+        const messages = [];
+        ws.on('message', (d) => {
+            try { messages.push(JSON.parse(d.toString())); } catch (_) { messages.push(d.toString()); }
+        });
+        ws.once('open', () => resolve({ ws, messages }));
+        ws.once('unexpected-response', (_req, res) => {
+            reject(Object.assign(new Error(`WS Upgrade Rejected HTTP ${res.statusCode}`), { statusCode: res.statusCode }));
+        });
+        ws.once('error', (err) => reject(err));
+    });
+}
+
+function connectDashboardSocket(baseUrl, origin = TEST_ORIGIN) {
+    return new Promise((resolve, reject) => {
+        const sock = ioClient(baseUrl, {
+            transports: ['websocket', 'polling'],
+            extraHeaders: origin ? { Origin: origin } : {},
+            reconnection: true,
+            reconnectionDelay: 150
+        });
+        const events = [];
+        for (const evt of ['device:status', 'telemetry:update', 'telemetry:stale', 'mission:update', 'flight:completed', 'alert:new', 'alert:resolved', 'command:ack']) {
+            sock.on(evt, (payload) => events.push({ evt, payload, ts: Date.now() }));
+        }
+        sock.once('connect', () => resolve({ sock, events }));
+        sock.once('connect_error', (err) => reject(err));
+    });
+}
+
+async function waitForEvent(events, evtName, predicate = () => true, timeoutMs = 4000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        const hit = events.find((e) => e.evt === evtName && predicate(e.payload));
+        if (hit) return hit.payload;
+        await delay(50);
+    }
+    throw new Error(`Timed out waiting for Socket.IO event '${evtName}'`);
+}
+
+(async () => {
+    process.env.LOG_LEVEL = 'silent';
+
+    // -------------------------------------------------------------------------
+    // PART 1: MongoDB Connection Failure & Unreachable Database Behavior
+    // -------------------------------------------------------------------------
+    const deadDbPort = await getFreePort();
+    const failServer = createBackendApp({
+        port: 0,
+        nodeEnv: 'test',
+        mongodbUri: `mongodb://127.0.0.1:${deadDbPort}/fail_db`,
+        dbConnectTimeoutMs: 500,
+        deviceToken: TEST_DEVICE_TOKEN,
+        defaultDeviceId: TEST_DEVICE_ID,
+        allowedOrigins: [TEST_ORIGIN]
+    });
+    const { port: failPort } = await failServer.start();
+    const failBase = `http://127.0.0.1:${failPort}`;
+
+    try {
+        const hRes = await fetch(`${failBase}/health`);
+        assert.strictEqual(hRes.status, 200);
+        const hBody = await hRes.json();
+        assert.strictEqual(hBody.status, 'degraded');
+        assert.strictEqual(hBody.database.connected, false);
+        assert.strictEqual(hBody.database.status, 'unavailable');
+
+        const apiHealthRes = await fetch(`${failBase}/api/health`);
+        assert.strictEqual(apiHealthRes.status, 200);
+        const apiHealthJson = await apiHealthRes.json();
+        assert.strictEqual(apiHealthJson.database.status, 'unavailable');
+
+        const strictRes = await fetch(`${failBase}/health?strict=true`);
+        assert.strictEqual(strictRes.status, 503);
+
+        for (const p of ['/api/missions', '/api/flights', '/api/alerts']) {
+            const res = await fetch(`${failBase}${p}`);
+            assert.strictEqual(res.status, 503, `${p} must return 503 when MongoDB is unavailable`);
+            const errJson = await res.json();
+            assert.strictEqual(errJson.code, 'DB_UNAVAILABLE');
+        }
+        console.log('[PASS] 1. Health & MongoDB connection failure reported cleanly (503 on DB routes)');
+    } finally {
+        await failServer.stop();
+    }
+
+    // -------------------------------------------------------------------------
+    // PART 2: Full Stack with Real Ephemeral MongoDB + Express + WS + Socket.IO
+    // -------------------------------------------------------------------------
+    const mongo = await startEphemeralMongod();
+    const appInstance = createBackendApp({
+        port: 0,
+        nodeEnv: 'test',
+        mongodbUri: mongo.uri,
+        deviceToken: TEST_DEVICE_TOKEN,
+        defaultDeviceId: TEST_DEVICE_ID,
+        allowedOrigins: [TEST_ORIGIN],
+        staleThresholdMs: 700,
+        heartbeatStaleMs: 900,
+        telemetrySampleMs: 500
+    });
+    const { port } = await appInstance.start();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const wsDeviceUrl = `ws://127.0.0.1:${port}/device`;
+
+    try {
+        // 2. Express health + Disconnected initial device status + CORS checks
+        const health = await (await fetch(`${baseUrl}/api/health`)).json();
+        assert.strictEqual(health.ok, true);
+        assert.strictEqual(health.status, 'ok');
+        assert.strictEqual(health.database.connected, true);
+
+        const devStatusInit = await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`)).json();
+        assert.strictEqual(devStatusInit.device.connectionState, 'disconnected');
+        assert.strictEqual(devStatusInit.device.wsConnected, false);
+
+        const disallowedOriginRes = await fetch(`${baseUrl}/api/devices`, {
+            headers: { Origin: 'https://evil-origin.example' }
+        });
+        assert.strictEqual(disallowedOriginRes.status, 403, 'Disallowed CORS origin must be rejected');
+        console.log('[PASS] 2. Express /health, /api/health, initial disconnected device, and CORS restriction');
+
+        // 3. Invalid Device Auth rejected before WS upgrade (401 / 403)
+        await assert.rejects(
+            () => connectDeviceWs(wsDeviceUrl, { 'x-device-token': 'wrong-token', 'x-device-id': TEST_DEVICE_ID }),
+            (err) => err.statusCode === 401
+        );
+        await assert.rejects(
+            () => connectDeviceWs(wsDeviceUrl, {}),
+            (err) => err.statusCode === 401
+        );
+        await assert.rejects(
+            () => connectDeviceWs(wsDeviceUrl, { 'x-device-token': TEST_DEVICE_TOKEN, 'x-device-id': 'ROGUE-DRONE' }),
+            (err) => err.statusCode === 403
+        );
+        console.log('[PASS] 3. Invalid/missing device token rejected (401) and unauthorized deviceId blocked (403)');
+
+        // 4. Dashboard Socket.IO connect + Telemetry-only Command Lock check
+        const { sock: dashSock, events: dashEvents } = await connectDashboardSocket(baseUrl);
+        await waitForEvent(dashEvents, 'device:status', (d) => d.connectionState === 'disconnected');
+
+        dashSock.emit('command', { command: 'TAKEOFF' });
+        const ack = await waitForEvent(dashEvents, 'command:ack');
+        assert.strictEqual(ack.accepted, false);
+
+        const cmdApiRes = await fetch(`${baseUrl}/api/commands`, { method: 'POST', body: JSON.stringify({ command: 'ARM' }), headers: { 'Content-Type': 'application/json' } });
+        assert.strictEqual(cmdApiRes.status, 403);
+        console.log('[PASS] 4. Dashboard Socket.IO connected & telemetry-only command lock verified');
+
+        // 5. Device WebSocket Authenticated Connection + Valid / Missing GPS / Missing Battery / Null RPM / Invalid Packets
+        const { ws: devWs1, messages: devMsgs1 } = await connectDeviceWs(wsDeviceUrl, {
+            'x-device-token': TEST_DEVICE_TOKEN,
+            'x-device-id': TEST_DEVICE_ID
+        });
+        await waitForEvent(dashEvents, 'device:status', (d) => d.wsConnected === true);
+
+        // 5a. Invalid packets rejected without advancing packetCount
+        devWs1.send('{bad json');
+        devWs1.send(JSON.stringify({ timestampMs: 1000, lat: 199.5, lng: 77.3, batteryPct: 250 }));
+        await delay(120);
+        assert.ok(devMsgs1.some((m) => m.ack && m.ack.accepted === false));
+        let latest = (await (await fetch(`${baseUrl}/api/telemetry/latest`)).json()).telemetry;
+        assert.strictEqual(latest.packetCount, 0, 'Invalid packets must not increment packetCount');
+
+        // 5b. Pixhawk heartbeat with No Fix + (0,0) null-island guard + missing battery + null RPM
+        devWs1.send(JSON.stringify({ ...fixtures.pixhawkHeartbeatNoGpsFix, deviceId: TEST_DEVICE_ID }));
+        const noFixUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.flightMode === 'STABILIZE');
+        assert.strictEqual(noFixUpd.lat, null);
+        assert.strictEqual(noFixUpd.lng, null);
+        assert.strictEqual(noFixUpd.gpsFix, 'No Fix');
+        assert.strictEqual(noFixUpd.voltage, null);
+        assert.strictEqual(noFixUpd.batteryPct, null);
+        assert.strictEqual(noFixUpd.rpm, null);
+
+        // 5c. Observed poor GPS + 0.1V implausible battery voltage w/ 99% batteryPct + 160° -> SSE
+        dashEvents.length = 0;
+        devWs1.send(JSON.stringify({ ...fixtures.observedBenchPoorGpsInvalidBatt, deviceId: TEST_DEVICE_ID }));
+        const benchUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.flightMode === 'ALT_HOLD');
+        assert.strictEqual(benchUpd.flightStageLabel, 'Grounded / Disarmed');
+        assert.strictEqual(benchUpd.headingCompass, 'SSE');
+        assert.strictEqual(benchUpd.voltage, null);
+        assert.strictEqual(benchUpd.voltageStatus, 'invalid');
+        assert.strictEqual(benchUpd.batteryPct, 99);
+        assert.strictEqual(benchUpd.gpsQuality.qualityLevel, 'poor');
+        assert.strictEqual(benchUpd.rpm, null);
+
+        // 5d. Valid BATTERY_STATUS.voltages[] + Improved GPS -> Good Quality & Autonomous Ready
+        dashEvents.length = 0;
+        devWs1.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID }));
+        const goodUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltage === 15.4);
+        assert.strictEqual(goodUpd.voltageStatus, 'valid');
+        assert.strictEqual(goodUpd.health.telemetry.autonomousReady, true);
+        console.log('[PASS] 5. Authenticated /device WS, invalid packet rejection, missing GPS/battery, null RPM & Socket.IO broadcast');
+
+        // 6. Stale Telemetry (> 700ms configured threshold)
+        dashEvents.length = 0;
+        const staleEvt = await waitForEvent(dashEvents, 'telemetry:stale', () => true, 2500);
+        assert.strictEqual(staleEvt.deviceId, TEST_DEVICE_ID);
+        await waitForEvent(dashEvents, 'alert:new', (a) => a.alert && a.alert.condKey === 'telemetry_stale');
+        const devStale = (await (await fetch(`${baseUrl}/api/devices/${TEST_DEVICE_ID}/status`)).json()).device;
+        assert.strictEqual(devStale.stale, true);
+        assert.strictEqual(devStale.connectionState, 'stale');
+        console.log('[PASS] 6. Stale telemetry detection, Socket.IO telemetry:stale & alert:new');
+
+        // 7. Device Disconnect & Reconnection Recovery + Alert Resolution
+        dashEvents.length = 0;
+        devWs1.close();
+        await waitForEvent(dashEvents, 'device:status', (d) => d.wsConnected === false && d.connectionState === 'disconnected');
+        await waitForEvent(dashEvents, 'alert:new', (a) => a.alert && a.alert.condKey === 'esp32_disconnected');
+
+        dashEvents.length = 0;
+        const { ws: devWs2 } = await connectDeviceWs(wsDeviceUrl, {
+            authorization: `Bearer ${TEST_DEVICE_TOKEN}`,
+            'x-device-id': TEST_DEVICE_ID
+        });
+        await waitForEvent(dashEvents, 'device:status', (d) => d.wsConnected === true);
+        await waitForEvent(dashEvents, 'alert:resolved', (a) => a.alert && a.alert.condKey === 'esp32_disconnected');
+        console.log('[PASS] 7. Device disconnect, Bearer token reconnection & alert resolution');
+
+        // 8. Mission CRUD + Socket.IO mission:update + Validation
+        dashEvents.length = 0;
+        const badMissionRes = await fetch(`${baseUrl}/api/missions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: '', lat: 999, lng: 77 })
+        });
+        assert.strictEqual(badMissionRes.status, 400);
+
+        const createMisRes = await fetch(`${baseUrl}/api/missions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: 'Emergency Insulin Dispatch',
+                destinationName: 'Bhopal Trauma Center',
+                lat: 23.2599,
+                lng: 77.4126,
+                payloadName: 'Insulated Medical Box A',
+                priority: 'Critical'
+            })
+        });
+        assert.strictEqual(createMisRes.status, 201);
+        const createdMission = (await createMisRes.json()).mission;
+        assert.strictEqual(createdMission.storageType, 'MongoDB Atlas');
+        await waitForEvent(dashEvents, 'mission:update', (m) => m.action === 'created' && m.mission.id === createdMission.id);
+
+        const listMissions = await (await fetch(`${baseUrl}/api/missions`)).json();
+        assert.strictEqual(listMissions.missions.length, 1);
+
+        const putRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Emergency Blood Dispatch', priority: 'Urgent' })
+        });
+        assert.strictEqual(putRes.status, 200);
+        assert.strictEqual((await putRes.json()).mission.title, 'Emergency Blood Dispatch');
+
+        // 9. Confirmed Flight History Persistence (Takeoff -> Disarm -> MongoDB + flight:completed)
+        dashEvents.length = 0;
+        devWs2.send(JSON.stringify({ ...fixtures.validBatteryAndTakeoff, deviceId: TEST_DEVICE_ID }));
+        await delay(100);
+        devWs2.send(JSON.stringify({ ...fixtures.confirmedLandingDisarmed, deviceId: TEST_DEVICE_ID }));
+        const fltEvt = await waitForEvent(dashEvents, 'flight:completed');
+        assert.strictEqual(fltEvt.flight.storageType, 'MongoDB Atlas');
+        assert.strictEqual(fltEvt.flight.missionCode, createdMission.id);
+
+        const flightsRes = await (await fetch(`${baseUrl}/api/flights`)).json();
+        assert.strictEqual(flightsRes.flights.length, 1);
+        const oneFlightRes = await fetch(`${baseUrl}/api/flights/${fltEvt.flight.flightId}`);
+        assert.strictEqual(oneFlightRes.status, 200);
+        console.log('[PASS] 8 & 9. Mission CRUD (400/201/200) + Flight history MongoDB persistence & flight:completed');
+
+        // Delete mission cleanup test
+        const delRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`, { method: 'DELETE' });
+        assert.strictEqual(delRes.status, 200);
+        const missingMisRes = await fetch(`${baseUrl}/api/missions/${createdMission.id}`);
+        assert.strictEqual(missingMisRes.status, 404);
+
+        // 10. Alert Persistence + PATCH /api/alerts/:id/read + Sampled Telemetry History
+        const alertsJson = await (await fetch(`${baseUrl}/api/alerts`)).json();
+        assert.ok(alertsJson.alerts.length >= 1, 'Expected persisted MongoDB alerts');
+        const unreadTarget = alertsJson.alerts[0];
+        const readRes = await fetch(`${baseUrl}/api/alerts/${unreadTarget.id}/read`, { method: 'PATCH' });
+        assert.strictEqual(readRes.status, 200);
+        assert.strictEqual((await readRes.json()).alert.read, true);
+
+        const histRes = await (await fetch(`${baseUrl}/api/telemetry/history?limit=10`)).json();
+        assert.ok(histRes.count >= 1, 'Expected sampled telemetry history record');
+        console.log('[PASS] 10. Alert MongoDB persistence, PATCH /read & sampled telemetry history');
+
+        // 11. Socket.IO Reconnection Verification (brief disconnect + auto reconnect)
+        dashSock.disconnect();
+        await delay(100);
+        const reconnected = await new Promise((resolve) => {
+            dashSock.once('connect', () => resolve(true));
+            dashSock.connect();
+        });
+        assert.strictEqual(reconnected, true);
+        console.log('[PASS] 11. Dashboard Socket.IO reconnection verified');
+
+        devWs2.close();
+        dashSock.disconnect();
+    } finally {
+        await appInstance.stop();
+        await mongo.stop();
+    }
+
+    console.log('\n[ALL BACKEND TESTS PASSED]');
+})();

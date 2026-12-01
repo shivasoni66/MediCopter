@@ -1,5 +1,5 @@
 /**
- * Page 8: Settings Form Sync & Live Connection Diagnostics (Zero Hardcoded Defaults)
+ * Page 8: Settings Form Sync & Backend/Device Connection Diagnostics
  */
 (function (global) {
     'use strict';
@@ -8,7 +8,7 @@
         document.getElementById('set-drone-name').value = s.droneName;
         document.getElementById('set-drone-id').value = s.droneId;
         document.getElementById('set-api-url').value = s.apiBaseUrl || '';
-        document.getElementById('set-ws-url').value = s.wsEndpoint || '';
+        document.getElementById('set-ws-url').value = s.socketUrl || '';
         document.getElementById('set-home-name').value = s.homeName || '';
         document.getElementById('set-home-lat').value = typeof s.homeLat === 'number' ? s.homeLat : '';
         document.getElementById('set-home-lng').value = typeof s.homeLng === 'number' ? s.homeLng : '';
@@ -24,14 +24,26 @@
     function renderSettingsDiagnostics(snap) {
         const wsEl = document.getElementById('diag-ws-state');
         if (!wsEl) return;
-        wsEl.textContent = `${snap.wsStatusLabel || 'CLOSED'} (${snap.connectionState || 'disconnected'})`;
-        document.getElementById('diag-esp32-ip').textContent = snap.esp32Ip || 'Not Configured';
+        const sioLabel = snap.socketStatusLabel || 'DISCONNECTED';
+        const hostLabel = snap.backendHost || 'Not Configured';
+        wsEl.textContent = `${sioLabel} (${hostLabel})`;
+
+        const devLabel = snap.deviceConnectionStatus || 'Disconnected';
+        document.getElementById('diag-esp32-ip').textContent = `${snap.settings.droneId || 'MEDICOPTER-01'}: ${devLabel} (WS:${snap.wsStatusLabel || 'CLOSED'})`;
         document.getElementById('diag-wifi-rssi').textContent =
             typeof snap.wifiRssiDbm === 'number' ? `${snap.wifiRssiDbm} dBm` : 'N/A';
         document.getElementById('diag-last-rx').textContent =
             `${snap.lastPacketTimeStr || 'N/A'} (${snap.packetCount ?? 0} pkts)`;
         document.getElementById('diag-source').textContent = snap.source || 'N/A';
-        document.getElementById('diag-error').textContent = snap.connectionError || 'None';
+
+        const db = snap.databaseStatus || { status: 'unconfigured' };
+        let errTxt = snap.connectionError;
+        if (!errTxt) {
+            errTxt = db.connected
+                ? 'None · MongoDB: connected'
+                : `DB: ${db.status || 'unavailable'}${db.error ? ' (' + db.error + ')' : ''}`;
+        }
+        document.getElementById('diag-error').textContent = errTxt;
     }
 
     global.MedicopterPages = global.MedicopterPages || {};

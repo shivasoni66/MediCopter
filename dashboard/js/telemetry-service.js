@@ -3,20 +3,20 @@
  * Confirmed Flight History & Event Alerts Store
  *
  * Single Source of Truth consumed by all 8 application pages.
- * Operational Architecture:
- *   Pixhawk 2.4.8 -> ESP32 UART2 -> Wi-Fi -> WebSocket -> TelemetryService -> 8 Pages
+ * Cloud Production Architecture:
+ *   Pixhawk 2.4.8 -> ESP32 Outbound WSS -> Render Backend -> Socket.IO + REST -> TelemetryService -> 8 Pages
  *
- * Zero hardcoded coordinates, zero demo simulators, zero fabricated sensor values.
+ * Zero hardcoded ESP32 private IPs, zero simulated telemetry, zero static fallback data.
  */
 (function (global) {
     'use strict';
 
-    const SETTINGS_KEY = 'medicopter_settings_v5';
+    const SETTINGS_KEY = 'medicopter_settings_v6';
     const MISSIONS_KEY = 'medicopter_missions_v1';
     const FLIGHTS_KEY = 'medicopter_flights_v2';
     const STALE_THRESHOLD_MS = 3500;
     const SUBSYSTEM_STALE_MS = 5000;
-    const WS_CONNECT_TIMEOUT_MS = 6000;
+    const CONNECT_TIMEOUT_MS = 6000;
     const UINT16_MAX = 65535;
     const MIN_PLAUSIBLE_BATT_V = 3.0;
     const MAX_PLAUSIBLE_BATT_V = 60.0;
@@ -36,6 +36,7 @@
         droneName: 'MEDICOPTER',
         droneId: 'MEDICOPTER-01',
         apiBaseUrl: '',
+        socketUrl: '',
         wsEndpoint: '',
         homeName: '',
         homeLat: null,
@@ -78,6 +79,14 @@
         } catch (_) {
             return null;
         }
+    }
+
+    function normalizeHttpBaseUrl(rawUrl) {
+        const clean = String(rawUrl || '').trim().replace(/\/+$/, '');
+        if (!clean) return '';
+        if (clean.startsWith('wss://')) return 'https://' + clean.slice(6);
+        if (clean.startsWith('ws://')) return 'http://' + clean.slice(5);
+        return clean;
     }
 
     function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -210,11 +219,14 @@
         const hLat = validFiniteNumber(merged.homeLat === '' || merged.homeLat === null ? null : Number(merged.homeLat), -90, 90);
         const hLng = validFiniteNumber(merged.homeLng === '' || merged.homeLng === null ? null : Number(merged.homeLng), -180, 180);
         const geoR = validFiniteNumber(merged.geofenceRadiusM === '' || merged.geofenceRadiusM === null ? null : Number(merged.geofenceRadiusM), 10, 50000);
+        const apiBaseUrl = String(merged.apiBaseUrl || '').trim().replace(/\/+$/, '');
+        const socketUrl = String(merged.socketUrl || merged.wsEndpoint || '').trim().replace(/\/+$/, '');
         return {
             droneName: String(merged.droneName || 'MEDICOPTER').trim() || 'MEDICOPTER',
             droneId: String(merged.droneId || 'MEDICOPTER-01').trim() || 'MEDICOPTER-01',
-            apiBaseUrl: String(merged.apiBaseUrl || '').trim(),
-            wsEndpoint: String(merged.wsEndpoint || '').trim(),
+            apiBaseUrl,
+            socketUrl,
+            wsEndpoint: socketUrl || apiBaseUrl,
             homeName: String(merged.homeName || '').trim(),
             homeLat: hLat !== null && hLng !== null ? hLat : null,
             homeLng: hLat !== null && hLng !== null ? hLng : null,
@@ -232,15 +244,24 @@
         constructor(options = {}) {
             const savedSettings = safeStorageGet(SETTINGS_KEY, {});
             this.settings = sanitizeSettings({ ...savedSettings, ...(options.settings || {}) });
+            this._socketFactory = options.socketFactory || (typeof global.io === 'function' ? global.io : null);
+            this._fetch = options.fetch || (typeof global.fetch === 'function' ? global.fetch.bind(global) : null);
+
             this.listeners = new Set();
             this.staleTimer = null;
-            this.ws = null;
-            this.wsConnectTimeout = null;
-            this.reconnectTimer = null;
-            this.restTimer = null;
+            this.socket = null;
+            this.connectTimeout = null;
+            this.ws = null; // compatibility handle representing active transport state
+
+            this.backendConnected = false;
+            this.socketStatusLabel = 'DISCONNECTED';
+            this.deviceWsOpen = false;
+            this.connectionState = this._getResolvedSocketUrl() ? 'connecting' : 'disconnected';
+            this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
 
             this._alertSeq = 1;
-            const loadedMissions = safeStorageGet(MISSIONS_KEY, []);
+            const hasBackend = Boolean(this._getResolvedApiUrl());
+            const loadedMissions = hasBackend ? [] : safeStorageGet(MISSIONS_KEY, []);
             this.missions = Array.isArray(loadedMissions)
                 ? loadedMissions.filter(
                       (m) =>
@@ -256,10 +277,9 @@
             }, 0);
             this.activeMissionId = this.missions.length > 0 ? this.missions[0].id : null;
 
-            const loadedFlights = safeStorageGet(FLIGHTS_KEY, []);
+            const loadedFlights = hasBackend ? [] : safeStorageGet(FLIGHTS_KEY, []);
             this.flightHistory = Array.isArray(loadedFlights) ? loadedFlights : [];
 
-            this.connectionState = this.settings.wsEndpoint ? 'connecting' : 'disconnected';
             this.telemetryValid = false;
             this.lastPacketAt = null;
             this.lastHeartbeatAt = null;
@@ -272,10 +292,20 @@
             this.lastBaroAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
-            this.connectionError = this.settings.wsEndpoint ? null : 'ESP32 WebSocket URL not configured.';
+            this.connectionError = this._getResolvedSocketUrl()
+                ? null
+                : 'Backend Socket.IO URL not configured. Configure Render Backend URL in Settings.';
             this.commandAck = null;
 
             this._initTelemetryState();
+        }
+
+        _getResolvedSocketUrl() {
+            return String(this.settings.socketUrl || this.settings.wsEndpoint || this.settings.apiBaseUrl || '').trim();
+        }
+
+        _getResolvedApiUrl() {
+            return normalizeHttpBaseUrl(this.settings.apiBaseUrl || this.settings.socketUrl || this.settings.wsEndpoint);
         }
 
         _initTelemetryState() {
@@ -309,7 +339,7 @@
                 yaw: null,
                 batteryPct: null,
                 voltage: null,
-                voltageStatus: 'unavailable', // 'valid' | 'invalid' | 'unavailable'
+                voltageStatus: 'unavailable',
                 voltageRawRejected: null,
                 voltageSource: 'N/A',
                 validCellsMv: [],
@@ -421,7 +451,7 @@
         _raiseConditionAlert(condKey, level, title, message, relatedHardware = 'Flight System') {
             if (condKey && this.state.activeAlertKeys[condKey]) return;
             const alertObj = {
-                id: this._alertSeq++,
+                id: `LOCAL-${this._alertSeq++}`,
                 condKey: condKey || null,
                 time: formatTime(new Date()),
                 level,
@@ -471,17 +501,55 @@
             });
         }
 
-        markAlertRead(id) {
-            const a = this.state.alerts.find((item) => item.id === id);
+        _upsertRemoteAlert(alertObj) {
+            if (!alertObj || !alertObj.id) return;
+            const idx = this.state.alerts.findIndex((a) => String(a.id) === String(alertObj.id));
+            if (idx >= 0) {
+                this.state.alerts[idx] = { ...this.state.alerts[idx], ...alertObj };
+            } else {
+                this.state.alerts.unshift(alertObj);
+                if (this.state.alerts.length > 100) this.state.alerts.pop();
+            }
+            if (alertObj.condKey) {
+                if (alertObj.resolved) delete this.state.activeAlertKeys[alertObj.condKey];
+                else this.state.activeAlertKeys[alertObj.condKey] = alertObj.id;
+            }
+        }
+
+        async markAlertRead(id) {
+            const a = this.state.alerts.find((item) => String(item.id) === String(id));
             if (a) {
                 a.read = true;
                 this._emit();
             }
+            const apiUrl = this._getResolvedApiUrl();
+            if (apiUrl && this._fetch && !String(id).startsWith('LOCAL-')) {
+                try {
+                    const res = await this._fetch(`${apiUrl}/api/alerts/${encodeURIComponent(id)}/read`, {
+                        method: 'PATCH',
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        if (data && data.alert) {
+                            this._upsertRemoteAlert(data.alert);
+                            this._emit();
+                        }
+                    }
+                } catch (_) {}
+            }
         }
 
         markAllAlertsRead() {
+            const unreadRemote = this.state.alerts.filter((a) => !a.read && !String(a.id).startsWith('LOCAL-'));
             this.state.alerts.forEach((a) => { a.read = true; });
             this._emit();
+            const apiUrl = this._getResolvedApiUrl();
+            if (apiUrl && this._fetch) {
+                unreadRemote.forEach((a) => {
+                    this._fetch(`${apiUrl}/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => {});
+                });
+            }
         }
 
         clearLogs() {
@@ -489,17 +557,20 @@
             this._emit();
         }
 
-        // Settings Management (Real Operator Configuration)
+        // Settings Management (Backend API + Socket.IO + Operator Home Config)
         saveSettings(partial) {
-            const prevWs = this.settings.wsEndpoint;
-            const prevRefresh = this.settings.refreshMs;
+            const prevSocket = this._getResolvedSocketUrl();
+            const prevApi = this._getResolvedApiUrl();
+            const prevDroneId = this.settings.droneId;
 
             this.settings = sanitizeSettings({ ...this.settings, ...partial });
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
 
-            if (this.settings.wsEndpoint !== prevWs || this.settings.refreshMs !== prevRefresh) {
-                this.reconnect(this.settings.wsEndpoint);
+            const nextSocket = this._getResolvedSocketUrl();
+            const nextApi = this._getResolvedApiUrl();
+            if (nextSocket !== prevSocket || nextApi !== prevApi || this.settings.droneId !== prevDroneId) {
+                this.reconnect(nextSocket);
             } else {
                 this._emit();
             }
@@ -509,23 +580,117 @@
             this.settings = sanitizeSettings(DEFAULT_SETTINGS);
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
-            this.reconnect(this.settings.wsEndpoint);
+            this.reconnect('');
         }
 
-        // Operator-Created Mission CRUD (Saved Configuration Only — Does Not Execute Flight)
-        createMission({ title, destinationName, lat, lng, payloadName, priority }) {
+        async _apiRequest(path, options = {}) {
+            const apiUrl = this._getResolvedApiUrl();
+            if (!apiUrl || !this._fetch) {
+                return { ok: false, unconfigured: true, error: 'Backend API Base URL not configured.' };
+            }
+            const res = await this._fetch(`${apiUrl}${path}`, {
+                ...options,
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(options.headers || {})
+                }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                return {
+                    ok: false,
+                    status: res.status,
+                    error: data.error || `HTTP ${res.status}`,
+                    code: data.code || 'HTTP_ERROR'
+                };
+            }
+            return { ok: true, data };
+        }
+
+        async _hydrateFromBackendRest() {
+            const apiUrl = this._getResolvedApiUrl();
+            if (!apiUrl || !this._fetch) return;
+            const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
+
+            const [healthRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
+                this._apiRequest('/api/health'),
+                this._apiRequest(`/api/devices/${droneId}/status`),
+                this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
+                this._apiRequest(`/api/missions?deviceId=${droneId}`),
+                this._apiRequest(`/api/flights?deviceId=${droneId}`),
+                this._apiRequest(`/api/alerts?deviceId=${droneId}`)
+            ]);
+
+            if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
+                this.databaseStatus = healthRes.value.data.database;
+            }
+            if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data.device) {
+                this._applyDeviceStatus(devRes.value.data.device, false);
+            }
+            if (latestRes.status === 'fulfilled' && latestRes.value.ok && latestRes.value.data.telemetry) {
+                const t = latestRes.value.data.telemetry;
+                if (t.lastPacketAt !== null || this.deviceWsOpen) {
+                    this.applyBackendSnapshot(t, false);
+                }
+            }
+            if (misRes.status === 'fulfilled' && misRes.value.ok && Array.isArray(misRes.value.data.missions)) {
+                this.missions = misRes.value.data.missions;
+                if (this.missions.length > 0 && !this.missions.some((m) => m.id === this.activeMissionId)) {
+                    const active = this.missions.find((m) => m.status !== 'Cancelled') || this.missions[0];
+                    this.activeMissionId = active ? active.id : null;
+                }
+                this._refreshRouteWaypoints();
+            }
+            if (fltRes.status === 'fulfilled' && fltRes.value.ok && Array.isArray(fltRes.value.data.flights)) {
+                this.flightHistory = fltRes.value.data.flights;
+            }
+            if (altRes.status === 'fulfilled' && altRes.value.ok && Array.isArray(altRes.value.data.alerts)) {
+                this.state.alerts = altRes.value.data.alerts;
+            }
+            this._emit();
+        }
+
+        // Operator Mission CRUD (Persists to MongoDB via REST when backend API URL is configured)
+        async createMission({ title, destinationName, lat, lng, payloadName, priority }) {
             const cleanLat = validFiniteNumber(Number(lat), -90, 90);
             const cleanLng = validFiniteNumber(Number(lng), -180, 180);
-            if (cleanLat === null || cleanLng === null) return null;
+            if (cleanLat === null || cleanLng === null) return { ok: false, error: 'Invalid coordinates.' };
 
-            this._missionSeq += 1;
-            const id = `OP-${String(this._missionSeq).padStart(3, '0')}`;
             const target = {
                 lat: cleanLat,
                 lng: cleanLng,
                 name: String(destinationName || '').trim() || `Coordinates (${cleanLat.toFixed(4)}, ${cleanLng.toFixed(4)})`
             };
             const home = this.getHomeCoords();
+            const waypoints = this._buildMissionWaypoints(home, target);
+
+            if (this._getResolvedApiUrl()) {
+                const res = await this._apiRequest('/api/missions', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        deviceId: this.settings.droneId,
+                        title: String(title || '').trim(),
+                        destinationName: target.name,
+                        lat: target.lat,
+                        lng: target.lng,
+                        payloadName: String(payloadName || '').trim(),
+                        priority: priority || 'Urgent',
+                        waypoints
+                    })
+                });
+                if (!res.ok) {
+                    this._addLog('Mission', `Failed to save mission to backend: ${res.error}`);
+                    this._emit();
+                    return { ok: false, error: res.error };
+                }
+                const saved = res.data.mission;
+                this._upsertMission(saved);
+                this.selectMission(saved.id);
+                return { ok: true, mission: saved };
+            }
+
+            this._missionSeq += 1;
+            const id = `OP-${String(this._missionSeq).padStart(3, '0')}`;
             const mission = {
                 id,
                 title: String(title || '').trim() || `Operator Mission ${id}`,
@@ -537,17 +702,34 @@
                 status: 'Saved Config',
                 storageType: 'Local Browser Storage',
                 createdAt: formatTime(new Date()),
-                waypoints: this._buildMissionWaypoints(home, target)
+                waypoints
             };
             this.missions.unshift(mission);
             safeStorageSet(MISSIONS_KEY, this.missions);
             this.selectMission(id);
-            return mission;
+            return { ok: true, mission };
         }
 
-        editMission(id, updates) {
+        async editMission(id, updates) {
             const m = this.missions.find((item) => item.id === id);
             if (!m || (m.status !== 'Saved Config' && m.status !== 'Pending')) return false;
+
+            if (this._getResolvedApiUrl()) {
+                const res = await this._apiRequest(`/api/missions/${encodeURIComponent(id)}`, {
+                    method: 'PUT',
+                    body: JSON.stringify(updates)
+                });
+                if (!res.ok) {
+                    this._addLog('Mission', `Failed updating ${id}: ${res.error}`);
+                    this._emit();
+                    return false;
+                }
+                this._upsertMission(res.data.mission);
+                this._addLog('Config', `Updated mission configuration ${id} in MongoDB.`);
+                this._emit();
+                return true;
+            }
+
             if (updates.title) m.title = String(updates.title).trim();
             if (updates.payloadName) m.payloadName = String(updates.payloadName).trim();
             if (updates.priority) m.priority = updates.priority;
@@ -573,9 +755,25 @@
             return true;
         }
 
-        cancelMission(id) {
+        async cancelMission(id) {
             const idx = this.missions.findIndex((item) => item.id === id);
             if (idx === -1) return false;
+
+            if (this._getResolvedApiUrl()) {
+                const res = await this._apiRequest(`/api/missions/${encodeURIComponent(id)}`, {
+                    method: 'DELETE'
+                });
+                if (!res.ok) {
+                    this._addLog('Mission', `Failed deleting ${id}: ${res.error}`);
+                    this._emit();
+                    return false;
+                }
+                this._removeMission(id);
+                this._addLog('Config', `Deleted mission ${id} from backend.`);
+                this._emit();
+                return true;
+            }
+
             const m = this.missions[idx];
             if (m.status !== 'Saved Config' && m.status !== 'Pending') return false;
             m.status = 'Cancelled';
@@ -591,13 +789,34 @@
             return true;
         }
 
+        _upsertMission(mission) {
+            if (!mission || !mission.id) return;
+            const idx = this.missions.findIndex((m) => m.id === mission.id);
+            if (idx >= 0) this.missions[idx] = mission;
+            else this.missions.unshift(mission);
+            if (mission.id === this.activeMissionId) {
+                this.state.target = { lat: mission.lat, lng: mission.lng, name: mission.destinationName };
+                this._refreshRouteWaypoints();
+            }
+        }
+
+        _removeMission(missionId) {
+            this.missions = this.missions.filter((m) => m.id !== missionId);
+            if (this.activeMissionId === missionId) {
+                const next = this.missions.find((m) => m.status !== 'Cancelled');
+                this.activeMissionId = next ? next.id : null;
+                this.state.target = next ? { lat: next.lat, lng: next.lng, name: next.destinationName } : null;
+                this._refreshRouteWaypoints();
+            }
+        }
+
         selectMission(id) {
             const m = this.missions.find((item) => item.id === id);
             if (!m) return false;
             this.activeMissionId = m.id;
             this.state.target = { lat: m.lat, lng: m.lng, name: m.destinationName };
             this._refreshRouteWaypoints();
-            this._addLog('Config', `Selected saved mission ${m.id} (${m.destinationName}).`);
+            this._addLog('Config', `Selected mission ${m.id} (${m.destinationName}).`);
             this._emit();
             return true;
         }
@@ -614,7 +833,7 @@
             };
             this.state.target = target;
             const active = this._getActiveMission();
-            if (active && (active.status === 'Saved Config' || active.status === 'Pending')) {
+            if (active && (active.status === 'Saved Config' || active.status === 'Pending') && !this._getResolvedApiUrl()) {
                 active.destinationName = target.name;
                 active.lat = target.lat;
                 active.lng = target.lng;
@@ -634,15 +853,15 @@
             this._emit();
         }
 
-        // Lifecycle & Hardware Connection
+        // Lifecycle & Socket.IO Backend Connection
         start() {
             this._startStaleMonitor();
-            this._startHardware();
+            this._startBackendConnection();
             this._emit();
         }
 
         stop() {
-            this._stopHardware();
+            this._stopBackendConnection();
             if (this.staleTimer) {
                 clearInterval(this.staleTimer);
                 this.staleTimer = null;
@@ -651,10 +870,15 @@
 
         reconnect(endpointUrl) {
             if (endpointUrl !== undefined && endpointUrl !== null) {
-                this.settings.wsEndpoint = String(endpointUrl).trim();
+                const clean = String(endpointUrl).trim().replace(/\/+$/, '');
+                this.settings.socketUrl = clean;
+                this.settings.wsEndpoint = clean || this.settings.apiBaseUrl;
                 safeStorageSet(SETTINGS_KEY, this.settings);
             }
-            this._stopHardware();
+            this._stopBackendConnection();
+            this.backendConnected = false;
+            this.socketStatusLabel = 'DISCONNECTED';
+            this.deviceWsOpen = false;
             this.connectionError = null;
             this.commandAck = null;
             this.telemetryValid = false;
@@ -673,40 +897,31 @@
             this.start();
         }
 
-        _stopHardware() {
-            if (this.wsConnectTimeout) {
-                clearTimeout(this.wsConnectTimeout);
-                this.wsConnectTimeout = null;
+        _stopBackendConnection() {
+            if (this.connectTimeout) {
+                clearTimeout(this.connectTimeout);
+                this.connectTimeout = null;
             }
-            if (this.reconnectTimer) {
-                clearTimeout(this.reconnectTimer);
-                this.reconnectTimer = null;
-            }
-            if (this.ws) {
+            if (this.socket) {
                 try {
-                    this.ws.onopen = null;
-                    this.ws.onmessage = null;
-                    this.ws.onerror = null;
-                    this.ws.onclose = null;
-                    this.ws.close();
+                    if (typeof this.socket.removeAllListeners === 'function') this.socket.removeAllListeners();
+                    else if (typeof this.socket.off === 'function') this.socket.off();
+                    if (typeof this.socket.disconnect === 'function') this.socket.disconnect();
+                    else if (typeof this.socket.close === 'function') this.socket.close();
                 } catch (_) {}
-                this.ws = null;
+                this.socket = null;
             }
-            if (this.restTimer) {
-                clearInterval(this.restTimer);
-                this.restTimer = null;
-            }
+            this.ws = null;
         }
 
         _checkStaleNow(nowMs = Date.now()) {
-            const staleEvents = [];
             if (this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS) {
+                const changed = this.connectionState === 'connected_valid' || this.telemetryValid;
                 this.telemetryValid = false;
                 if (this.connectionState === 'connected_valid') {
                     this.connectionState = 'stale';
-                    staleEvents.push('stream');
                 }
-                if (this.settings.notifyStale) {
+                if (this.settings.notifyStale && !this.state.activeAlertKeys['telemetry_stale']) {
                     this._raiseConditionAlert(
                         'telemetry_stale',
                         'warning',
@@ -714,21 +929,11 @@
                         `No valid hardware packet received for ${Math.round((nowMs - this.lastPacketAt) / 1000)}s.`,
                         'ESP32 DevKit V1 Telemetry Bridge'
                     );
+                    return true;
                 }
+                return changed;
             }
-            if (this.lastHeartbeatAt !== null && nowMs - this.lastHeartbeatAt > SUBSYSTEM_STALE_MS) {
-                if (!this.state.activeAlertKeys['pixhawk_heartbeat_lost']) {
-                    this._raiseConditionAlert(
-                        'pixhawk_heartbeat_lost',
-                        'warning',
-                        'Pixhawk Heartbeat Lost',
-                        `No valid autopilot HEARTBEAT received for ${Math.round((nowMs - this.lastHeartbeatAt) / 1000)}s.`,
-                        'Pixhawk 2.4.8 Flight Controller'
-                    );
-                    staleEvents.push('heartbeat');
-                }
-            }
-            return staleEvents.length > 0;
+            return false;
         }
 
         _startStaleMonitor() {
@@ -740,202 +945,346 @@
             }, 1000);
         }
 
-        testConnection(endpointUrl) {
-            const url = String(endpointUrl || this.settings.wsEndpoint || '').trim();
-            if (!url) {
-                return Promise.resolve({ ok: false, message: 'Enter an ESP32 WebSocket or REST URL first.' });
+        async testConnection(socketUrlInput, apiUrlInput) {
+            const socketTarget = String(socketUrlInput || this._getResolvedSocketUrl() || '').trim().replace(/\/+$/, '');
+            const apiTarget = normalizeHttpBaseUrl(apiUrlInput || this.settings.apiBaseUrl || socketTarget);
+
+            if (!socketTarget && !apiTarget) {
+                return { ok: false, message: 'Enter a Backend API or Socket.IO URL first.' };
             }
-            if (url.startsWith('ws://') || url.startsWith('wss://')) {
+
+            let healthSummary = '';
+            if (apiTarget && (apiTarget.startsWith('http://') || apiTarget.startsWith('https://')) && this._fetch) {
+                const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = setTimeout(() => { if (controller) controller.abort(); }, 4000);
+                try {
+                    const res = await this._fetch(`${apiTarget}/api/health`, {
+                        cache: 'no-store',
+                        signal: controller ? controller.signal : undefined
+                    });
+                    clearTimeout(timer);
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        return { ok: false, message: `Health check failed: HTTP ${res.status}` };
+                    }
+                    const dbTxt = data.database ? data.database.status : 'unknown';
+                    const devs = Array.isArray(data.devices) ? data.devices.length : 0;
+                    healthSummary = `REST OK (DB: ${dbTxt}, devices: ${devs})`;
+                } catch (err) {
+                    clearTimeout(timer);
+                    return { ok: false, message: `Backend REST unreachable (${err.message || 'Network error'})` };
+                }
+            }
+
+            if (socketTarget && this._socketFactory) {
                 return new Promise((resolve) => {
                     let settled = false;
-                    let testWs;
-                    const timer = setTimeout(() => {
+                    let testSock = null;
+                    const done = (result) => {
                         if (settled) return;
                         settled = true;
-                        try { if (testWs) testWs.close(); } catch (_) {}
-                        resolve({ ok: false, message: `Timed out connecting to ${url}` });
-                    }, 3000);
-                    try {
-                        testWs = new WebSocket(url);
-                        testWs.onopen = () => {
-                            setTimeout(() => {
-                                if (settled) return;
-                                settled = true;
-                                clearTimeout(timer);
-                                try { testWs.close(); } catch (_) {}
-                                resolve({ ok: true, message: `WebSocket handshake succeeded at ${url} (awaiting telemetry packet)` });
-                            }, 800);
-                        };
-                        testWs.onmessage = (evt) => {
-                            if (settled) return;
-                            settled = true;
-                            clearTimeout(timer);
-                            try { testWs.close(); } catch (_) {}
-                            try {
-                                const parsed = JSON.parse(evt.data);
-                                resolve({
-                                    ok: true,
-                                    message: `Connected & received JSON frame (${parsed.source || 'ESP32'}, mode=${parsed.flightMode || 'N/A'})`
-                                });
-                            } catch (_) {
-                                resolve({ ok: true, message: `Connected at ${url} (received non-JSON frame)` });
-                            }
-                        };
-                        testWs.onerror = () => {
-                            if (settled) return;
-                            settled = true;
-                            clearTimeout(timer);
-                            resolve({ ok: false, message: `Connection refused at ${url}` });
-                        };
-                    } catch (err) {
                         clearTimeout(timer);
-                        resolve({ ok: false, message: err.message || 'Invalid WebSocket URL' });
+                        try {
+                            if (testSock) testSock.disconnect();
+                        } catch (_) {}
+                        resolve(result);
+                    };
+                    const timer = setTimeout(() => {
+                        done({
+                            ok: Boolean(healthSummary),
+                            message: healthSummary
+                                ? `${healthSummary}; Socket.IO handshake timed out at ${socketTarget}`
+                                : `Timed out connecting Socket.IO to ${socketTarget}`
+                        });
+                    }, 4000);
+
+                    try {
+                        testSock = this._socketFactory(socketTarget, {
+                            transports: ['websocket', 'polling'],
+                            reconnection: false,
+                            timeout: 3500
+                        });
+                        testSock.on('connect', () => {
+                            done({
+                                ok: true,
+                                message: healthSummary
+                                    ? `${healthSummary} · Socket.IO Connected (${testSock.id || 'ok'})`
+                                    : `Socket.IO Connected to ${socketTarget}`
+                            });
+                        });
+                        testSock.on('connect_error', (err) => {
+                            done({
+                                ok: false,
+                                message: healthSummary
+                                    ? `${healthSummary}, but Socket.IO failed: ${err && err.message ? err.message : 'CORS/Connection error'}`
+                                    : `Socket.IO error: ${err && err.message ? err.message : 'Connection failed'}`
+                            });
+                        });
+                    } catch (err) {
+                        done({ ok: false, message: err.message || 'Invalid Socket.IO URL' });
                     }
                 });
             }
-            if (url.startsWith('http://') || url.startsWith('https://')) {
-                const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                const timer = setTimeout(() => { if (controller) controller.abort(); }, 3000);
-                return fetch(url, { cache: 'no-store', signal: controller ? controller.signal : undefined })
-                    .then((res) => {
-                        clearTimeout(timer);
-                        return res.ok
-                            ? { ok: true, message: `REST endpoint reachable (${res.status} OK)` }
-                            : { ok: false, message: `HTTP ${res.status} from ${url}` };
-                    })
-                    .catch((err) => {
-                        clearTimeout(timer);
-                        return { ok: false, message: `Unreachable: ${err.message || 'Network error'}` };
-                    });
-            }
-            return Promise.resolve({ ok: false, message: 'URL must start with ws://, wss://, http://, or https://' });
+
+            return { ok: Boolean(healthSummary), message: healthSummary || 'Socket.IO client unavailable.' };
         }
 
-        _startHardware() {
-            if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) {
-                return;
-            }
-            this._stopHardware();
-            const url = (this.settings.wsEndpoint || '').trim();
-            if (!url) {
+        _startBackendConnection() {
+            const socketUrl = this._getResolvedSocketUrl();
+            const apiUrl = this._getResolvedApiUrl();
+            if (!socketUrl) {
+                this._stopBackendConnection();
+                this.backendConnected = false;
+                this.socketStatusLabel = 'DISCONNECTED';
                 this.connectionState = 'disconnected';
                 this.telemetryValid = false;
-                this.connectionError = 'ESP32 WebSocket URL not configured. Enter ws://<ESP32_IP>:8765/ in Settings.';
+                this.connectionError = 'Backend URL not configured. Set Backend API / Socket.IO URL in Settings.';
                 this._emit();
                 return;
             }
 
-            if (url.startsWith('ws://') || url.startsWith('wss://')) {
-                try {
-                    this.connectionState = 'connecting';
-                    this.ws = new WebSocket(url);
-
-                    this.wsConnectTimeout = setTimeout(() => {
-                        if (this.ws && this.ws.readyState === 0) {
-                            this.connectionError = `WebSocket connection timeout (${WS_CONNECT_TIMEOUT_MS / 1000}s) to ${url}`;
-                            try { this.ws.close(); } catch (_) {}
-                        }
-                    }, WS_CONNECT_TIMEOUT_MS);
-
-                    this.ws.onopen = () => {
-                        if (this.wsConnectTimeout) {
-                            clearTimeout(this.wsConnectTimeout);
-                            this.wsConnectTimeout = null;
-                        }
-                        this.connectionState = 'ws_connected_no_telemetry';
-                        this.connectionError = null;
-                        this._resolveConnectionConnectingAlerts();
-                        this._addLog('Hardware', `WebSocket open at ${url}. Waiting for Pixhawk telemetry...`);
-                        this._emit();
-                    };
-
-                    this.ws.onmessage = (evt) => {
-                        try {
-                            const packet = JSON.parse(evt.data);
-                            if (packet && packet.ack) {
-                                this.commandAck = {
-                                    status: packet.ack.accepted ? 'ACKNOWLEDGED' : 'REJECTED',
-                                    command: packet.ack.command || 'UNKNOWN',
-                                    message: packet.ack.message || (packet.ack.accepted ? 'Command accepted.' : 'Command rejected by telemetry-only bridge.'),
-                                    time: formatTime(new Date())
-                                };
-                                this._addLog('Hardware', `ACK [${this.commandAck.command}]: ${this.commandAck.message}`);
-                                this._emit();
-                                return;
-                            }
-                            this.ingestTelemetryPacket(packet);
-                        } catch (_) {
-                            this.connectionError = 'Malformed JSON telemetry packet received.';
-                            this._raiseConditionAlert(
-                                'malformed_json',
-                                'warning',
-                                'Invalid Telemetry Packet',
-                                'Received malformed non-JSON frame from ESP32 endpoint.',
-                                'ESP32 DevKit V1 Telemetry Bridge'
-                            );
-                            this._emit();
-                        }
-                    };
-
-                    this.ws.onerror = () => {
-                        this.connectionState = 'disconnected';
-                        this.telemetryValid = false;
-                        this.connectionError = `Unable to reach ${url}. Verify Wi-Fi connection, ESP32 IP, and port.`;
-                        this._emit();
-                    };
-
-                    this.ws.onclose = () => {
-                        if (this.wsConnectTimeout) {
-                            clearTimeout(this.wsConnectTimeout);
-                            this.wsConnectTimeout = null;
-                        }
-                        const wasActive = this.connectionState === 'connected_valid' || this.connectionState === 'ws_connected_no_telemetry' || this.connectionState === 'stale';
-                        this.connectionState = 'disconnected';
-                        this.telemetryValid = false;
-                        this.connectionError = `WebSocket disconnected (${url}). Reconnecting in 3s...`;
-                        if (wasActive) {
-                            this._addLog('Hardware', `WebSocket disconnected from ${url}. Attempting reconnect in 3s...`);
-                            this._raiseConditionAlert(
-                                'esp32_disconnected',
-                                'warning',
-                                'ESP32 WebSocket Disconnected',
-                                `Disconnected from ${url}. Reconnecting...`,
-                                'ESP32 DevKit V1 Telemetry Bridge'
-                            );
-                        }
-                        this._emit();
-                        this.reconnectTimer = setTimeout(() => {
-                            this._startHardware();
-                        }, 3000);
-                    };
-                } catch (err) {
-                    this.connectionState = 'disconnected';
-                    this.connectionError = err.message || 'WebSocket initialization error.';
-                    this._emit();
-                }
-            } else if (url.startsWith('http://') || url.startsWith('https://')) {
-                const poll = async () => {
-                    try {
-                        const res = await fetch(url, { cache: 'no-store' });
-                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                        const packet = await res.json();
-                        this.ingestTelemetryPacket(packet);
-                    } catch (err) {
-                        this.connectionState = 'disconnected';
-                        this.telemetryValid = false;
-                        this.connectionError = `REST poll failed: ${err.message}`;
-                        this._emit();
-                    }
-                };
-                poll();
-                this.restTimer = setInterval(poll, this.settings.refreshMs);
-            } else {
+            if (!/^https?:\/\/|^wss?:\/\//i.test(socketUrl)) {
+                this._stopBackendConnection();
                 this.connectionState = 'disconnected';
-                this.connectionError = 'Invalid endpoint URL scheme (use ws://, wss://, http://, or https://).';
+                this.connectionError = 'Invalid backend URL (must start with https:// or http://).';
+                this._emit();
+                return;
+            }
+
+            // Avoid duplicate socket connections if already targeting this URL
+            if (this.socket && this.socket.connected && this._activeSocketUrl === socketUrl) {
+                return;
+            }
+
+            this._stopBackendConnection();
+            this._activeSocketUrl = socketUrl;
+            this.socketStatusLabel = 'CONNECTING';
+            this.connectionState = 'connecting';
+            this.connectionError = null;
+
+            if (apiUrl && this._fetch) {
+                this._hydrateFromBackendRest().catch(() => {});
+            }
+
+            if (!this._socketFactory) {
+                this.socketStatusLabel = 'DISCONNECTED';
+                this.connectionState = 'disconnected';
+                this.connectionError = 'Socket.IO client library not loaded.';
+                this._emit();
+                return;
+            }
+
+            try {
+                const sock = this._socketFactory(socketUrl, {
+                    transports: ['websocket', 'polling'],
+                    reconnection: true,
+                    reconnectionDelay: 1500,
+                    reconnectionDelayMax: 15000,
+                    timeout: CONNECT_TIMEOUT_MS
+                });
+                this.socket = sock;
+                this.ws = {
+                    get readyState() { return sock.connected ? 1 : 0; },
+                    close() { sock.disconnect(); }
+                };
+
+                sock.on('connect', () => {
+                    this.backendConnected = true;
+                    this.socketStatusLabel = 'CONNECTED';
+                    this.connectionError = null;
+                    this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
+                    sock.emit('device:request_status', { deviceId: this.settings.droneId });
+                    this._hydrateFromBackendRest().catch(() => {});
+                    this._emit();
+                });
+
+                sock.on('disconnect', (reason) => {
+                    this.backendConnected = false;
+                    this.socketStatusLabel = 'DISCONNECTED';
+                    this.deviceWsOpen = false;
+                    this.telemetryValid = false;
+                    this.connectionState = 'disconnected';
+                    this.connectionError = `Backend disconnected (${reason || 'network'}). Auto-reconnecting...`;
+                    this._addLog('Backend', `Socket.IO disconnected (${reason || 'unknown'}).`);
+                    this._emit();
+                });
+
+                sock.on('connect_error', (err) => {
+                    this.backendConnected = false;
+                    this.socketStatusLabel = 'DISCONNECTED';
+                    if (!this.deviceWsOpen) this.connectionState = 'disconnected';
+                    this.telemetryValid = false;
+                    this.connectionError = `Backend connection error: ${(err && err.message) || 'Unreachable'}`;
+                    this._emit();
+                });
+
+                sock.on('device:status', (statusPayload) => {
+                    this._applyDeviceStatus(statusPayload, true);
+                });
+
+                sock.on('telemetry:update', (telemetryPayload) => {
+                    this.applyBackendSnapshot(telemetryPayload, true);
+                });
+
+                sock.on('telemetry:stale', (stalePayload) => {
+                    if (stalePayload && stalePayload.deviceId && stalePayload.deviceId !== this.settings.droneId) return;
+                    this.connectionState = 'stale';
+                    this.telemetryValid = false;
+                    this._emit();
+                });
+
+                sock.on('mission:update', (evt) => {
+                    if (!evt || !evt.mission) return;
+                    if (evt.action === 'deleted') this._removeMission(evt.mission.id);
+                    else this._upsertMission(evt.mission);
+                    this._emit();
+                });
+
+                sock.on('flight:completed', (evt) => {
+                    const flight = evt && evt.flight ? evt.flight : evt;
+                    if (!flight || !flight.flightId) return;
+                    if (!this.flightHistory.some((f) => f.flightId === flight.flightId)) {
+                        this.flightHistory.unshift(flight);
+                        if (this.flightHistory.length > 100) this.flightHistory.pop();
+                    }
+                    this._addLog('Flight', `Confirmed flight ${flight.flightId} archived (${flight.durationSec}s).`);
+                    this._emit();
+                });
+
+                sock.on('alert:new', (evt) => {
+                    const alert = evt && evt.alert ? evt.alert : evt;
+                    this._upsertRemoteAlert(alert);
+                    this._emit();
+                });
+
+                sock.on('alert:resolved', (evt) => {
+                    const alert = evt && evt.alert ? evt.alert : evt;
+                    this._upsertRemoteAlert(alert);
+                    this._emit();
+                });
+
+                sock.on('command:ack', (ack) => {
+                    if (!ack) return;
+                    this.commandAck = {
+                        status: ack.accepted ? 'ACKNOWLEDGED' : 'REJECTED',
+                        command: ack.command || 'UNKNOWN',
+                        message: ack.message || 'Telemetry-only safety lock.',
+                        time: formatTime(new Date())
+                    };
+                    this._addLog('Safety', `ACK [${this.commandAck.command}]: ${this.commandAck.message}`);
+                    this._emit();
+                });
+            } catch (err) {
+                this.backendConnected = false;
+                this.socketStatusLabel = 'DISCONNECTED';
+                this.connectionState = 'disconnected';
+                this.connectionError = err.message || 'Failed to initialize Socket.IO client.';
                 this._emit();
             }
         }
 
+        _applyDeviceStatus(dev, shouldEmit = true) {
+            if (!dev || (dev.deviceId && this.settings.droneId && dev.deviceId !== this.settings.droneId)) return;
+            this.deviceWsOpen = Boolean(dev.wsConnected);
+            this.connectionState = dev.connectionState || (this.deviceWsOpen ? 'ws_connected_no_telemetry' : 'disconnected');
+            this.telemetryValid = Boolean(dev.telemetryValid && !dev.stale && this.deviceWsOpen);
+            if (typeof dev.packetCount === 'number') this.packetCount = dev.packetCount;
+            if (dev.lastTelemetryMs) this.lastPacketAt = dev.lastTelemetryMs;
+            else if (dev.lastTelemetryAt) {
+                const t = Date.parse(dev.lastTelemetryAt);
+                if (Number.isFinite(t)) this.lastPacketAt = t;
+            }
+            if (dev.lastHeartbeatMs) this.lastHeartbeatAt = dev.lastHeartbeatMs;
+            else if (dev.lastHeartbeatAt) {
+                const hb = Date.parse(dev.lastHeartbeatAt);
+                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
+            }
+            if (typeof dev.wifiRssiDbm === 'number') this.state.wifiRssiDbm = dev.wifiRssiDbm;
+            if (dev.source) this.state.source = dev.source;
+            if (this.deviceWsOpen) this._resolveConnectionConnectingAlerts();
+            if (shouldEmit) this._emit();
+        }
+
+        applyBackendSnapshot(snapIn, shouldEmit = true) {
+            if (!snapIn || typeof snapIn !== 'object') return false;
+            if (snapIn.deviceId && this.settings.droneId && snapIn.deviceId !== this.settings.droneId) return false;
+
+            const s = this.state;
+            this.deviceWsOpen = snapIn.wsStatusLabel === 'OPEN' || (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) || true;
+            this.connectionState = snapIn.connectionState || 'connected_valid';
+            this.telemetryValid = Boolean(snapIn.telemetryValid);
+            this.packetCount = typeof snapIn.packetCount === 'number' ? snapIn.packetCount : this.packetCount + 1;
+            this.lastRawPacket = snapIn;
+            this.lastPacketAt = typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : Date.now();
+            if (snapIn.lastHeartbeatAt) {
+                const hb = typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt);
+                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
+            }
+
+            s.source = snapIn.source || s.source;
+            s.timestampMs = snapIn.timestampMs ?? s.timestampMs;
+            s.wifiRssiDbm = snapIn.wifiRssiDbm ?? s.wifiRssiDbm;
+            s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : s.armed;
+            s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : s.flightMode;
+            s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
+            if (snapIn.stageTimestamps) s.stageTimestamps = { ...snapIn.stageTimestamps };
+
+            s.gpsFix = snapIn.gpsFix || 'No Fix';
+            s.satellites = snapIn.satellites ?? null;
+            s.hdop = snapIn.hdop ?? null;
+            s.lat = typeof snapIn.lat === 'number' ? snapIn.lat : null;
+            s.lng = typeof snapIn.lng === 'number' ? snapIn.lng : null;
+            if (Array.isArray(snapIn.lastKnownCoord)) s.lastKnownCoord = [...snapIn.lastKnownCoord];
+            if (snapIn.lastKnownCoordAt) s.lastKnownCoordAt = snapIn.lastKnownCoordAt;
+            if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
+
+            s.altitude = snapIn.altitude ?? null;
+            s.agl = snapIn.agl ?? null;
+            s.altitudeSource = snapIn.altitudeSource || 'N/A';
+            if (snapIn.altitudeSources) {
+                s.globalPosAltMsl = snapIn.altitudeSources.globalPosMsl ?? null;
+                s.globalPosAgl = snapIn.altitudeSources.globalPosRelAgl ?? null;
+                s.vfrHudAltMsl = snapIn.altitudeSources.vfrHudMsl ?? null;
+                s.baroAlt = snapIn.altitudeSources.baroMsl ?? null;
+                if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
+                if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
+                if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
+            }
+
+            s.groundSpeed = snapIn.groundSpeed ?? null;
+            s.verticalSpeed = snapIn.verticalSpeed ?? null;
+            s.heading = snapIn.heading ?? null;
+            s.roll = snapIn.roll ?? null;
+            s.pitch = snapIn.pitch ?? null;
+            s.yaw = snapIn.yaw ?? null;
+
+            s.voltage = snapIn.voltage ?? null;
+            s.voltageStatus = snapIn.voltageStatus || 'unavailable';
+            s.voltageRawRejected = snapIn.voltageRawRejected ?? null;
+            s.voltageSource = snapIn.voltageSource || 'N/A';
+            s.validCellsMv = Array.isArray(snapIn.validCellsMv) ? [...snapIn.validCellsMv] : [];
+            if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
+
+            s.batteryPct = snapIn.batteryPct ?? null;
+            if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
+            s.currentAmps = snapIn.currentAmps ?? null;
+            s.remainingCapacityMah = snapIn.remainingCapacityMah ?? null;
+            s.estMinutes = snapIn.estMinutes ?? null;
+            s.rssiDbm = snapIn.rssiDbm ?? null;
+            if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            s.rpm = Array.isArray(snapIn.rpm) ? [...snapIn.rpm] : null;
+            s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
+
+            if (Array.isArray(snapIn.trail)) s.trail = snapIn.trail.map((pt) => [...pt]);
+            if (Array.isArray(snapIn.altHistory)) s.altHistory = [...snapIn.altHistory];
+            if (Array.isArray(snapIn.speedHistory)) s.speedHistory = [...snapIn.speedHistory];
+            if (Array.isArray(snapIn.voltageHistory)) s.voltageHistory = [...snapIn.voltageHistory];
+
+            if (shouldEmit) this._emit();
+            return true;
+        }
+
+        // Direct packet ingestion helper (shared validation semantics for unit tests / offline diagnostics)
         ingestTelemetryPacket(p) {
             if (!p || typeof p !== 'object' || Array.isArray(p)) {
                 this.connectionError = 'Ignored non-object telemetry packet.';
@@ -966,7 +1315,6 @@
             const lat = hasValidGpsFix ? rawLat : null;
             const lng = hasValidGpsFix ? rawLng : null;
 
-            // Independent altitude sources & timestamps (GLOBAL_POSITION_INT vs VFR_HUD vs BARO)
             const altSourceIn = typeof p.altitudeSource === 'string' && p.altitudeSource.trim() ? p.altitudeSource.trim() : null;
             const globalPosAltMsl = validFiniteNumber(
                 p.globalPosAltMsl !== undefined ? p.globalPosAltMsl : (altSourceIn === 'GLOBAL_POSITION_INT.alt' || !altSourceIn ? p.altitude : null),
@@ -997,7 +1345,6 @@
             const pitch = validFiniteNumber(p.pitch, -180, 180);
             const yaw = validFiniteNumber(p.yaw, 0, 360);
 
-            // Battery voltage: inspect BATTERY_STATUS.voltages[] cells & scalar voltage independently of batteryPct
             const parsedCells = parseCellVoltagesMv(p.voltages || p.batteryVoltagesMv);
             const scalarRawV =
                 typeof p.voltage === 'number' && Number.isFinite(p.voltage) && p.voltage !== UINT16_MAX && Math.abs(p.voltage - 65.535) > 0.002
@@ -1048,6 +1395,7 @@
                 return false;
             }
 
+            this.deviceWsOpen = true;
             this.lastPacketAt = now;
             this.packetCount += 1;
             this.lastRawPacket = p;
@@ -1057,18 +1405,12 @@
 
             const hasCorePixhawk = hasHeartbeatData || hasBatteryData || isImplausibleLowVoltage || hasAttitudeData || hasFlightKinematics || hasValidGpsFix;
             if (hasCorePixhawk) {
-                const wasValid = this.telemetryValid;
                 this.telemetryValid = true;
                 this.connectionState = 'connected_valid';
                 this._resolveConnectionConnectingAlerts();
-                if (!wasValid) {
-                    this._addLog('Hardware', `Receiving Pixhawk MAVLink telemetry (${flightMode || 'No Heartbeat'}, GPS: ${gpsFix}).`);
-                }
-            } else {
+            } else if (this.connectionState !== 'disconnected') {
                 this.telemetryValid = false;
-                if (this.connectionState !== 'disconnected') {
-                    this.connectionState = 'ws_connected_no_telemetry';
-                }
+                this.connectionState = 'ws_connected_no_telemetry';
             }
 
             if (hasHeartbeatData) {
@@ -1087,12 +1429,8 @@
                 const hudAge = validFiniteNumber(p.vfrHudAgeMs, 0, 600000);
                 this.lastVfrHudAt = hudAge !== null ? now - hudAge : now;
             }
-            if (baroAlt !== null) {
-                this.lastBaroAt = now;
-            }
-            if (rssiDbm !== null) {
-                this.lastRcAt = now;
-            }
+            if (baroAlt !== null) this.lastBaroAt = now;
+            if (rssiDbm !== null) this.lastRcAt = now;
 
             const s = this.state;
             s.source = source;
@@ -1132,7 +1470,6 @@
             s.pitch = pitch;
             s.yaw = yaw !== null ? Math.round(yaw) : null;
 
-            // Battery Voltage & Percentage handled independently without overwriting valid voltage with invalid frame
             const hasFreshValidVolt = s.voltage !== null && s.voltageStatus === 'valid' && this.lastBattVoltAt !== null && (now - this.lastBattVoltAt <= SUBSYSTEM_STALE_MS);
             if (isValidVoltage) {
                 const voltAge = validFiniteNumber(p.battVoltAgeMs, 0, 600000);
@@ -1160,7 +1497,6 @@
                         'Battery & Power Module'
                     );
                 } else {
-                    // Protect active valid voltage reading against invalid/noisy frame
                     s.voltageRawRejected = candidateV;
                 }
             } else if (!hasFreshValidVolt && ('voltage' in p || 'voltages' in p || 'batteryVoltagesMv' in p)) {
@@ -1198,7 +1534,6 @@
                 }
             }
 
-            // GPS position quality evaluation & deduplicated warning alerts
             const gpsEval = evaluateGpsQuality({
                 wsOpen: true,
                 isStale: false,
@@ -1220,7 +1555,6 @@
                 this._resolveConditionAlert('poor_gps_quality');
             }
 
-            // Genuine event transitions & alerts
             if (s.prevHwArmed !== null && s.armed !== null && s.armed !== s.prevHwArmed) {
                 this._addLog('Pixhawk', s.armed ? 'Aircraft ARMED (MAVLink HEARTBEAT)' : 'Aircraft DISARMED (MAVLink HEARTBEAT)');
                 this._raiseConditionAlert(
@@ -1259,8 +1593,9 @@
                 this._resolveConditionAlert('low_battery');
             }
 
-            // Real flight session observation & confirmed recording
-            this._trackConfirmedFlightSession(now);
+            if (!this._getResolvedApiUrl()) {
+                this._trackConfirmedFlightSession(now);
+            }
 
             s.prevHwArmed = s.armed;
             s.prevHwMode = s.flightMode;
@@ -1302,7 +1637,6 @@
                     sess.minVoltage = sess.minVoltage === null ? s.voltage : Math.min(sess.minVoltage, s.voltage);
                 }
 
-                // End confirmed ONLY when Pixhawk reports disarmed after observed flight
                 if (s.armed === false) {
                     const durationSec = Math.max(1, Math.round((nowMs - sess.startMs) / 1000));
                     const record = {
@@ -1327,24 +1661,29 @@
                     if (this.flightHistory.length > 50) this.flightHistory.pop();
                     safeStorageSet(FLIGHTS_KEY, this.flightHistory);
                     s.activeFlightSession = null;
-                    this._addLog('Flight', `Flight ${record.flightId} completed & persisted to Local Browser Storage (${durationSec}s).`);
+                    this._addLog('Flight', `Flight ${record.flightId} completed (${durationSec}s).`);
                     this._raiseConditionAlert(
                         null,
                         'info',
                         'Flight Session Recorded',
-                        `${record.flightId} (${durationSec}s) saved to Local Browser Storage.`,
+                        `${record.flightId} (${durationSec}s) recorded.`,
                         'Pixhawk 2.4.8 Flight Controller'
                     );
                 }
             }
         }
 
-        // Telemetry-only safety: flight commands disabled in browser v1.0
+        // Telemetry-only safety: flight commands disabled in browser & cloud backend v1.0
         sendCommand(command) {
+            if (this.socket && this.socket.connected) {
+                try {
+                    this.socket.emit('command', { command: command || 'UNKNOWN' });
+                } catch (_) {}
+            }
             this.commandAck = {
                 status: 'REJECTED',
                 command: command || 'UNKNOWN',
-                message: 'Flight commands are disabled: ESP32 bridge v1.0 is telemetry-only. Use the FlySky FS-i6S RC transmitter.',
+                message: 'Flight commands are disabled: MEDICOPTER backend & ESP32 bridge v1.0 are telemetry-only. Use FlySky FS-i6S.',
                 time: formatTime(new Date())
             };
             this._addLog('Safety', `Blocked browser command ${command || 'UNKNOWN'} (telemetry-only mode).`);
@@ -1355,8 +1694,8 @@
         _buildHardwareComponents(nowMs, isStale, gpsQuality) {
             const s = this.state;
             const lastStr = this.lastPacketAt ? formatTime(new Date(this.lastPacketAt)) : 'N/A';
-
-            const wsOpen = Boolean(this.ws && this.ws.readyState === 1);
+            const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
+            const wsOpen = this.deviceWsOpen;
             const wsStatusText = wsOpen ? 'Connected' : 'Disconnected';
             const linkDown = !wsOpen || isStale;
             const waitOrLinkStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : 'Waiting for Data';
@@ -1397,7 +1736,6 @@
 
             const hasFreshRc = this.lastRcAt !== null && s.rssiDbm !== null && nowMs - this.lastRcAt <= SUBSYSTEM_STALE_MS;
             const rcStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : hasFreshRc ? 'Connected' : 'Unavailable';
-
             const escStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : Array.isArray(s.rpm) ? 'Connected' : 'Unavailable';
 
             return [
@@ -1406,10 +1744,14 @@
                     name: 'ESP32 DevKit V1 Telemetry Bridge',
                     status: wsStatusText,
                     lastUpdate: lastStr,
-                    diagnostic: !this.settings.wsEndpoint
-                        ? 'WebSocket endpoint not configured'
-                        : `${this.settings.wsEndpoint}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ''}`,
-                    warning: !wsOpen ? this.connectionError || null : null
+                    diagnostic: this._getResolvedSocketUrl()
+                        ? `Cloud WSS via ${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ''}`
+                        : 'Backend URL not configured',
+                    warning: !this.backendConnected && this._getResolvedSocketUrl()
+                        ? this.connectionError || 'Backend Socket.IO disconnected'
+                        : !wsOpen
+                        ? 'ESP32 device offline on /device WebSocket'
+                        : null
                 },
                 {
                     id: 'pixhawk',
@@ -1490,19 +1832,25 @@
         getSnapshot() {
             const nowMs = Date.now();
             const s = this.state;
-            const wsOpen = Boolean(this.ws && this.ws.readyState === 1);
+            const wsOpen = this.deviceWsOpen;
             const isStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
             const hasHeartbeat =
                 this.lastHeartbeatAt !== null && nowMs - this.lastHeartbeatAt <= SUBSYSTEM_STALE_MS && (s.flightMode !== null || s.armed !== null);
 
-            let wsStatusLabel = 'CLOSED';
-            if (this.ws) {
-                if (this.ws.readyState === 0) wsStatusLabel = 'CONNECTING';
-                else if (this.ws.readyState === 1) wsStatusLabel = 'OPEN';
-            }
+            const wsStatusLabel = wsOpen ? 'OPEN' : 'CLOSED';
+            const socketStatusLabel = this.socketStatusLabel || (this.backendConnected ? 'CONNECTED' : 'DISCONNECTED');
 
             let effectiveConn = this.connectionState;
-            if (isStale && effectiveConn === 'connected_valid') effectiveConn = 'stale';
+            if (!this._getResolvedSocketUrl()) effectiveConn = 'disconnected';
+            else if (isStale && effectiveConn === 'connected_valid') effectiveConn = 'stale';
+
+            const deviceConnectionStatus = !wsOpen
+                ? 'Disconnected'
+                : isStale
+                ? 'Stale'
+                : effectiveConn === 'connected_valid'
+                ? 'Connected'
+                : 'Waiting for Telemetry';
 
             const stage = s.stageIndex !== null && STAGES[s.stageIndex] ? STAGES[s.stageIndex] : null;
             const home = this.getHomeCoords();
@@ -1537,14 +1885,20 @@
 
             const batteryReady = !isStale && s.voltage !== null && s.voltageStatus === 'valid';
             const autonomousReady = Boolean(hasHeartbeat && gpsQuality.autonomousReady && batteryReady);
+            const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
 
             return {
                 settings: { ...this.settings },
-                mode: 'hardware',
-                esp32Ip: parseHostFromUrl(this.settings.wsEndpoint) || 'Not Configured',
+                mode: 'cloud',
+                backendConnected: this.backendConnected,
+                backendHost,
+                socketStatusLabel,
+                deviceConnectionStatus,
+                databaseStatus: { ...this.databaseStatus },
+                esp32Ip: wsOpen ? `${this.settings.droneId} (${deviceConnectionStatus})` : backendHost,
                 wsStatusLabel,
                 connectionState: effectiveConn,
-                telemetryValid: this.telemetryValid && !isStale,
+                telemetryValid: this.telemetryValid && !isStale && wsOpen,
                 hasHeartbeat,
                 isStale,
                 isLiveGps,
@@ -1623,6 +1977,8 @@
                 health: {
                     connection: {
                         status: effectiveConn,
+                        backendConnected: this.backendConnected,
+                        socketStatusLabel,
                         wsOpen,
                         wsStatusLabel,
                         wifiRssiDbm: s.wifiRssiDbm,

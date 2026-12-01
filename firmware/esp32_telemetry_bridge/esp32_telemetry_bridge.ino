@@ -1,28 +1,36 @@
 /**
  * MEDICOPTER - ESP32 DevKit V1 Wireless Telemetry Bridge
  *
- * Bridges Pixhawk 2.4.8 (TELEM2, MAVLink @ 57600 baud) over Wi-Fi Station Mode
- * to a direct WebSocket Server (ws://<ESP32_IP>:8765/telemetry) consumed by
- * MEDICOPTER's dashboard/js/telemetry-service.js.
+ * Bridges Pixhawk 2.4.8 (TELEM2, MAVLink @ 57600 baud) over Wi-Fi Station Mode:
+ * - BRIDGE_MODE_CLOUD (Default / Production): Outbound TLS WebSocket client
+ *   -> wss://<BACKEND_WS_HOST>:443/device with X-Device-Token auth & Root CA TLS verification.
+ * - BRIDGE_MODE_LOCAL (Optional Dev Mode): Local WebSocket Server on port 8765.
  *
  * Architecture:
  * - FreeRTOS Task (Core 1): Non-blocking UART2 MAVLink v2/v1 parser. Continues
- *   reading Pixhawk telemetry even if Wi-Fi disconnects.
- * - Main Loop (Core 0/1): Non-blocking Wi-Fi Station state machine with
- *   exponential backoff, WebSocketServer event loop, and throttled JSON broadcast.
- * - Safety: Telemetry-only v1.0. Incoming WebSocket commands are NOT forwarded to
- *   Pixhawk and return an explicit rejected ACK.
+ *   reading Pixhawk telemetry even if Wi-Fi or cloud WebSocket disconnects.
+ * - Main Loop (Core 0/1): Non-blocking Wi-Fi Station state machine with backoff,
+ *   NTP time sync for TLS certificate verification, WebSocket client/server loop,
+ *   and throttled 2 Hz JSON telemetry emission.
+ * - Safety: Telemetry-only v1.0. Incoming command requests are rejected.
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WebSocketsServer.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
+#include <time.h>
 #include <MAVLink.h>
 
 #include "bridge_config.h"
 #include "secrets.h"
+
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+#include <WebSocketsClient.h>
+#include "root_ca.h"
+#else
+#include <WebSocketsServer.h>
+#endif
 
 // ----------------------------------------------------------------------------
 // Shared Telemetry State (Protected by stateMutex)
@@ -101,8 +109,20 @@ struct TelemetryState {
 
 static TelemetryState g_state;
 static SemaphoreHandle_t g_stateMutex = nullptr;
-// Use default Links2004 constructor (3rd arg is subprotocol, not URL path)
+
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+static WebSocketsClient g_wsClient;
+static bool g_wsStarted = false;
+static bool g_wsConnected = false;
+static bool g_ntpStarted = false;
+static bool g_ntpSynced = false;
+static unsigned long g_ntpWaitStartMs = 0;
+static uint32_t g_wsRetryDelayMs = WS_RETRY_BASE_MS;
+static uint32_t g_wsReconnectCount = 0;
+static String g_wsExtraHeaders;
+#else
 static WebSocketsServer g_ws(WS_SERVER_PORT);
+#endif
 
 // Wi-Fi State Machine
 enum WifiConnState {
@@ -166,7 +186,7 @@ static const char* rssiQualityLabel(int rssi) {
     return "Weak";
 }
 
-// Build JSON matching backend/contracts/telemetry-websocket.md and dashboard/js/telemetry-service.js
+// Build JSON matching backend/contracts/telemetry-websocket.md and Render /device WS API
 static String buildTelemetryJson() {
     TelemetryState snap;
     if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
@@ -178,6 +198,7 @@ static String buildTelemetryJson() {
     }
 
     JsonDocument doc;
+    doc["deviceId"] = DEVICE_ID;
     doc["source"] = "esp32_mavlink_bridge";
     unsigned long nowMs = millis();
     doc["timestampMs"] = nowMs;
@@ -221,7 +242,7 @@ static String buildTelemetryJson() {
         doc["vfrHudAltMsl"] = nullptr;
         doc["vfrHudAgeMs"] = nullptr;
     }
-    doc["baroAlt"] = nullptr; // Not reported separately by current MAVLink streams
+    doc["baroAlt"] = nullptr;
 
     if (snap.hasVfrHud) {
         doc["groundSpeed"] = roundf(snap.groundSpeed * 10.0f) / 10.0f;
@@ -244,7 +265,7 @@ static String buildTelemetryJson() {
     }
 
     // Battery Voltage: Prefer valid BATTERY_STATUS.voltages[] sum or valid SYS_STATUS (>=3.0V).
-    // Still forward raw implausible voltage with voltageValid=false so dashboard shows "Invalid Reading".
+    // Forward raw implausible voltage with voltageValid=false so backend/dashboard flags it properly.
     float chosenVoltageV = -1.0f;
     const char* chosenSource = "None";
     if (snap.cellVoltageSumV >= 3.0f && snap.cellVoltageSumV <= 100.0f) {
@@ -302,7 +323,7 @@ static String buildTelemetryJson() {
         doc["remainingCapacityMah"] = nullptr;
     }
 
-    doc["estMinutes"] = nullptr; // Not estimated on bridge unless FC provides it
+    doc["estMinutes"] = nullptr;
 
     if (snap.hasGps) {
         doc["satellites"] = snap.satellites;
@@ -361,7 +382,6 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
         case MAVLINK_MSG_ID_HEARTBEAT: {
             mavlink_heartbeat_t hb;
             mavlink_msg_heartbeat_decode(&msg, &hb);
-            // Ignore GCS / non-autopilot heartbeats
             if (hb.autopilot != MAV_AUTOPILOT_INVALID) {
                 g_state.hasHeartbeat = true;
                 g_state.armed = (hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
@@ -377,7 +397,6 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             g_state.hasBattery = true;
             if (sys.voltage_battery != UINT16_MAX && sys.voltage_battery > 0) {
                 float candidateV = sys.voltage_battery / 1000.0f;
-                // Do not overwrite an active valid (>=3.0V) voltage reading with an implausible low packet
                 if (candidateV >= 3.0f || g_state.sysVoltageV < 3.0f) {
                     g_state.sysVoltageV = candidateV;
                     g_state.hasBattVoltage = true;
@@ -491,7 +510,6 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             mavlink_msg_rc_channels_decode(&msg, &rc);
             if (rc.rssi != 255) {
                 g_state.hasRssi = true;
-                // Map 0..254 MAVLink RSSI scale to approximate -95..-45 dBm
                 g_state.rssiDbm = -95 + (int)((rc.rssi / 254.0f) * 50.0f);
             }
             break;
@@ -523,7 +541,7 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
 }
 
 // ----------------------------------------------------------------------------
-// FreeRTOS Task: Non-Blocking Pixhawk UART2 Reader (Independent of Wi-Fi)
+// FreeRTOS Task: Non-Blocking Pixhawk UART2 Reader (Independent of Network)
 // ----------------------------------------------------------------------------
 static void uartMavlinkTask(void* param) {
     (void)param;
@@ -554,29 +572,127 @@ static void uartMavlinkTask(void* param) {
 }
 
 // ----------------------------------------------------------------------------
-// WebSocket Server Events
+// Transport Implementations (Cloud WSS Client vs Optional Local WS Server)
 // ----------------------------------------------------------------------------
-static void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+
+static bool hasValidCloudConfig() {
+    return strlen(DEVICE_TOKEN) > 0 &&
+           strlen(BACKEND_WS_HOST) > 0 &&
+           strcmp(BACKEND_WS_HOST, "YOUR_BACKEND.onrender.com") != 0;
+}
+
+static void onCloudWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
         case WStype_CONNECTED: {
-            IPAddress ip = g_ws.remoteIP(num);
-            Serial.printf("[WS] Client #%u connected from %s\n", num, ip.toString().c_str());
+            g_wsConnected = true;
+            g_wsRetryDelayMs = WS_RETRY_BASE_MS;
+            g_wsClient.setReconnectInterval(g_wsRetryDelayMs);
+            Serial.printf("[CLOUD-WS] Connected -> %s%s\n", BACKEND_WS_HOST, BACKEND_WS_PATH);
             String snap = buildTelemetryJson();
             if (snap.length() > 0) {
-                g_ws.sendTXT(num, snap);
+                g_wsClient.sendTXT(snap);
             }
             break;
         }
         case WStype_DISCONNECTED: {
-            Serial.printf("[WS] Client #%u disconnected\n", num);
+            if (g_wsConnected) {
+                Serial.println("[CLOUD-WS] Disconnected from backend.");
+            }
+            g_wsConnected = false;
+            g_wsReconnectCount++;
+            g_wsRetryDelayMs = min((uint32_t)(g_wsRetryDelayMs * 2), (uint32_t)WS_RETRY_MAX_MS);
+            g_wsClient.setReconnectInterval(g_wsRetryDelayMs);
+            break;
+        }
+        case WStype_ERROR: {
+            g_wsConnected = false;
+            Serial.println("[CLOUD-WS] WebSocket/TLS error (will retry with backoff).");
             break;
         }
         case WStype_TEXT: {
-            // Telemetry-only v1.0: Acknowledge with explicit safety rejection
+            JsonDocument res;
+            DeserializationError err = deserializeJson(res, payload, length);
+            if (!err && res["ack"].is<JsonObject>()) {
+                bool accepted = res["ack"]["accepted"] | false;
+                const char* errMsg = res["ack"]["error"] | res["ack"]["message"] | "ACK";
+                if (!accepted) {
+                    Serial.printf("[CLOUD-WS] Backend notice: %s\n", errMsg);
+                }
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+static void startCloudWebSocketIfReady() {
+    if (g_wsStarted || WiFi.status() != WL_CONNECTED) return;
+
+    if (!hasValidCloudConfig()) {
+        static unsigned long s_warnAt = 0;
+        if (millis() - s_warnAt > 15000) {
+            s_warnAt = millis();
+            Serial.println("[CLOUD-WS] Configure BACKEND_WS_HOST and DEVICE_TOKEN in secrets.h to connect.");
+        }
+        return;
+    }
+
+    // Ensure SNTP wall-clock sync before mbedTLS certificate expiry check
+    if (!g_ntpStarted) {
+        g_ntpStarted = true;
+        g_ntpWaitStartMs = millis();
+        configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+        Serial.println("[NTP] Syncing UTC time for TLS certificate verification...");
+    }
+
+    time_t nowSec = time(nullptr);
+    if (nowSec < 1700000000L && (millis() - g_ntpWaitStartMs) < 8000) {
+        return;
+    }
+    if (!g_ntpSynced) {
+        g_ntpSynced = true;
+        Serial.printf("[NTP] Time status: epoch=%ld\n", (long)nowSec);
+    }
+
+    g_wsExtraHeaders = String("x-device-token: ") + DEVICE_TOKEN + "\r\nx-device-id: " + DEVICE_ID;
+    g_wsClient.setExtraHeaders(g_wsExtraHeaders.c_str());
+    g_wsClient.setReconnectInterval(g_wsRetryDelayMs);
+    g_wsClient.enableHeartbeat(15000, 4000, 2);
+    g_wsClient.onEvent(onCloudWebSocketEvent);
+
+#if BACKEND_USE_TLS
+    Serial.printf("[CLOUD-WS] Connecting TLS (verified Root CA) to wss://%s:%d%s\n",
+                  BACKEND_WS_HOST, BACKEND_WS_PORT, BACKEND_WS_PATH);
+    g_wsClient.beginSslWithCA(BACKEND_WS_HOST, BACKEND_WS_PORT, BACKEND_WS_PATH, MEDICOPTER_ROOT_CA_PEM, "");
+#else
+    Serial.printf("[CLOUD-WS] Connecting local dev ws://%s:%d%s\n",
+                  BACKEND_WS_HOST, BACKEND_WS_PORT, BACKEND_WS_PATH);
+    g_wsClient.begin(BACKEND_WS_HOST, BACKEND_WS_PORT, BACKEND_WS_PATH, "");
+#endif
+
+    g_wsStarted = true;
+}
+
+#else
+
+static void onLocalWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+    switch (type) {
+        case WStype_CONNECTED: {
+            IPAddress ip = g_ws.remoteIP(num);
+            Serial.printf("[LOCAL-WS] Client #%u connected from %s\n", num, ip.toString().c_str());
+            String snap = buildTelemetryJson();
+            if (snap.length() > 0) g_ws.sendTXT(num, snap);
+            break;
+        }
+        case WStype_DISCONNECTED:
+            Serial.printf("[LOCAL-WS] Client #%u disconnected\n", num);
+            break;
+        case WStype_TEXT: {
             JsonDocument req;
             DeserializationError err = deserializeJson(req, payload, length);
             const char* cmd = (!err && req["command"].is<const char*>()) ? req["command"].as<const char*>() : "UNKNOWN";
-
             JsonDocument ackDoc;
             JsonObject ack = ackDoc["ack"].to<JsonObject>();
             ack["command"] = cmd;
@@ -585,13 +701,14 @@ static void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_
             String out;
             serializeJson(ackDoc, out);
             g_ws.sendTXT(num, out);
-            Serial.printf("[WS] Rejected command '%s' from client #%u (telemetry-only safety)\n", cmd, num);
             break;
         }
         default:
             break;
     }
 }
+
+#endif
 
 // ----------------------------------------------------------------------------
 // Non-Blocking Wi-Fi Station State Machine
@@ -608,12 +725,9 @@ static void handleWifiStateMachine() {
             g_lastIp = curIp;
             Serial.printf("[WIFI] Connected! SSID=%s IP=%s RSSI=%d dBm (%s)\n",
                           WIFI_SSID, curIp.toString().c_str(), WiFi.RSSI(), rssiQualityLabel(WiFi.RSSI()));
-            Serial.printf("[WS] Server ready at ws://%s:%d/\n",
-                          curIp.toString().c_str(), WS_SERVER_PORT);
         } else if (curIp != g_lastIp) {
             g_lastIp = curIp;
-            Serial.printf("[WIFI] IP changed -> %s (ws://%s:%d/)\n",
-                          curIp.toString().c_str(), curIp.toString().c_str(), WS_SERVER_PORT);
+            Serial.printf("[WIFI] IP changed -> %s\n", curIp.toString().c_str());
         }
         return;
     }
@@ -623,6 +737,9 @@ static void handleWifiStateMachine() {
         g_wifiState = WIFI_STATE_BACKOFF_WAIT;
         g_wifiActionAtMs = now + g_wifiRetryDelayMs;
         g_wifiReconnectCount++;
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+        g_wsConnected = false;
+#endif
         Serial.printf("[WIFI] Disconnected! Retry #%lu in %lu ms (UART continues reading)\n",
                       (unsigned long)g_wifiReconnectCount, (unsigned long)g_wifiRetryDelayMs);
     } else if (g_wifiState == WIFI_STATE_CONNECTING && (long)(now - g_wifiActionAtMs) >= 0) {
@@ -634,7 +751,7 @@ static void handleWifiStateMachine() {
                       (unsigned long)g_wifiReconnectCount, (unsigned long)g_wifiRetryDelayMs);
     } else if (g_wifiState == WIFI_STATE_BACKOFF_WAIT && (long)(now - g_wifiActionAtMs) >= 0) {
         g_wifiState = WIFI_STATE_CONNECTING;
-        g_wifiActionAtMs = now + 8000; // 8s non-blocking connect window
+        g_wifiActionAtMs = now + 8000;
         WiFi.disconnect(false);
         WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
         Serial.printf("[WIFI] Reconnecting to %s (attempt #%lu)...\n",
@@ -649,6 +766,11 @@ void setup() {
     Serial.begin(USB_DEBUG_BAUD);
     delay(200);
     Serial.println("\n=== MEDICOPTER ESP32 DevKit V1 Telemetry Bridge ===");
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+    Serial.println("[MODE] CLOUD OUTBOUND WSS CLIENT (/device)");
+#else
+    Serial.printf("[MODE] LOCAL DEV WS SERVER (:%d)\n", WS_SERVER_PORT);
+#endif
 
     g_stateMutex = xSemaphoreCreateMutex();
 
@@ -659,15 +781,16 @@ void setup() {
 
     // Wi-Fi Station Mode
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(false); // Managed explicitly with exponential backoff
+    WiFi.setAutoReconnect(false);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     g_wifiState = WIFI_STATE_CONNECTING;
     g_wifiActionAtMs = millis() + 8000;
     Serial.printf("[WIFI] Connecting to SSID: %s\n", WIFI_SSID);
 
-    // WebSocket Server
+#if BRIDGE_MODE == BRIDGE_MODE_LOCAL
     g_ws.begin();
-    g_ws.onEvent(onWebSocketEvent);
+    g_ws.onEvent(onLocalWebSocketEvent);
+#endif
 
     // Hardware Watchdog
     esp_task_wdt_config_t wdtCfg = {
@@ -686,7 +809,15 @@ void loop() {
     esp_task_wdt_reset();
 
     handleWifiStateMachine();
+
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+    startCloudWebSocketIfReady();
+    if (g_wsStarted && WiFi.status() == WL_CONNECTED) {
+        g_wsClient.loop();
+    }
+#else
     g_ws.loop();
+#endif
 
     unsigned long now = millis();
 
@@ -695,13 +826,21 @@ void loop() {
         g_lastBroadcastMs = now;
         bool shouldSend = false;
         if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+            shouldSend = g_state.dirty && g_wsConnected;
+#else
             shouldSend = g_state.dirty && (g_ws.connectedClients() > 0);
+#endif
             xSemaphoreGive(g_stateMutex);
         }
         if (shouldSend) {
             String json = buildTelemetryJson();
             if (json.length() > 0) {
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+                g_wsClient.sendTXT(json);
+#else
                 g_ws.broadcastTXT(json);
+#endif
             }
         }
     }
@@ -716,6 +855,15 @@ void loop() {
         }
         bool mavFresh = snap.lastValidMavMs > 0 && (now - snap.lastValidMavMs) <= STALE_MAVLINK_MS;
         Serial.printf(
+#if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+            "[DIAG] Up=%lus | WiFi=%s IP=%s RSSI=%ddBm | CloudWSS=%s Reconn=%lu | UART_B=%lu | MAV_OK=%lu MAV_ERR=%lu Fresh=%s\n",
+            now / 1000,
+            WiFi.status() == WL_CONNECTED ? "OK" : "DOWN",
+            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
+            WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+            g_wsConnected ? "UP" : "DOWN",
+            (unsigned long)g_wsReconnectCount,
+#else
             "[DIAG] Up=%lus | WiFi=%s IP=%s RSSI=%ddBm | Reconn=%lu | WSClients=%u | UART_B=%lu | MAV_OK=%lu MAV_ERR=%lu Fresh=%s\n",
             now / 1000,
             WiFi.status() == WL_CONNECTED ? "OK" : "DOWN",
@@ -723,6 +871,7 @@ void loop() {
             WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
             (unsigned long)g_wifiReconnectCount,
             g_ws.connectedClients(),
+#endif
             (unsigned long)snap.uartBytesRx,
             (unsigned long)snap.mavPacketsValid,
             (unsigned long)snap.mavPacketsInvalid,

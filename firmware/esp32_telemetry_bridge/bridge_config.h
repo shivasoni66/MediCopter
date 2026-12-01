@@ -5,10 +5,20 @@
 // MEDICOPTER ESP32 DevKit V1 Wireless Telemetry Bridge Configuration
 // ============================================================================
 
+// Transport Mode Selection
+// - BRIDGE_MODE_CLOUD (1): Outbound TLS WebSocket client -> wss://<BACKEND_HOST>:443/device (Render production)
+// - BRIDGE_MODE_LOCAL (2): Local WebSocket server on port 8765 (optional LAN dev mode)
+#define BRIDGE_MODE_CLOUD       1
+#define BRIDGE_MODE_LOCAL       2
+
+#ifndef BRIDGE_MODE
+#define BRIDGE_MODE             BRIDGE_MODE_CLOUD
+#endif
+
 // USB Serial Debug Console
 #define USB_DEBUG_BAUD          115200
 
-// Pixhawk 2.4.8 TELEM2 <-> ESP32 UART2 Wiring
+// Pixhawk 2.4.8 TELEM2 <-> ESP32 UART2 Wiring (DO NOT MODIFY)
 // Pixhawk TX -> ESP32 GPIO16 (RX2)
 // Pixhawk RX -> ESP32 GPIO17 (TX2)
 // Pixhawk GND -> ESP32 GND
@@ -16,23 +26,49 @@
 #define PIXHAWK_RX_PIN          16
 #define PIXHAWK_TX_PIN          17
 
-// WebSocket Server Configuration
-// Frontend connects to: ws://<ESP32_IP>:8765/
+// Local Development WebSocket Server Port (BRIDGE_MODE_LOCAL only)
 #define WS_SERVER_PORT          8765
+
+// Cloud Backend Fallbacks (override actual values in gitignored secrets.h)
+#ifndef DEVICE_ID
+#define DEVICE_ID               "MEDICOPTER-01"
+#endif
+
+#ifndef DEVICE_TOKEN
+#define DEVICE_TOKEN            ""
+#endif
+
+#ifndef BACKEND_WS_HOST
+#define BACKEND_WS_HOST         "YOUR_BACKEND.onrender.com"
+#endif
+
+#ifndef BACKEND_WS_PORT
+#define BACKEND_WS_PORT         443
+#endif
+
+#ifndef BACKEND_WS_PATH
+#define BACKEND_WS_PATH         "/device"
+#endif
+
+#ifndef BACKEND_USE_TLS
+#define BACKEND_USE_TLS         1
+#endif
 
 // Telemetry Broadcast & Timing (milliseconds)
 #define TELEMETRY_INTERVAL_MS   500     // 2 Hz broadcast rate
 #define STALE_MAVLINK_MS        3500    // Mark MAVLink stale if no valid packet in 3.5s
 #define SERIAL_DIAG_INTERVAL_MS 5000    // USB serial diagnostic summary every 5s
 
-// Wi-Fi Non-Blocking Reconnection Backoff
-#define WIFI_RETRY_BASE_MS      1000    // Start retry at 1s
-#define WIFI_RETRY_MAX_MS       30000   // Cap exponential backoff at 30s
+// Wi-Fi & Cloud WebSocket Non-Blocking Reconnection Backoff
+#define WIFI_RETRY_BASE_MS      1000    // Start Wi-Fi retry at 1s
+#define WIFI_RETRY_MAX_MS       30000   // Cap Wi-Fi backoff at 30s
+#define WS_RETRY_BASE_MS        2000    // Start WSS reconnect at 2s
+#define WS_RETRY_MAX_MS         30000   // Cap WSS backoff at 30s
 
 // Hardware Watchdog Timeout (seconds)
-#define WDT_TIMEOUT_SEC         10
+#define WDT_TIMEOUT_SEC         15
 
-// MAVLink Parser Limits
+// MAVLink Parser Channel
 #define MAVLINK_COMM_CHANNEL    MAVLINK_COMM_0
 
 #endif // CONFIG_H

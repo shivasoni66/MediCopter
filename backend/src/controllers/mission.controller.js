@@ -1,0 +1,230 @@
+'use strict';
+
+const mongoose = require('mongoose');
+const Mission = require('../models/Mission');
+const { formatTime } = require('../utils/telemetry-validator');
+
+const VALID_PRIORITIES = new Set(['Critical', 'Urgent', 'Routine']);
+const VALID_STATUSES = new Set(['Saved Config', 'Pending', 'Active', 'Completed', 'Cancelled']);
+
+function buildMissionFilter(id) {
+    return mongoose.Types.ObjectId.isValid(id) ? { $or: [{ _id: id }, { missionId: id }] } : { missionId: id };
+}
+
+function validateMissionPayload(body, isUpdate = false) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return { ok: false, error: 'Request body must be a JSON object.' };
+    }
+    const errors = [];
+    const data = {};
+
+    if (!isUpdate || body.title !== undefined) {
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        if (!title || title.length > 140) errors.push('title is required (1..140 chars)');
+        else data.title = title;
+    }
+
+    if (!isUpdate || body.destinationName !== undefined) {
+        const dest = typeof body.destinationName === 'string' ? body.destinationName.trim() : '';
+        if (!dest || dest.length > 140) errors.push('destinationName is required (1..140 chars)');
+        else data.destinationName = dest;
+    }
+
+    if (!isUpdate || body.lat !== undefined) {
+        const lat = Number(body.lat);
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90) errors.push('lat must be a finite number between -90 and 90');
+        else data.lat = lat;
+    }
+
+    if (!isUpdate || body.lng !== undefined) {
+        const lng = Number(body.lng);
+        if (!Number.isFinite(lng) || lng < -180 || lng > 180) errors.push('lng must be a finite number between -180 and 180');
+        else data.lng = lng;
+    }
+
+    if (!isUpdate || body.payloadName !== undefined) {
+        const payloadName = typeof body.payloadName === 'string' ? body.payloadName.trim() : '';
+        if (!payloadName || payloadName.length > 140) errors.push('payloadName is required (1..140 chars)');
+        else data.payloadName = payloadName;
+    }
+
+    if (body.priority !== undefined) {
+        if (!VALID_PRIORITIES.has(body.priority)) errors.push('priority must be Critical, Urgent, or Routine');
+        else data.priority = body.priority;
+    }
+
+    if (body.status !== undefined) {
+        if (!VALID_STATUSES.has(body.status)) errors.push('status must be Saved Config, Pending, Active, Completed, or Cancelled');
+        else data.status = body.status;
+    }
+
+    if (body.deviceId !== undefined) {
+        const dev = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        if (!dev || dev.length > 64) errors.push('deviceId must be a non-empty string (<=64 chars)');
+        else data.deviceId = dev;
+    }
+
+    if (body.waypoints !== undefined) {
+        if (!Array.isArray(body.waypoints)) {
+            errors.push('waypoints must be an array');
+        } else {
+            const cleanWps = [];
+            for (const wp of body.waypoints) {
+                if (!wp || typeof wp !== 'object' || !Number.isFinite(Number(wp.lat)) || !Number.isFinite(Number(wp.lng))) {
+                    errors.push('each waypoint must include finite numeric lat and lng');
+                    break;
+                }
+                const wLat = Number(wp.lat);
+                const wLng = Number(wp.lng);
+                if (wLat < -90 || wLat > 90 || wLng < -180 || wLng > 180) {
+                    errors.push('waypoint coordinates out of range');
+                    break;
+                }
+                cleanWps.push({
+                    lat: wLat,
+                    lng: wLng,
+                    label: typeof wp.label === 'string' && wp.label.trim() ? wp.label.trim().slice(0, 120) : 'Waypoint'
+                });
+            }
+            data.waypoints = cleanWps;
+        }
+    }
+
+    return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true, data };
+}
+
+function createMissionController({ config, emitter }) {
+    async function nextMissionId() {
+        const count = await Mission.countDocuments();
+        let n = count + 1;
+        while (await Mission.exists({ missionId: `OP-${String(n).padStart(3, '0')}` })) {
+            n += 1;
+        }
+        return `OP-${String(n).padStart(3, '0')}`;
+    }
+
+    async function listMissions(req, res, next) {
+        try {
+            const query = {};
+            if (typeof req.query.deviceId === 'string' && req.query.deviceId.trim()) {
+                query.deviceId = req.query.deviceId.trim();
+            }
+            const docs = await Mission.find(query).sort({ createdAt: -1 }).limit(100);
+            res.status(200).json({ ok: true, missions: docs.map((d) => d.toApiJson()) });
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async function getMissionById(req, res, next) {
+        try {
+            const doc = await Mission.findOne(buildMissionFilter(req.params.id));
+            if (!doc) {
+                return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
+            }
+            return res.status(200).json({ ok: true, mission: doc.toApiJson() });
+        } catch (err) {
+            return next(err);
+        }
+    }
+
+    async function createMission(req, res, next) {
+        try {
+            const validation = validateMissionPayload(req.body, false);
+            if (!validation.ok) {
+                return res.status(400).json({ ok: false, error: validation.error, code: 'VALIDATION_ERROR' });
+            }
+
+            const d = validation.data;
+            const missionId = await nextMissionId();
+            const nowStr = formatTime(new Date());
+            const doc = await Mission.create({
+                missionId,
+                deviceId: d.deviceId || config.defaultDeviceId,
+                title: d.title,
+                destinationName: d.destinationName,
+                lat: d.lat,
+                lng: d.lng,
+                payloadName: d.payloadName,
+                priority: d.priority || 'Urgent',
+                status: d.status || 'Saved Config',
+                storageType: 'MongoDB Atlas',
+                waypoints: d.waypoints && d.waypoints.length ? d.waypoints : [{ lat: d.lat, lng: d.lng, label: d.destinationName }],
+                events: [{ time: nowStr, stage: 'Config', message: `Mission ${missionId} created (${d.destinationName}).` }]
+            });
+
+            const json = doc.toApiJson();
+            emitter.emit('mission:update', { action: 'created', mission: json });
+            return res.status(201).json({ ok: true, mission: json });
+        } catch (err) {
+            return next(err);
+        }
+    }
+
+    async function updateMission(req, res, next) {
+        try {
+            const validation = validateMissionPayload(req.body, true);
+            if (!validation.ok) {
+                return res.status(400).json({ ok: false, error: validation.error, code: 'VALIDATION_ERROR' });
+            }
+            const existing = await Mission.findOne(buildMissionFilter(req.params.id));
+            if (!existing) {
+                return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
+            }
+
+            const d = validation.data;
+            if (d.title !== undefined) existing.title = d.title;
+            if (d.destinationName !== undefined) existing.destinationName = d.destinationName;
+            if (d.lat !== undefined) existing.lat = d.lat;
+            if (d.lng !== undefined) existing.lng = d.lng;
+            if (d.payloadName !== undefined) existing.payloadName = d.payloadName;
+            if (d.priority !== undefined) existing.priority = d.priority;
+            if (d.status !== undefined) existing.status = d.status;
+            if (d.waypoints !== undefined) {
+                existing.waypoints = d.waypoints;
+            } else if (d.lat !== undefined || d.lng !== undefined || d.destinationName !== undefined) {
+                existing.waypoints = [{ lat: existing.lat, lng: existing.lng, label: existing.destinationName }];
+            }
+
+            existing.events.unshift({
+                time: formatTime(new Date()),
+                stage: 'Config',
+                message: `Mission ${existing.missionId} updated (status: ${existing.status}).`
+            });
+            if (existing.events.length > 50) existing.events = existing.events.slice(0, 50);
+
+            await existing.save();
+            const json = existing.toApiJson();
+            emitter.emit('mission:update', { action: 'updated', mission: json });
+            return res.status(200).json({ ok: true, mission: json });
+        } catch (err) {
+            return next(err);
+        }
+    }
+
+    async function deleteMission(req, res, next) {
+        try {
+            const deleted = await Mission.findOneAndDelete(buildMissionFilter(req.params.id));
+            if (!deleted) {
+                return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
+            }
+            const json = deleted.toApiJson();
+            emitter.emit('mission:update', { action: 'deleted', mission: json });
+            return res.status(200).json({ ok: true, deletedId: json.id });
+        } catch (err) {
+            return next(err);
+        }
+    }
+
+    return {
+        listMissions,
+        getMissionById,
+        createMission,
+        updateMission,
+        deleteMission
+    };
+}
+
+module.exports = {
+    createMissionController
+};

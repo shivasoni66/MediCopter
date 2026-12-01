@@ -1,0 +1,425 @@
+'use strict';
+
+const UINT16_MAX = 65535;
+const MIN_PLAUSIBLE_BATT_V = 3.0;
+const MAX_PLAUSIBLE_BATT_V = 60.0;
+const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+const VALID_GPS_FIXES = new Set(['No Fix', '2D Fix', '3D Fix', 'DGPS', 'RTK Float', '3D RTK Fix']);
+
+const STAGES = [
+    { id: 'standby', label: 'Standby', mode: 'STANDBY' },
+    { id: 'takeoff', label: 'Takeoff', mode: 'GUIDED / TAKEOFF' },
+    { id: 'en_route', label: 'En Route', mode: 'AUTO' },
+    { id: 'drop_zone', label: 'Drop Zone / Hover', mode: 'LOITER' },
+    { id: 'delivering', label: 'Delivering Payload', mode: 'LOITER (DROP)' },
+    { id: 'returning', label: 'Returning Home', mode: 'RTL' },
+    { id: 'landed', label: 'Landed', mode: 'LAND' }
+];
+
+function validFiniteNumber(val, min = -Infinity, max = Infinity) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) return null;
+    if (val < min || val > max) return null;
+    return val;
+}
+
+function checkRangeIfPresent(val, fieldName, min, max, errors) {
+    if (val === undefined || val === null) return null;
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        errors.push(`${fieldName} must be a finite number`);
+        return null;
+    }
+    if (val < min || val > max) {
+        errors.push(`${fieldName} (${val}) out of range [${min}, ${max}]`);
+        return null;
+    }
+    return val;
+}
+
+function bearingToCompass(deg) {
+    if (typeof deg !== 'number' || !Number.isFinite(deg)) return 'N/A';
+    const norm = ((deg % 360) + 360) % 360;
+    return COMPASS_16[Math.round(norm / 22.5) % 16];
+}
+
+function formatTime(date = new Date()) {
+    return date.toLocaleTimeString('en-US', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+    });
+}
+
+function parseCellVoltagesMv(rawCells) {
+    if (!Array.isArray(rawCells) || rawCells.length === 0) {
+        return { cellSumV: null, validCellsMv: [], hasUnavailableCells: false };
+    }
+    let sumMv = 0;
+    const validCellsMv = [];
+    let hasUnavailableCells = false;
+    for (const raw of rawCells) {
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw >= UINT16_MAX) {
+            hasUnavailableCells = true;
+            continue;
+        }
+        sumMv += raw;
+        validCellsMv.push(Math.round(raw));
+    }
+    return {
+        cellSumV: validCellsMv.length > 0 ? +(sumMv / 1000).toFixed(2) : null,
+        validCellsMv,
+        hasUnavailableCells
+    };
+}
+
+function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, satellites, hdop }) {
+    const moduleStatus = !wsOpen
+        ? 'Disconnected'
+        : !hasGpsData
+        ? 'Waiting for Data'
+        : isStale
+        ? 'Stale'
+        : 'Connected';
+
+    const freshness = !wsOpen ? 'Offline' : isStale ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
+    const fixAcquired = isLiveGps && gpsFix !== 'No Fix';
+
+    if (!wsOpen || isStale || !fixAcquired) {
+        return {
+            moduleStatus,
+            fixStatus: isStale ? 'Stale' : !wsOpen ? 'No Fix' : gpsFix || 'No Fix',
+            qualityLevel: 'unavailable',
+            qualityLabel: !fixAcquired && hasGpsData ? 'No Valid Fix' : 'Unavailable',
+            freshness,
+            autonomousReady: false,
+            warning: !wsOpen
+                ? 'Hardware disconnected'
+                : isStale
+                ? 'GPS telemetry stale (>3.5s)'
+                : 'Waiting for 2D/3D GPS fix'
+        };
+    }
+
+    const satsLow = typeof satellites === 'number' && satellites < 6;
+    const satsModerate = typeof satellites === 'number' && satellites >= 6 && satellites < 8;
+    const hdopPoor = typeof hdop === 'number' && hdop > 2.5;
+    const hdopModerate = typeof hdop === 'number' && hdop > 1.5 && hdop <= 2.5;
+
+    if (satsLow || hdopPoor || satellites === null) {
+        return {
+            moduleStatus,
+            fixStatus: gpsFix,
+            qualityLevel: 'poor',
+            qualityLabel: 'Poor Quality',
+            freshness,
+            autonomousReady: false,
+            warning: `Poor GPS position quality (${satellites ?? 'N/A'} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — autonomous flight not ready`
+        };
+    }
+
+    if (satsModerate || hdopModerate) {
+        return {
+            moduleStatus,
+            fixStatus: gpsFix,
+            qualityLevel: 'moderate',
+            qualityLabel: 'Moderate Quality',
+            freshness,
+            autonomousReady: false,
+            warning: `Marginal GPS precision (${satellites} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — recommend >=8 sats & HDOP <=1.5`
+        };
+    }
+
+    return {
+        moduleStatus,
+        fixStatus: gpsFix,
+        qualityLevel: 'good',
+        qualityLabel: 'Good Quality',
+        freshness,
+        autonomousReady: true,
+        warning: null
+    };
+}
+
+function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId) {
+    if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+        return { ok: false, error: 'Telemetry payload must be a JSON object.' };
+    }
+    if (Object.prototype.hasOwnProperty.call(rawInput, '__proto__') || Object.prototype.hasOwnProperty.call(rawInput, 'constructor')) {
+        return { ok: false, error: 'Invalid keys in telemetry payload.' };
+    }
+
+    const errors = [];
+
+    // Normalize optional nested sections alongside flat canonical schema
+    const gpsObj = rawInput.gps && typeof rawInput.gps === 'object' ? rawInput.gps : {};
+    const battObj = rawInput.battery && typeof rawInput.battery === 'object' ? rawInput.battery : {};
+    const attObj = rawInput.attitude && typeof rawInput.attitude === 'object' ? rawInput.attitude : {};
+    const speedObj = rawInput.speed && typeof rawInput.speed === 'object' ? rawInput.speed : {};
+    const altObj = rawInput.altitude && typeof rawInput.altitude === 'object' ? rawInput.altitude : {};
+
+    const payloadDeviceId = typeof rawInput.deviceId === 'string' && rawInput.deviceId.trim() ? rawInput.deviceId.trim() : authenticatedDeviceId;
+    if (authenticatedDeviceId && payloadDeviceId && payloadDeviceId !== authenticatedDeviceId) {
+        return {
+            ok: false,
+            error: `Device ID mismatch: authenticated as '${authenticatedDeviceId}', packet sent '${payloadDeviceId}'.`
+        };
+    }
+
+    const source = typeof rawInput.source === 'string' && rawInput.source.trim() ? rawInput.source.trim().slice(0, 64) : 'esp32_mavlink_bridge';
+    const timestampMs = checkRangeIfPresent(
+        rawInput.timestampMs !== undefined ? rawInput.timestampMs : rawInput.timestamp,
+        'timestampMs',
+        0,
+        Number.MAX_SAFE_INTEGER,
+        errors
+    );
+    const wifiRssiDbm = checkRangeIfPresent(rawInput.wifiRssiDbm, 'wifiRssiDbm', -120, 0, errors);
+
+    const armedRaw = rawInput.armed;
+    let armed = null;
+    if (armedRaw !== undefined && armedRaw !== null) {
+        if (typeof armedRaw !== 'boolean') errors.push('armed must be boolean or null');
+        else armed = armedRaw;
+    }
+
+    const flightMode =
+        typeof rawInput.flightMode === 'string' && rawInput.flightMode.trim() && rawInput.flightMode.trim() !== 'UNKNOWN'
+            ? rawInput.flightMode.trim().slice(0, 32)
+            : null;
+
+    const gpsFixRaw =
+        typeof rawInput.gpsFix === 'string'
+            ? rawInput.gpsFix.trim()
+            : typeof gpsObj.fix === 'string'
+            ? gpsObj.fix.trim()
+            : null;
+    if (gpsFixRaw !== null && !VALID_GPS_FIXES.has(gpsFixRaw) && gpsFixRaw !== 'Unknown') {
+        errors.push(`gpsFix '${gpsFixRaw}' is not a valid fix type`);
+    }
+    const gpsFix = gpsFixRaw && VALID_GPS_FIXES.has(gpsFixRaw) ? gpsFixRaw : 'No Fix';
+
+    const rawLat = checkRangeIfPresent(rawInput.lat !== undefined ? rawInput.lat : gpsObj.lat, 'lat', -90, 90, errors);
+    const rawLng = checkRangeIfPresent(rawInput.lng !== undefined ? rawInput.lng : gpsObj.lng, 'lng', -180, 180, errors);
+    const satellites = checkRangeIfPresent(
+        rawInput.satellites !== undefined ? rawInput.satellites : gpsObj.satellites,
+        'satellites',
+        0,
+        100,
+        errors
+    );
+    const hdop = checkRangeIfPresent(rawInput.hdop !== undefined ? rawInput.hdop : gpsObj.hdop, 'hdop', 0, 99.9, errors);
+
+    const altMslInput = typeof rawInput.altitude === 'number' || rawInput.altitude === null ? rawInput.altitude : altObj.msl;
+    const altAglInput = rawInput.agl !== undefined ? rawInput.agl : altObj.agl;
+
+    const altSourceIn = typeof rawInput.altitudeSource === 'string' && rawInput.altitudeSource.trim() ? rawInput.altitudeSource.trim().slice(0, 64) : null;
+    const globalPosAltMsl = checkRangeIfPresent(
+        rawInput.globalPosAltMsl !== undefined ? rawInput.globalPosAltMsl : (altSourceIn === 'GLOBAL_POSITION_INT.alt' || !altSourceIn ? altMslInput : null),
+        'globalPosAltMsl',
+        -500,
+        30000,
+        errors
+    );
+    const agl = checkRangeIfPresent(
+        rawInput.globalPosAgl !== undefined ? rawInput.globalPosAgl : altAglInput,
+        'agl',
+        -500,
+        30000,
+        errors
+    );
+    const vfrHudAltMsl = checkRangeIfPresent(
+        rawInput.vfrHudAltMsl !== undefined ? rawInput.vfrHudAltMsl : (altSourceIn === 'VFR_HUD.alt' ? altMslInput : null),
+        'vfrHudAltMsl',
+        -500,
+        30000,
+        errors
+    );
+    const baroAlt = checkRangeIfPresent(rawInput.baroAlt, 'baroAlt', -500, 30000, errors);
+    const fallbackAlt = checkRangeIfPresent(altMslInput, 'altitude', -500, 30000, errors);
+
+    const groundSpeed = checkRangeIfPresent(
+        rawInput.groundSpeed !== undefined ? rawInput.groundSpeed : speedObj.groundSpeed,
+        'groundSpeed',
+        0,
+        250,
+        errors
+    );
+    const verticalSpeed = checkRangeIfPresent(
+        rawInput.verticalSpeed !== undefined ? rawInput.verticalSpeed : speedObj.verticalSpeed,
+        'verticalSpeed',
+        -150,
+        150,
+        errors
+    );
+    const heading = checkRangeIfPresent(rawInput.heading, 'heading', 0, 360, errors);
+    const roll = checkRangeIfPresent(rawInput.roll !== undefined ? rawInput.roll : attObj.roll, 'roll', -180, 180, errors);
+    const pitch = checkRangeIfPresent(rawInput.pitch !== undefined ? rawInput.pitch : attObj.pitch, 'pitch', -180, 180, errors);
+    const yaw = checkRangeIfPresent(rawInput.yaw !== undefined ? rawInput.yaw : attObj.yaw, 'yaw', 0, 360, errors);
+
+    const batteryPct = checkRangeIfPresent(
+        rawInput.batteryPct !== undefined ? rawInput.batteryPct : battObj.pct,
+        'batteryPct',
+        0,
+        100,
+        errors
+    );
+    const currentAmps = checkRangeIfPresent(
+        rawInput.currentAmps !== undefined ? rawInput.currentAmps : battObj.currentAmps,
+        'currentAmps',
+        0,
+        500,
+        errors
+    );
+    const remainingCapacityMah = checkRangeIfPresent(rawInput.remainingCapacityMah, 'remainingCapacityMah', 0, 200000, errors);
+    const estMinutes = checkRangeIfPresent(rawInput.estMinutes, 'estMinutes', 0.1, 1440, errors);
+    const rssiDbm = checkRangeIfPresent(rawInput.rssiDbm, 'rssiDbm', -120, 0, errors);
+
+    // Raw battery voltage may be missing, UINT16_MAX sentinel (65.535V), or implausible low (0.1V)
+    const rawCellsInput = rawInput.voltages !== undefined ? rawInput.voltages : rawInput.batteryVoltagesMv !== undefined ? rawInput.batteryVoltagesMv : battObj.voltages;
+    if (rawCellsInput !== undefined && rawCellsInput !== null && !Array.isArray(rawCellsInput)) {
+        errors.push('voltages must be an array of millivolts or null');
+    }
+    const rawVoltInput = rawInput.voltage !== undefined ? rawInput.voltage : battObj.voltage;
+    let scalarRawV = null;
+    if (rawVoltInput !== undefined && rawVoltInput !== null) {
+        if (typeof rawVoltInput !== 'number' || !Number.isFinite(rawVoltInput) || rawVoltInput < 0 || rawVoltInput > 200) {
+            errors.push(`voltage (${rawVoltInput}) must be a valid finite number in [0, 200]`);
+        } else if (rawVoltInput !== UINT16_MAX && Math.abs(rawVoltInput - 65.535) > 0.002) {
+            scalarRawV = rawVoltInput;
+        }
+    }
+
+    // RPM: strictly null OR 4 valid finite integers 0..100000
+    const rpmInput = rawInput.rpm !== undefined ? rawInput.rpm : rawInput.escRpm;
+    let rpm = null;
+    if (rpmInput !== undefined && rpmInput !== null) {
+        if (!Array.isArray(rpmInput) || rpmInput.length !== 4 || !rpmInput.every((v) => validFiniteNumber(v, 0, 100000) !== null)) {
+            errors.push('rpm must be null or a 4-element array of finite RPM values [0..100000]');
+        } else {
+            rpm = rpmInput.map((v) => Math.round(v));
+        }
+    }
+
+    const stageIndex = checkRangeIfPresent(rawInput.stageIndex, 'stageIndex', 0, STAGES.length - 1, errors);
+
+    if (errors.length > 0) {
+        return { ok: false, error: errors.join('; ') };
+    }
+
+    const parsedCells = parseCellVoltagesMv(rawCellsInput);
+    let candidateV = null;
+    let candidateVSource = typeof rawInput.voltageSource === 'string' && rawInput.voltageSource.trim() ? rawInput.voltageSource.trim() : null;
+
+    if (parsedCells.cellSumV !== null && parsedCells.cellSumV >= MIN_PLAUSIBLE_BATT_V && parsedCells.cellSumV <= MAX_PLAUSIBLE_BATT_V) {
+        candidateV = parsedCells.cellSumV;
+        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+    } else if (scalarRawV !== null && scalarRawV >= MIN_PLAUSIBLE_BATT_V && scalarRawV <= MAX_PLAUSIBLE_BATT_V && rawInput.voltageValid !== false) {
+        candidateV = +scalarRawV.toFixed(2);
+        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+    } else if (parsedCells.cellSumV !== null && parsedCells.cellSumV > 0) {
+        candidateV = parsedCells.cellSumV;
+        candidateVSource = candidateVSource || 'BATTERY_STATUS.voltages[]';
+    } else if (scalarRawV !== null && scalarRawV > 0) {
+        candidateV = +scalarRawV.toFixed(2);
+        candidateVSource = candidateVSource || 'SYS_STATUS.voltage_battery';
+    }
+
+    const isValidVoltage = candidateV !== null && candidateV >= MIN_PLAUSIBLE_BATT_V && candidateV <= MAX_PLAUSIBLE_BATT_V && rawInput.voltageValid !== false;
+    const isImplausibleLowVoltage = candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV < MAX_PLAUSIBLE_BATT_V;
+
+    const isNullIslandWithoutFix = rawLat === 0 && rawLng === 0 && gpsFix === 'No Fix';
+    const hasValidGpsFix = rawLat !== null && rawLng !== null && gpsFix !== 'No Fix' && !isNullIslandWithoutFix;
+    const lat = hasValidGpsFix ? rawLat : null;
+    const lng = hasValidGpsFix ? rawLng : null;
+
+    const altitude = globalPosAltMsl !== null ? globalPosAltMsl : vfrHudAltMsl !== null ? vfrHudAltMsl : fallbackAlt;
+    const altitudeSource =
+        globalPosAltMsl !== null
+            ? 'GLOBAL_POSITION_INT.alt'
+            : vfrHudAltMsl !== null
+            ? 'VFR_HUD.alt'
+            : baroAlt !== null
+            ? 'Barometric'
+            : altSourceIn || 'N/A';
+
+    const hasHeartbeatData = armed !== null || flightMode !== null;
+    const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;
+    const hasBatteryData = isValidVoltage || batteryPct !== null || currentAmps !== null;
+    const hasAttitudeData = roll !== null || pitch !== null || yaw !== null;
+    const hasFlightKinematics = altitude !== null || agl !== null || groundSpeed !== null || heading !== null;
+    const hasBridgeMeta = timestampMs !== null;
+
+    if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !hasBridgeMeta) {
+        return { ok: false, error: 'Telemetry packet rejected: missing valid timestampMs and MAVLink sensor fields.' };
+    }
+
+    return {
+        ok: true,
+        normalized: {
+            deviceId: payloadDeviceId || 'MEDICOPTER-01',
+            source,
+            timestampMs,
+            wifiRssiDbm,
+            armed,
+            flightMode,
+            stageIndex: stageIndex !== null ? Math.round(stageIndex) : null,
+            gpsFix,
+            hasValidGpsFix,
+            lat,
+            lng,
+            satellites: satellites !== null ? Math.round(satellites) : null,
+            hdop,
+            gpsAgeMs: validFiniteNumber(rawInput.gpsAgeMs, 0, 600000),
+            altitude,
+            agl,
+            altitudeSource,
+            globalPosAltMsl,
+            globalPosAgeMs: validFiniteNumber(rawInput.globalPosAgeMs, 0, 600000),
+            vfrHudAltMsl,
+            vfrHudAgeMs: validFiniteNumber(rawInput.vfrHudAgeMs, 0, 600000),
+            baroAlt,
+            groundSpeed,
+            verticalSpeed,
+            heading: heading !== null ? Math.round(heading) : null,
+            roll,
+            pitch,
+            yaw: yaw !== null ? Math.round(yaw) : null,
+            candidateV,
+            candidateVSource,
+            isValidVoltage,
+            isImplausibleLowVoltage,
+            hasVoltageField: rawVoltInput !== undefined || rawCellsInput !== undefined,
+            validCellsMv: parsedCells.validCellsMv,
+            battVoltAgeMs: validFiniteNumber(rawInput.battVoltAgeMs, 0, 600000),
+            batteryPct: batteryPct !== null ? Math.round(batteryPct) : null,
+            hasBatteryPctField: rawInput.batteryPct !== undefined || battObj.pct !== undefined,
+            battPctAgeMs: validFiniteNumber(rawInput.battPctAgeMs, 0, 600000),
+            currentAmps,
+            remainingCapacityMah: remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null,
+            estMinutes: estMinutes !== null ? Math.round(estMinutes) : null,
+            rssiDbm: rssiDbm !== null ? Math.round(rssiDbm) : null,
+            rpm,
+            payloadStatus: typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim() ? rawInput.payloadStatus.trim().slice(0, 64) : 'Not Reported',
+            flags: {
+                hasHeartbeatData,
+                hasGpsPacketData,
+                hasBatteryData,
+                hasAttitudeData,
+                hasFlightKinematics,
+                hasBridgeMeta
+            }
+        }
+    };
+}
+
+module.exports = {
+    STAGES,
+    UINT16_MAX,
+    MIN_PLAUSIBLE_BATT_V,
+    MAX_PLAUSIBLE_BATT_V,
+    validFiniteNumber,
+    bearingToCompass,
+    formatTime,
+    evaluateGpsQuality,
+    validateAndNormalizeTelemetry
+};

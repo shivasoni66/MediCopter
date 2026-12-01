@@ -1,6 +1,6 @@
 # MEDICOPTER ESP32 DevKit V1 Telemetry Bridge
 
-Wireless MAVLink-to-WebSocket bridge connecting **Pixhawk 2.4.8 (TELEM2)** to the **MEDICOPTER** web application over your Wi-Fi hotspot.
+Wireless MAVLink-to-WebSocket bridge connecting **Pixhawk 2.4.8 (TELEM2)** to the **MEDICOPTER** Render Cloud Backend (`wss://<YOUR_BACKEND>.onrender.com/device`) or optional Local Dev Server (`ws://<ESP32_IP>:8765/`).
 
 ## 1. Wiring (Pixhawk 2.4.8 TELEM2 → ESP32 DevKit V1)
 
@@ -16,19 +16,24 @@ Wireless MAVLink-to-WebSocket bridge connecting **Pixhawk 2.4.8 (TELEM2)** to th
 ## 2. Required Arduino IDE Libraries
 
 Install **ESP32 Board Support** (`esp32` by Espressif Systems, v3.x) in Arduino IDE Board Manager, then install these libraries via **Library Manager**:
-1. **WebSockets** by Markus Sattler (`Links2004/arduinoWebSockets`)
+1. **WebSockets** by Markus Sattler (`Links2004/arduinoWebSockets` v2.7.x)
 2. **ArduinoJson** by Benoit Blanchon (v7.x)
 3. **MAVLink** (Arduino `c_library_v2` / `MAVLink` by Oleg Kalachev)
 
-## 3. Configuration & Wi-Fi Credentials
+## 3. Configuration & Secrets (Cloud WSS Mode)
 
-1. Review pinout, baud rates, and WebSocket port in `bridge_config.h`.
-2. Ensure your local credentials are configured in `firmware/esp32_telemetry_bridge/secrets.h` (`WIFI_SSID` and `WIFI_PASSWORD`).
-3. `secrets.h` is excluded by `.gitignore` so private Wi-Fi credentials are never committed to version control.
+1. Copy [secrets.example.h](./secrets.example.h) to `secrets.h` (gitignored).
+2. Configure your Wi-Fi credentials and Render backend endpoint:
+   - `WIFI_SSID` and `WIFI_PASSWORD`
+   - `DEVICE_ID` (`"MEDICOPTER-01"`)
+   - `DEVICE_TOKEN` (must match `DEVICE_TOKEN` in Render Environment Variables / `backend/.env`)
+   - `BACKEND_WS_HOST` (`"<your-service>.onrender.com"`, without `https://` or `wss://`)
+   - `BACKEND_WS_PORT` (`443`)
+   - `BACKEND_WS_PATH` (`"/device"`)
+   - `BACKEND_USE_TLS` (`1` for verified TLS using `root_ca.h` ISRG Root X1 + GTS Root R1/R4; never `setInsecure()`)
+3. Optional local dev mode: set `#define BRIDGE_MODE BRIDGE_MODE_LOCAL` in `bridge_config.h` to serve directly on port `8765`.
 
 ## 4. ArduPilot / Pixhawk 2.4.8 Parameters (TELEM2)
-
-Verify these parameters in Mission Planner / QGroundControl before flying:
 
 - `SERIAL2_PROTOCOL = 2` (MAVLink 2)
 - `SERIAL2_BAUD = 57` (57600 baud)
@@ -39,10 +44,9 @@ Verify these parameters in Mission Planner / QGroundControl before flying:
 - `SR2_EXT_STAT = 2` (`GPS_RAW_INT`)
 - `SR2_RC_CHAN = 2` (`RC_CHANNELS`)
 
-## 5. Upload & Connect
+## 5. Upload & Verify
 
 1. Open `firmware/esp32_telemetry_bridge/esp32_telemetry_bridge.ino` in Arduino IDE.
 2. Select Board: **DOIT ESP32 DEVKIT V1** (or **ESP32 Dev Module**), Upload Speed: `921600`.
-3. Click **Upload**, then open **Serial Monitor** at `115200` baud.
-4. Note the printed WebSocket URL (`ws://<ESP32_IP>:8765/`).
-5. In the MEDICOPTER Dashboard (`http://localhost:8787/#/settings`), enter your **WebSocket Telemetry URL** (`ws://<ESP32_IP>:8765/`), click **Test**, and click **Save Settings**.
+3. Click **Upload** and open **Serial Monitor** at `115200` baud.
+4. Confirm `[NTP]`, `[CLOUD-WS] Connecting TLS (verified Root CA) ...`, `[CLOUD-WS] Connected -> ...`, and `[DIAG] ... CloudWSS=UP`.

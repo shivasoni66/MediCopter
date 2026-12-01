@@ -262,22 +262,22 @@
             let msg = null;
             let cls = 'bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]';
 
-            if (!snap.settings.wsEndpoint) {
-                msg = 'Hardware disconnected · Configure ESP32 WebSocket URL in Settings';
+            if (!snap.settings.socketUrl && !snap.settings.apiBaseUrl) {
+                msg = 'Backend disconnected · Configure Render Backend URL in Settings';
                 cls = 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
             } else if (snap.connectionState === 'connecting' || snap.connectionState === 'reconnecting') {
-                msg = `Waiting for connection to ESP32 (${snap.esp32Ip})...`;
+                msg = `Connecting to backend (${snap.backendHost})...`;
             } else if (snap.connectionState === 'disconnected') {
                 msg = snap.lastKnownCoord
-                    ? `Hardware disconnected · LAST KNOWN POSITION (${snap.lastKnownCoordAt || 'N/A'})`
-                    : 'Hardware disconnected · No GPS position received';
+                    ? `Device ${snap.settings.droneId} offline · LAST KNOWN POSITION (${snap.lastKnownCoordAt || 'N/A'})`
+                    : `Device ${snap.settings.droneId} offline · No GPS position received`;
                 cls = 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
             } else if (snap.connectionState === 'stale') {
                 msg = snap.lastKnownCoord
                     ? `GPS telemetry stale (>3.5s) · LAST KNOWN POSITION (${snap.lastKnownCoordAt || snap.lastPacketTimeStr})`
                     : 'GPS telemetry stale (>3.5s) · No valid GPS received';
             } else if (snap.connectionState === 'ws_connected_no_telemetry') {
-                msg = 'ESP32 connected · Waiting for GPS data...';
+                msg = `ESP32 (${snap.settings.droneId}) connected to cloud · Waiting for GPS data...`;
             } else if (!snap.isLiveGps) {
                 msg = snap.lastKnownCoord
                     ? `GPS has no fix (${snap.satellites ?? 0} sats) · LAST KNOWN POSITION shown`
@@ -524,10 +524,10 @@
             document.getElementById('btn-reset-mission').addEventListener('click', () => telemetry.sendCommand('RESET'));
             document.getElementById('btn-toggle-payload').addEventListener('click', () => telemetry.sendCommand('TOGGLE_PAYLOAD'));
 
-            // Operator Mission Configuration CRUD (requires real operator-entered destination & coordinates)
+            // Operator Mission Configuration CRUD (persisted to MongoDB via REST API when backend configured)
             const missionForm = document.getElementById('mission-form');
             const misFeedback = document.getElementById('mis-form-feedback');
-            missionForm.addEventListener('submit', (e) => {
+            missionForm.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const title = document.getElementById('mis-input-title').value.trim();
                 const destinationName = document.getElementById('mis-input-dest-name').value.trim();
@@ -546,12 +546,22 @@
                 if (misFeedback) misFeedback.textContent = '';
 
                 if (editingMissionId) {
-                    telemetry.editMission(editingMissionId, { title, destinationName, lat, lng, payloadName, priority });
+                    const updatedOk = await telemetry.editMission(editingMissionId, { title, destinationName, lat, lng, payloadName, priority });
+                    if (!updatedOk && misFeedback) {
+                        misFeedback.textContent = 'Failed to update mission (check backend & MongoDB status).';
+                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        return;
+                    }
                     editingMissionId = null;
                     document.getElementById('mis-form-submit-btn').textContent = 'Save Mission Config';
                     document.getElementById('mis-form-cancel-edit').classList.add('hidden');
                 } else {
-                    telemetry.createMission({ title, destinationName, lat, lng, payloadName, priority });
+                    const res = await telemetry.createMission({ title, destinationName, lat, lng, payloadName, priority });
+                    if (res && !res.ok && misFeedback) {
+                        misFeedback.textContent = res.error || 'Failed to save mission.';
+                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        return;
+                    }
                 }
                 syncMapOverlaysGeometry();
                 missionForm.reset();
@@ -565,7 +575,7 @@
                 if (misFeedback) misFeedback.textContent = '';
             });
 
-            document.getElementById('mis-list-container').addEventListener('click', (e) => {
+            document.getElementById('mis-list-container').addEventListener('click', async (e) => {
                 const selId = e.target.getAttribute('data-select-mis');
                 const editId = e.target.getAttribute('data-edit-mis');
                 const cancelId = e.target.getAttribute('data-cancel-mis');
@@ -586,8 +596,8 @@
                         document.getElementById('mis-form-cancel-edit').classList.remove('hidden');
                     }
                 } else if (cancelId) {
-                    if (global.confirm(`Cancel saved mission configuration ${cancelId}?`)) {
-                        telemetry.cancelMission(cancelId);
+                    if (global.confirm(`Delete/cancel mission configuration ${cancelId}?`)) {
+                        await telemetry.cancelMission(cancelId);
                         syncMapOverlaysGeometry();
                     }
                 }
@@ -659,11 +669,17 @@
             Pages.syncSettingsForm(telemetry.getSettings());
             document.getElementById('settings-form').addEventListener('submit', (e) => {
                 e.preventDefault();
-                const wsUrl = document.getElementById('set-ws-url').value.trim();
+                const apiUrl = document.getElementById('set-api-url').value.trim().replace(/\/+$/, '');
+                const socketUrl = document.getElementById('set-ws-url').value.trim().replace(/\/+$/, '');
                 const fb = document.getElementById('settings-feedback');
 
-                if (wsUrl && !/^wss?:\/\/|^https?:\/\//i.test(wsUrl)) {
-                    fb.textContent = 'Invalid WebSocket/REST URL (must start with ws://, wss://, http://, or https://).';
+                if (apiUrl && !/^https?:\/\//i.test(apiUrl)) {
+                    fb.textContent = 'Invalid Backend API URL (must start with https:// or http://).';
+                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    return;
+                }
+                if (socketUrl && !/^https?:\/\/|^wss?:\/\//i.test(socketUrl)) {
+                    fb.textContent = 'Invalid Socket.IO URL (must start with https:// or http://).';
                     fb.className = 'text-[13px] font-semibold text-[#DC2626]';
                     return;
                 }
@@ -685,8 +701,9 @@
                 telemetry.saveSettings({
                     droneName: document.getElementById('set-drone-name').value.trim() || 'MEDICOPTER',
                     droneId: document.getElementById('set-drone-id').value.trim() || 'MEDICOPTER-01',
-                    apiBaseUrl: document.getElementById('set-api-url').value.trim(),
-                    wsEndpoint: wsUrl,
+                    apiBaseUrl: apiUrl,
+                    socketUrl: socketUrl || apiUrl,
+                    wsEndpoint: socketUrl || apiUrl,
                     homeName: document.getElementById('set-home-name').value.trim(),
                     homeLat,
                     homeLng,
@@ -698,6 +715,7 @@
                     notifyStale: document.getElementById('set-notify-stale').checked,
                     refreshMs: Number(document.getElementById('set-refresh-ms').value) || 500
                 });
+                Pages.syncSettingsForm(telemetry.getSettings());
                 followDrone = telemetry.getSettings().followDroneDefault;
                 updateFollowBtnClass();
                 syncMapOverlaysGeometry();
@@ -722,9 +740,12 @@
                 const fb = document.getElementById('settings-test-result');
                 testBtn.disabled = true;
                 testBtn.textContent = 'Testing...';
-                fb.textContent = 'Testing endpoint...';
+                fb.textContent = 'Testing backend REST & Socket.IO connectivity...';
                 fb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
-                const res = await telemetry.testConnection(document.getElementById('set-ws-url').value);
+                const res = await telemetry.testConnection(
+                    document.getElementById('set-ws-url').value,
+                    document.getElementById('set-api-url').value
+                );
                 testBtn.disabled = false;
                 testBtn.textContent = 'Test';
                 fb.textContent = res.ok ? `Connected: ${res.message}` : `Failed: ${res.message}`;

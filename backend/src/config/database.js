@@ -1,0 +1,168 @@
+'use strict';
+
+const mongoose = require('mongoose');
+const { createLogger } = require('../utils/logger');
+
+const log = createLogger('database');
+
+function sanitizeMongoError(err) {
+    if (!err) return 'Unknown database error';
+    const msg = err.message || String(err);
+    return log.redactSensitive(msg);
+}
+
+function createDatabaseManager(config) {
+    const state = {
+        configured: Boolean(config.mongodbUri),
+        connected: false,
+        status: config.mongodbUri ? 'connecting' : 'unconfigured',
+        lastError: config.mongodbUri ? null : 'MONGODB_URI is not configured.',
+        updatedAt: new Date().toISOString()
+    };
+
+    let boundListeners = false;
+    let TelemetrySampleModel = null;
+
+    function getTelemetrySampleModel() {
+        if (TelemetrySampleModel) return TelemetrySampleModel;
+        if (mongoose.models.TelemetrySample) {
+            TelemetrySampleModel = mongoose.models.TelemetrySample;
+            return TelemetrySampleModel;
+        }
+        const sampleSchema = new mongoose.Schema(
+            {
+                deviceId: { type: String, required: true, index: true },
+                recordedAt: { type: Date, default: Date.now, index: { expires: 86400 } }, // 24h TTL retention
+                timestampMs: { type: Number, default: null },
+                flightMode: { type: String, default: null },
+                armed: { type: Boolean, default: null },
+                lat: { type: Number, default: null },
+                lng: { type: Number, default: null },
+                altitude: { type: Number, default: null },
+                agl: { type: Number, default: null },
+                groundSpeed: { type: Number, default: null },
+                heading: { type: Number, default: null },
+                voltage: { type: Number, default: null },
+                batteryPct: { type: Number, default: null },
+                gpsFix: { type: String, default: 'No Fix' },
+                satellites: { type: Number, default: null },
+                hdop: { type: Number, default: null },
+                wifiRssiDbm: { type: Number, default: null }
+            },
+            { versionKey: false, collection: 'telemetry_samples' }
+        );
+        TelemetrySampleModel = mongoose.model('TelemetrySample', sampleSchema);
+        return TelemetrySampleModel;
+    }
+
+    function bindConnectionEvents() {
+        if (boundListeners) return;
+        boundListeners = true;
+        mongoose.set('strictQuery', true);
+        mongoose.set('bufferCommands', false);
+
+        mongoose.connection.on('connected', () => {
+            state.connected = true;
+            state.status = 'connected';
+            state.lastError = null;
+            state.updatedAt = new Date().toISOString();
+            log.info('MongoDB connected');
+        });
+
+        mongoose.connection.on('disconnected', () => {
+            state.connected = false;
+            state.status = state.configured ? 'unavailable' : 'unconfigured';
+            state.updatedAt = new Date().toISOString();
+            log.warn('MongoDB disconnected');
+        });
+
+        mongoose.connection.on('error', (err) => {
+            state.connected = false;
+            state.status = 'unavailable';
+            state.lastError = sanitizeMongoError(err);
+            state.updatedAt = new Date().toISOString();
+            log.error('MongoDB connection error', { error: state.lastError });
+        });
+    }
+
+    async function connect() {
+        bindConnectionEvents();
+        if (!config.mongodbUri) {
+            state.configured = false;
+            state.connected = false;
+            state.status = 'unconfigured';
+            state.lastError = 'MONGODB_URI is not configured.';
+            state.updatedAt = new Date().toISOString();
+            log.warn('MongoDB connection skipped: MONGODB_URI missing');
+            return false;
+        }
+
+        state.configured = true;
+        state.status = 'connecting';
+        try {
+            if (mongoose.connection.readyState === 1) {
+                state.connected = true;
+                state.status = 'connected';
+                state.lastError = null;
+                return true;
+            }
+            if (mongoose.connection.readyState === 2) {
+                await mongoose.disconnect().catch(() => {});
+            }
+            await mongoose.connect(config.mongodbUri, {
+                serverSelectionTimeoutMS: config.dbConnectTimeoutMs,
+                connectTimeoutMS: config.dbConnectTimeoutMs
+            });
+            getTelemetrySampleModel();
+            state.connected = true;
+            state.status = 'connected';
+            state.lastError = null;
+            state.updatedAt = new Date().toISOString();
+            return true;
+        } catch (err) {
+            state.connected = false;
+            state.status = 'unavailable';
+            state.lastError = sanitizeMongoError(err);
+            state.updatedAt = new Date().toISOString();
+            log.error('Failed to connect to MongoDB Atlas', { error: state.lastError });
+            return false;
+        }
+    }
+
+    async function disconnect() {
+        try {
+            if (mongoose.connection.readyState !== 0) {
+                await mongoose.disconnect();
+            }
+        } catch (err) {
+            log.warn('Error during MongoDB disconnect', { error: sanitizeMongoError(err) });
+        } finally {
+            state.connected = false;
+            state.status = state.configured ? 'disconnected' : 'unconfigured';
+            state.updatedAt = new Date().toISOString();
+        }
+    }
+
+    function getStatus() {
+        const isLive = mongoose.connection.readyState === 1;
+        return {
+            configured: state.configured,
+            connected: isLive,
+            status: isLive ? 'connected' : state.configured ? 'unavailable' : 'unconfigured',
+            error: isLive ? null : state.lastError,
+            updatedAt: state.updatedAt
+        };
+    }
+
+    return {
+        connect,
+        disconnect,
+        getStatus,
+        getTelemetrySampleModel
+    };
+}
+
+module.exports = {
+    createDatabaseManager,
+    sanitizeMongoError
+};

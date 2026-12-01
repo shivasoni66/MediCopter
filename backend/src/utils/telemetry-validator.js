@@ -163,10 +163,10 @@ function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, sa
     const moduleStatus = !wsOpen
         ? 'Disconnected'
         : !hasGpsData
-        ? 'Waiting for Data'
-        : isStale
-        ? 'Stale'
-        : 'Connected';
+            ? 'Waiting for Data'
+            : isStale
+                ? 'Stale'
+                : 'Connected';
 
     const freshness = !wsOpen ? 'Offline' : isStale ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
     const fixAcquired = isLiveGps && gpsFix !== 'No Fix';
@@ -182,8 +182,8 @@ function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, sa
             warning: !wsOpen
                 ? 'Hardware disconnected'
                 : isStale
-                ? 'GPS telemetry stale (>3.5s)'
-                : 'Waiting for 2D/3D GPS fix'
+                    ? 'GPS telemetry stale (>3.5s)'
+                    : 'Waiting for 2D/3D GPS fix'
         };
     }
 
@@ -278,8 +278,8 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         typeof rawInput.gpsFix === 'string'
             ? rawInput.gpsFix.trim()
             : typeof gpsObj.fix === 'string'
-            ? gpsObj.fix.trim()
-            : null;
+                ? gpsObj.fix.trim()
+                : null;
     if (gpsFixRaw !== null && !VALID_GPS_FIXES.has(gpsFixRaw) && gpsFixRaw !== 'Unknown') {
         errors.push(`gpsFix '${gpsFixRaw}' is not a valid fix type`);
     }
@@ -422,10 +422,10 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         globalPosAltMsl !== null
             ? 'GLOBAL_POSITION_INT.alt'
             : vfrHudAltMsl !== null
-            ? 'VFR_HUD.alt'
-            : baroAlt !== null
-            ? 'Barometric'
-            : altSourceIn || 'N/A';
+                ? 'VFR_HUD.alt'
+                : baroAlt !== null
+                    ? 'Barometric'
+                    : altSourceIn || 'N/A';
 
     const hasHeartbeatData = armed !== null || flightMode !== null;
     const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;

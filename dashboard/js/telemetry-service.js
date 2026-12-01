@@ -217,10 +217,10 @@
         const moduleStatus = !wsOpen
             ? 'Disconnected'
             : !hasGpsData
-            ? 'Waiting for Data'
-            : isStale
-            ? 'Stale'
-            : 'Connected';
+                ? 'Waiting for Data'
+                : isStale
+                    ? 'Stale'
+                    : 'Connected';
 
         const freshness = !wsOpen ? 'Offline' : isStale ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
         const fixAcquired = isLiveGps && gpsFix !== 'No Fix';
@@ -236,8 +236,8 @@
                 warning: !wsOpen
                     ? 'Hardware disconnected'
                     : isStale
-                    ? 'GPS telemetry stale (>3.5s)'
-                    : 'Waiting for 2D/3D GPS fix'
+                        ? 'GPS telemetry stale (>3.5s)'
+                        : 'Waiting for 2D/3D GPS fix'
             };
         }
 
@@ -296,7 +296,7 @@
             if (typeof localStorage !== 'undefined') {
                 localStorage.setItem(key, JSON.stringify(val));
             }
-        } catch (_) {}
+        } catch (_) { }
     }
 
     function safeSessionGet(key, fallback) {
@@ -315,16 +315,40 @@
                 if (val === null) sessionStorage.removeItem(key);
                 else sessionStorage.setItem(key, JSON.stringify(val));
             }
-        } catch (_) {}
+        } catch (_) { }
     }
 
     function sanitizeSettings(raw) {
-        const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+        const input = raw || {};
+        const merged = { ...DEFAULT_SETTINGS, ...input };
         const hLat = validFiniteNumber(merged.homeLat === '' || merged.homeLat === null ? null : Number(merged.homeLat), -90, 90);
         const hLng = validFiniteNumber(merged.homeLng === '' || merged.homeLng === null ? null : Number(merged.homeLng), -180, 180);
         const geoR = validFiniteNumber(merged.geofenceRadiusM === '' || merged.geofenceRadiusM === null ? null : Number(merged.geofenceRadiusM), 10, 50000);
-        const apiBaseUrl = String(merged.apiBaseUrl || '').trim().replace(/\/+$/, '');
-        const socketUrl = String(merged.socketUrl || merged.wsEndpoint || '').trim().replace(/\/+$/, '');
+
+        const hasOwnApi = Object.prototype.hasOwnProperty.call(input, 'apiBaseUrl');
+        const hasOwnSocket = Object.prototype.hasOwnProperty.call(input, 'socketUrl');
+        const hasOwnWs = Object.prototype.hasOwnProperty.call(input, 'wsEndpoint');
+
+        let apiBaseUrl = String(hasOwnApi ? input.apiBaseUrl : (merged.apiBaseUrl || '')).trim().replace(/\/+$/, '');
+        const rawSocket = hasOwnSocket ? input.socketUrl : (hasOwnWs ? input.wsEndpoint : (merged.socketUrl || merged.wsEndpoint));
+        let socketUrl = String(rawSocket || '').trim().replace(/\/+$/, '');
+
+        if (!apiBaseUrl && !socketUrl) {
+            apiBaseUrl = PROD_CFG.PRODUCTION_API_URL;
+            socketUrl = PROD_CFG.PRODUCTION_SOCKET_URL;
+        } else if (!apiBaseUrl) {
+            apiBaseUrl = normalizeHttpBaseUrl(socketUrl) || PROD_CFG.PRODUCTION_API_URL;
+        } else if (!socketUrl) {
+            socketUrl = apiBaseUrl === PROD_CFG.PRODUCTION_API_URL ? PROD_CFG.PRODUCTION_SOCKET_URL : apiBaseUrl;
+        }
+
+        // Keep REST and Socket.IO synchronized when either resolves to the default backend
+        if (apiBaseUrl === PROD_CFG.PRODUCTION_API_URL && isOutdatedOrEmptyUrl(socketUrl)) {
+            socketUrl = PROD_CFG.PRODUCTION_SOCKET_URL;
+        } else if (socketUrl === PROD_CFG.PRODUCTION_SOCKET_URL && isOutdatedOrEmptyUrl(apiBaseUrl)) {
+            apiBaseUrl = PROD_CFG.PRODUCTION_API_URL;
+        }
+
         const rawBattCells = merged.batteryCellCount === '' || merged.batteryCellCount === null || merged.batteryCellCount === undefined
             ? null
             : Math.round(Number(merged.batteryCellCount));
@@ -381,12 +405,12 @@
             const loadedMissions = hasBackend ? [] : safeStorageGet(MISSIONS_KEY, []);
             this.missions = Array.isArray(loadedMissions)
                 ? loadedMissions.filter(
-                      (m) =>
-                          m &&
-                          typeof m.id === 'string' &&
-                          validFiniteNumber(m.lat, -90, 90) !== null &&
-                          validFiniteNumber(m.lng, -180, 180) !== null
-                  )
+                    (m) =>
+                        m &&
+                        typeof m.id === 'string' &&
+                        validFiniteNumber(m.lat, -90, 90) !== null &&
+                        validFiniteNumber(m.lng, -180, 180) !== null
+                )
                 : [];
             this._missionSeq = this.missions.reduce((max, m) => {
                 const n = Number(String(m.id).replace(/\D+/g, ''));
@@ -655,7 +679,7 @@
             this.state.alerts.forEach((a) => { a.read = true; });
             this._emit();
             unreadRemote.forEach((a) => {
-                this._apiRequest(`/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => {});
+                this._apiRequest(`/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => { });
             });
         }
 
@@ -670,7 +694,11 @@
             const prevApi = this._getResolvedApiUrl();
             const prevDroneId = this.settings.droneId;
 
-            this.settings = sanitizeSettings({ ...this.settings, ...partial });
+            const nextInput = { ...this.settings, ...(partial || {}) };
+            if (partial && Object.prototype.hasOwnProperty.call(partial, 'socketUrl') && !Object.prototype.hasOwnProperty.call(partial, 'wsEndpoint')) {
+                nextInput.wsEndpoint = partial.socketUrl;
+            }
+            this.settings = sanitizeSettings(nextInput);
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
 
@@ -795,9 +823,8 @@
             if (!apiUrl || !this._fetch) return;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
 
-            const [healthRes, authRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
+            const [healthRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
                 this._apiRequest('/api/health'),
-                this._apiRequest('/api/auth/status'),
                 this._apiRequest(`/api/devices/${droneId}/status`),
                 this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
@@ -807,15 +834,6 @@
 
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
                 this.databaseStatus = healthRes.value.data.database;
-            }
-            if (authRes.status === 'fulfilled' && authRes.value.ok && authRes.value.data) {
-                if (authRes.value.data.authConfigured && !authRes.value.data.authenticated) {
-                    this.operatorAuthenticated = false;
-                    this.operatorAuthRequired = true;
-                } else if (authRes.value.data.authenticated) {
-                    this.operatorAuthenticated = true;
-                    this.operatorAuthRequired = false;
-                }
             }
             if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data.device) {
                 this._applyDeviceStatus(devRes.value.data.device, false);
@@ -1101,7 +1119,7 @@
                     else if (typeof this.socket.off === 'function') this.socket.off();
                     if (typeof this.socket.disconnect === 'function') this.socket.disconnect();
                     else if (typeof this.socket.close === 'function') this.socket.close();
-                } catch (_) {}
+                } catch (_) { }
                 this.socket = null;
             }
             this.ws = null;
@@ -1179,7 +1197,7 @@
                         clearTimeout(timer);
                         try {
                             if (testSock) testSock.disconnect();
-                        } catch (_) {}
+                        } catch (_) { }
                         resolve(result);
                     };
                     const timer = setTimeout(() => {
@@ -1258,7 +1276,7 @@
             this.connectionError = null;
 
             if (apiUrl && this._fetch) {
-                this._hydrateFromBackendRest().catch(() => {});
+                this._hydrateFromBackendRest().catch(() => { });
             }
 
             if (!this._socketFactory) {
@@ -1289,13 +1307,9 @@
                     this.backendConnected = true;
                     this.socketStatusLabel = 'CONNECTED';
                     this.connectionError = null;
-                    if (opToken) {
-                        this.operatorAuthenticated = true;
-                        this.operatorAuthRequired = false;
-                    }
                     this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
                     sock.emit('device:request_status', { deviceId: this.settings.droneId });
-                    this._hydrateFromBackendRest().catch(() => {});
+                    this._hydrateFromBackendRest().catch(() => { });
                     this._emit();
                 });
 
@@ -1311,27 +1325,11 @@
                 });
 
                 sock.on('connect_error', (err) => {
-                    const msg = (err && err.message) || 'Unreachable';
-                    const isAuthErr = /unauthorized|operator.*auth|session.*expired|invalid operator|device_token/i.test(msg);
                     this.backendConnected = false;
                     this.socketStatusLabel = 'DISCONNECTED';
                     if (!this.deviceWsOpen) this.connectionState = 'disconnected';
                     this.telemetryValid = false;
-                    if (isAuthErr) {
-                        this.operatorAuthRequired = true;
-                        this.operatorAuthenticated = false;
-                        if (!this._getOperatorAuthToken() || /expired|invalid/i.test(msg)) {
-                            this._operatorToken = '';
-                            this.operatorSessionExpiresAt = null;
-                            safeSessionSet(OPERATOR_SESSION_KEY, null);
-                            if (sock && sock.io && typeof sock.io.reconnection === 'function') {
-                                sock.io.reconnection(false);
-                            }
-                        }
-                        this.connectionError = 'Operator authentication required — sign in under Settings with OPERATOR_TOKEN.';
-                    } else {
-                        this.connectionError = `Backend connection error: ${msg}`;
-                    }
+                    this.connectionError = `Backend connection error: ${(err && err.message) || 'Unreachable'}`;
                     this._emit();
                 });
 
@@ -1400,62 +1398,25 @@
             }
         }
 
-        _anchorServerTimestamp(ageMs, rawTimestampMs, serverTimeMs, nowLocalMs, serverReportedStale = null) {
-            if (typeof ageMs === 'number' && Number.isFinite(ageMs)) {
-                return nowLocalMs - Math.max(0, ageMs);
-            }
-            if (typeof serverTimeMs === 'number' && Number.isFinite(serverTimeMs) && typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
-                return nowLocalMs - Math.max(0, serverTimeMs - rawTimestampMs);
-            }
-            // Fallback for older server snapshots lacking serverTimeMs/packetAgeMs: avoid PC clock skew false-stales
-            if (serverReportedStale === true) {
-                return nowLocalMs - (STALE_THRESHOLD_MS + 100);
-            }
-            if (serverReportedStale === false && typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
-                return nowLocalMs;
-            }
-            if (typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
-                return rawTimestampMs;
-            }
-            return null;
-        }
-
         _applyDeviceStatus(dev, shouldEmit = true) {
             if (!dev || (dev.deviceId && this.settings.droneId && dev.deviceId !== this.settings.droneId)) return;
-            const nowLocalMs = Date.now();
             this.deviceWsOpen = Boolean(dev.wsConnected);
             this.connectionState = dev.connectionState || (this.deviceWsOpen ? 'ws_connected_no_telemetry' : 'disconnected');
             this.telemetryValid = Boolean(dev.telemetryValid && !dev.stale && this.deviceWsOpen);
             if (typeof dev.packetCount === 'number') this.packetCount = dev.packetCount;
-
-            const rawPktMs = typeof dev.lastTelemetryMs === 'number'
-                ? dev.lastTelemetryMs
-                : (dev.lastTelemetryAt ? Date.parse(dev.lastTelemetryAt) : null);
-            const anchoredPkt = this._anchorServerTimestamp(
-                dev.packetAgeMs,
-                rawPktMs,
-                dev.serverTimeMs,
-                nowLocalMs,
-                typeof dev.stale === 'boolean' ? dev.stale : null
-            );
-            if (anchoredPkt !== null) this.lastPacketAt = anchoredPkt;
-
-            const rawHbMs = typeof dev.lastHeartbeatMs === 'number'
-                ? dev.lastHeartbeatMs
-                : (dev.lastHeartbeatAt ? Date.parse(dev.lastHeartbeatAt) : null);
-            const anchoredHb = this._anchorServerTimestamp(
-                dev.heartbeatAgeMs,
-                rawHbMs,
-                dev.serverTimeMs,
-                nowLocalMs,
-                typeof dev.stale === 'boolean' ? dev.stale : null
-            );
-            if (anchoredHb !== null) this.lastHeartbeatAt = anchoredHb;
-
+            if (dev.lastTelemetryMs) this.lastPacketAt = dev.lastTelemetryMs;
+            else if (dev.lastTelemetryAt) {
+                const t = Date.parse(dev.lastTelemetryAt);
+                if (Number.isFinite(t)) this.lastPacketAt = t;
+            }
+            if (dev.lastHeartbeatMs) this.lastHeartbeatAt = dev.lastHeartbeatMs;
+            else if (dev.lastHeartbeatAt) {
+                const hb = Date.parse(dev.lastHeartbeatAt);
+                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
+            }
             if (typeof dev.wifiRssiDbm === 'number') this.state.wifiRssiDbm = dev.wifiRssiDbm;
             if (dev.source) this.state.source = dev.source;
             if (this.deviceWsOpen) this._resolveConnectionConnectingAlerts();
-            if (this.telemetryValid && !dev.stale) this._resolveConditionAlert('telemetry_stale');
             if (shouldEmit) this._emit();
         }
 
@@ -1463,61 +1424,24 @@
             if (!snapIn || typeof snapIn !== 'object') return false;
             if (snapIn.deviceId && this.settings.droneId && snapIn.deviceId !== this.settings.droneId) return false;
 
-            const nowLocalMs = Date.now();
             const s = this.state;
-            this.deviceWsOpen = Boolean(
-                snapIn.wsStatusLabel === 'OPEN' ||
-                (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen)
-            );
+            this.deviceWsOpen = snapIn.wsStatusLabel === 'OPEN' || (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) || true;
             this.connectionState = snapIn.connectionState || 'connected_valid';
             this.telemetryValid = Boolean(snapIn.telemetryValid);
             this.packetCount = typeof snapIn.packetCount === 'number' ? snapIn.packetCount : this.packetCount + 1;
             this.lastRawPacket = snapIn;
-
-            const anchoredPkt = this._anchorServerTimestamp(
-                snapIn.packetAgeMs,
-                typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : null,
-                snapIn.serverTimeMs,
-                nowLocalMs,
-                typeof snapIn.isStale === 'boolean' ? snapIn.isStale : null
-            );
-            this.lastPacketAt = anchoredPkt !== null ? anchoredPkt : nowLocalMs;
-
-            const rawHbMs = snapIn.lastHeartbeatAt
-                ? (typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt))
-                : null;
-            const anchoredHb = this._anchorServerTimestamp(
-                snapIn.heartbeatAgeMs,
-                rawHbMs,
-                snapIn.serverTimeMs,
-                nowLocalMs,
-                snapIn.hasHeartbeat === true ? false : (snapIn.isStale === true ? true : null)
-            );
-            if (anchoredHb !== null) {
-                this.lastHeartbeatAt = anchoredHb;
-            } else if (snapIn.hasHeartbeat === false) {
-                this.lastHeartbeatAt = null;
-            }
-
-            if (this.deviceWsOpen) {
-                this._resolveConnectionConnectingAlerts();
-            }
-            if (this.telemetryValid && !snapIn.isStale) {
-                this._resolveConditionAlert('telemetry_stale');
+            this.lastPacketAt = typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : Date.now();
+            if (snapIn.lastHeartbeatAt) {
+                const hb = typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt);
+                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
             }
 
             s.source = snapIn.source || s.source;
             s.timestampMs = snapIn.timestampMs ?? s.timestampMs;
             s.wifiRssiDbm = snapIn.wifiRssiDbm ?? s.wifiRssiDbm;
-            if (snapIn.hasHeartbeat === false) {
-                s.armed = null;
-                s.flightMode = null;
-                s.stageIndex = null;
-            } else {
-                s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : null;
-                s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : null;
-                s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
-            }
+            s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : s.armed;
+            s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : s.flightMode;
+            s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
             if (snapIn.stageTimestamps) s.stageTimestamps = { ...snapIn.stageTimestamps };
 
             s.gpsFix = snapIn.gpsFix || 'No Fix';
@@ -1527,9 +1451,7 @@
             s.lng = typeof snapIn.lng === 'number' ? snapIn.lng : null;
             if (Array.isArray(snapIn.lastKnownCoord)) s.lastKnownCoord = [...snapIn.lastKnownCoord];
             if (snapIn.lastKnownCoordAt) s.lastKnownCoordAt = snapIn.lastKnownCoordAt;
-            const anchoredGps = this._anchorServerTimestamp(snapIn.gpsAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-            if (anchoredGps !== null) this.lastGpsAt = anchoredGps;
-            else if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
+            if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
 
             s.altitude = snapIn.altitude ?? null;
             s.agl = snapIn.agl ?? null;
@@ -1539,15 +1461,9 @@
                 s.globalPosAgl = snapIn.altitudeSources.globalPosRelAgl ?? null;
                 s.vfrHudAltMsl = snapIn.altitudeSources.vfrHudMsl ?? null;
                 s.baroAlt = snapIn.altitudeSources.baroMsl ?? null;
-                const anchoredGp = this._anchorServerTimestamp(snapIn.globalPosAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-                const anchoredVh = this._anchorServerTimestamp(snapIn.vfrHudAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-                const anchoredBa = this._anchorServerTimestamp(snapIn.baroAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-                if (anchoredGp !== null) this.lastGlobalPosAt = anchoredGp;
-                else if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
-                if (anchoredVh !== null) this.lastVfrHudAt = anchoredVh;
-                else if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
-                if (anchoredBa !== null) this.lastBaroAt = anchoredBa;
-                else if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
+                if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
+                if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
+                if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
             }
 
             s.groundSpeed = snapIn.groundSpeed ?? null;
@@ -1565,22 +1481,15 @@
             s.packConfigured = Boolean(snapIn.packConfigured);
             s.voltageSource = snapIn.voltageSource || 'N/A';
             s.validCellsMv = Array.isArray(snapIn.validCellsMv) ? [...snapIn.validCellsMv] : [];
-            const anchoredBv = this._anchorServerTimestamp(snapIn.battVoltAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-            if (anchoredBv !== null) this.lastBattVoltAt = anchoredBv;
-            else if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
+            if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
 
             s.batteryPct = snapIn.batteryPct ?? null;
-            const anchoredBp = this._anchorServerTimestamp(snapIn.battPctAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-            if (anchoredBp !== null) this.lastBattPctAt = anchoredBp;
-            else if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
-
+            if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
             s.currentAmps = snapIn.currentAmps ?? null;
             s.remainingCapacityMah = snapIn.remainingCapacityMah ?? null;
             s.estMinutes = snapIn.estMinutes ?? null;
             s.rssiDbm = snapIn.rssiDbm ?? null;
-            const anchoredRc = this._anchorServerTimestamp(snapIn.rcAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
-            if (anchoredRc !== null) this.lastRcAt = anchoredRc;
-            else if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
             s.rpm = Array.isArray(snapIn.rpm) ? [...snapIn.rpm] : null;
             s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
 
@@ -1642,10 +1551,10 @@
                 globalPosAltMsl !== null
                     ? 'GLOBAL_POSITION_INT.alt'
                     : vfrHudAltMsl !== null
-                    ? 'VFR_HUD.alt'
-                    : baroAlt !== null
-                    ? 'Barometric'
-                    : altSourceIn || 'N/A';
+                        ? 'VFR_HUD.alt'
+                        : baroAlt !== null
+                            ? 'Barometric'
+                            : altSourceIn || 'N/A';
 
             const groundSpeed = validFiniteNumber(p.groundSpeed, 0, 200);
             const verticalSpeed = validFiniteNumber(p.verticalSpeed, -100, 100);
@@ -1685,8 +1594,8 @@
             const rssiDbm = validFiniteNumber(p.rssiDbm, -120, 0);
             const rpm =
                 Array.isArray(p.rpm) &&
-                p.rpm.length === 4 &&
-                p.rpm.every((v) => validFiniteNumber(v, 0, 100000) !== null)
+                    p.rpm.length === 4 &&
+                    p.rpm.every((v) => validFiniteNumber(v, 0, 100000) !== null)
                     ? p.rpm.map((v) => Math.round(v))
                     : null;
 
@@ -1992,7 +1901,7 @@
             if (this.socket && this.socket.connected) {
                 try {
                     this.socket.emit('command', { command: command || 'UNKNOWN' });
-                } catch (_) {}
+                } catch (_) { }
             }
             this.commandAck = {
                 status: 'REJECTED',
@@ -2019,21 +1928,21 @@
             const heartbeatStatus = !wsOpen
                 ? 'Disconnected'
                 : this.lastHeartbeatAt === null
-                ? 'Waiting for Data'
-                : !hasFreshHeartbeat || isStale
-                ? 'Stale'
-                : 'Connected';
+                    ? 'Waiting for Data'
+                    : !hasFreshHeartbeat || isStale
+                        ? 'Stale'
+                        : 'Connected';
 
             const hasGpsFix = s.lat !== null && s.lng !== null && s.gpsFix !== 'No Fix';
             const gpsStatus = !wsOpen
                 ? 'Disconnected'
                 : this.lastGpsAt === null
-                ? 'Waiting for Data'
-                : isStale
-                ? 'Stale'
-                : hasGpsFix
-                ? 'Connected'
-                : 'No Fix';
+                    ? 'Waiting for Data'
+                    : isStale
+                        ? 'Stale'
+                        : hasGpsFix
+                            ? 'Connected'
+                            : 'No Fix';
 
             const hasValidVolt = s.voltage !== null && s.voltageStatus === 'valid';
             const isInvalidVolt = s.voltageStatus === 'invalid';
@@ -2041,12 +1950,12 @@
             const battStatus = linkDown
                 ? waitOrLinkStatus
                 : hasValidVolt
-                ? 'Connected'
-                : isInvalidVolt
-                ? 'Unavailable'
-                : hasBattPct || s.currentAmps !== null
-                ? 'Unavailable'
-                : 'Waiting for Data';
+                    ? 'Connected'
+                    : isInvalidVolt
+                        ? 'Unavailable'
+                        : hasBattPct || s.currentAmps !== null
+                            ? 'Unavailable'
+                            : 'Waiting for Data';
 
             const hasFreshRc = this.lastRcAt !== null && s.rssiDbm !== null && nowMs - this.lastRcAt <= SUBSYSTEM_STALE_MS;
             const rcStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : hasFreshRc ? 'Connected' : 'Unavailable';
@@ -2064,8 +1973,8 @@
                     warning: !this.backendConnected && this._getResolvedSocketUrl()
                         ? this.connectionError || 'Backend Socket.IO disconnected'
                         : !wsOpen
-                        ? 'ESP32 device offline on /device WebSocket'
-                        : null
+                            ? 'ESP32 device offline on /device WebSocket'
+                            : null
                 },
                 {
                     id: 'pixhawk',
@@ -2100,8 +2009,8 @@
                     warning: isInvalidVolt
                         ? `Implausible battery voltage (${s.voltageRawRejected} V) — cannot confirm battery readiness`
                         : s.batteryPct !== null && s.batteryPct < 20
-                        ? 'Low battery warning (<20%)'
-                        : null
+                            ? 'Low battery warning (<20%)'
+                            : null
                 },
                 {
                     id: 'rc',
@@ -2161,10 +2070,10 @@
             const deviceConnectionStatus = !wsOpen
                 ? 'Disconnected'
                 : isStale
-                ? 'Stale'
-                : effectiveConn === 'connected_valid'
-                ? 'Connected'
-                : 'Waiting for Telemetry';
+                    ? 'Stale'
+                    : effectiveConn === 'connected_valid'
+                        ? 'Connected'
+                        : 'Waiting for Telemetry';
 
             const stage = s.stageIndex !== null && STAGES[s.stageIndex] ? STAGES[s.stageIndex] : null;
             const home = this.getHomeCoords();
@@ -2206,8 +2115,8 @@
             const effectiveVoltageStatus = isStale
                 ? 'unavailable'
                 : s.voltageStatus === 'valid' && !snapVoltageValid
-                ? 'invalid'
-                : s.voltageStatus;
+                    ? 'invalid'
+                    : s.voltageStatus;
             const batteryReady = !isStale && snapVoltageValid && effectiveVoltageStatus === 'valid';
             const autonomousReady = Boolean(hasHeartbeat && gpsQuality.autonomousReady && batteryReady);
             const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';

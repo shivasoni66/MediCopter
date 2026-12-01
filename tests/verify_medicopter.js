@@ -63,6 +63,15 @@ for (const tag of inlineScripts) {
 
 const missingIds = [...usedIds].filter((id) => !htmlIds.has(id) && !id.endsWith('-cur') && !id.endsWith('-svg'));
 assert.strictEqual(missingIds.length, 0, `Missing DOM IDs: ${missingIds.join(', ')}`);
+
+const renderSioScriptIdx = html.indexOf('https://medicopter-backend.onrender.com/socket.io/socket.io.js');
+const configScriptIdx = html.indexOf('./js/config.js');
+const telemetrySvcScriptIdx = html.indexOf('./js/telemetry-service.js');
+const appScriptIdx = html.indexOf('./js/app.js');
+assert.ok(renderSioScriptIdx > 0, 'Render Socket.IO client script tag must be present in dashboard/index.html');
+assert.ok(configScriptIdx > renderSioScriptIdx && configScriptIdx < telemetrySvcScriptIdx, 'config.js must load cleanly between Socket.IO and telemetry-service.js');
+assert.ok(!html.includes('cdn.socket.io'), 'Timed-out cdn.socket.io script tag must not be used');
+assert.ok(renderSioScriptIdx < telemetrySvcScriptIdx && telemetrySvcScriptIdx < appScriptIdx, 'Socket.IO client must load strictly before telemetry-service.js and app.js');
 console.log(`[PASS] Syntax & DOM check: ${syntaxOk} JS files, ${inlineOk} inline scripts, ${usedIds.size} IDs, 0 missing`);
 
 function createHarness() {
@@ -142,6 +151,7 @@ function createHarness() {
     };
 
     const loadOrder = [
+        'dashboard/js/config.js',
         'dashboard/js/telemetry-service.js',
         'dashboard/js/components/ui-helpers.js',
         'dashboard/js/components/header-sidebar.js',
@@ -185,8 +195,58 @@ function createHarness() {
     const h = createHarness();
     const { svc, elems, sockets, renderAllPages } = h;
 
-    // 1. Disconnected & Empty States across all 8 pages
+    // 0. Verify missing window.io diagnostic & dynamic late window.io resolution
+    const origIo = global.window.io;
+    delete global.window.io;
+    const noIoSvc = new global.window.MedicopterTelemetryService({
+        settings: { apiBaseUrl: 'https://medicopter-backend.onrender.com', socketUrl: 'https://medicopter-backend.onrender.com' },
+        fetch: async () => ({ ok: true, status: 200, json: async () => ({ database: { connected: true, status: 'connected' }, devices: [] }) })
+    });
+    noIoSvc.start();
+    const noIoSnap = noIoSvc.getLatestTelemetry();
+    assert.strictEqual(noIoSnap.backendConnected, false, 'Backend must not mark connected without window.io');
+    assert.strictEqual(noIoSnap.socketStatusLabel, 'DISCONNECTED');
+    assert.ok(noIoSnap.connectionError.includes('Socket.IO client library (window.io) not loaded'));
+    const noIoTest = await noIoSvc.testConnection('https://medicopter-backend.onrender.com', 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(noIoTest.ok, false);
+    assert.ok(noIoTest.message.includes('window.io'));
+    noIoSvc.stop();
+    if (origIo) global.window.io = origIo;
+
+    // 0b. Production defaults on first launch + migration of empty/outdated saved URLs + sync/override
+    const freshDefaults = svc.getSettings();
+    assert.strictEqual(freshDefaults.apiBaseUrl, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(freshDefaults.socketUrl, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(freshDefaults.droneId, 'MEDICOPTER-01');
+    renderAllPages(svc.getLatestTelemetry());
+    assert.strictEqual(elems['set-api-url'].value, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(elems['set-ws-url'].value, 'https://medicopter-backend.onrender.com');
+
+    global.localStorage.setItem('medicopter_settings_v6', JSON.stringify({
+        apiBaseUrl: '',
+        socketUrl: 'ws://192.168.1.44:8765',
+        wsEndpoint: 'http://localhost:10000',
+        droneId: ''
+    }));
+    const migratedSvc = new global.window.MedicopterTelemetryService({
+        socketFactory: (url) => new FakeSocket(url),
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) })
+    });
+    assert.strictEqual(migratedSvc.getSettings().apiBaseUrl, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(migratedSvc.getSettings().socketUrl, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(migratedSvc.getSettings().droneId, 'MEDICOPTER-01');
+    migratedSvc.saveSettings({ apiBaseUrl: 'https://custom-ops.example.com', socketUrl: '' });
+    assert.strictEqual(migratedSvc.getSettings().socketUrl, 'https://custom-ops.example.com', 'Empty socketUrl must sync to custom API URL');
+    migratedSvc.resetSettings();
+    assert.strictEqual(migratedSvc.getSettings().apiBaseUrl, 'https://medicopter-backend.onrender.com');
+    assert.strictEqual(migratedSvc.getSettings().socketUrl, 'https://medicopter-backend.onrender.com');
+    migratedSvc.stop();
+
+    // 1. Disconnected & Empty States across all 8 pages (when Socket.IO is disconnected)
     svc.start();
+    const initSock = sockets[sockets.length - 1];
+    assert.strictEqual(initSock.url, 'https://medicopter-backend.onrender.com');
+    initSock.disconnect();
     let snap = svc.getLatestTelemetry();
     renderAllPages(snap);
     assert.strictEqual(elems['hdr-conn-text'].textContent, 'DISCONNECTED');
@@ -195,7 +255,7 @@ function createHarness() {
     assert.ok(elems['mis-list-container'].innerHTML.includes('No missions available.'));
     assert.ok(elems['history-table-body'].innerHTML.includes('No flight records.'));
     assert.ok(elems['alerts-page-list'].innerHTML.includes('No active alerts.'));
-    console.log('[PASS] Disconnected & empty states across all 8 pages verified');
+    console.log('[PASS] Production defaults, outdated URL migration, Settings sync & disconnected states verified');
 
     // 2. Backend Socket.IO simulation with direct packets
     svc.saveSettings({ apiBaseUrl: 'https://example-backend.onrender.com', socketUrl: 'https://example-backend.onrender.com' });

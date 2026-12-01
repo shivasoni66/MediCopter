@@ -763,7 +763,7 @@
             });
 
             document.getElementById('btn-reset-settings').addEventListener('click', () => {
-                if (!global.confirm('Reset all operator settings to unconfigured defaults?')) return;
+                if (!global.confirm('Reset all operator settings to production defaults?')) return;
                 hasCenteredOnHardwareGps = false;
                 telemetry.resetSettings();
                 Pages.syncSettingsForm(telemetry.getSettings());

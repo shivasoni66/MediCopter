@@ -236,8 +236,66 @@ function createHarness() {
     svc.ingestTelemetryPacket(fixtures.implausibleLowVoltageAfterValid);
     assert.strictEqual(svc.getLatestTelemetry().voltage, 15.4);
     assert.strictEqual(svc.sendCommand('START_MISSION').ok, false);
+
+    // Regression 1: Cross-machine clock skew resilience (-60s server vs local browser)
+    const fakeSkewServerNow = Date.now() - 60000;
+    svc.applyBackendSnapshot({
+        deviceId: 'MEDICOPTER-01',
+        wsStatusLabel: 'OPEN',
+        connectionState: 'connected_valid',
+        telemetryValid: true,
+        isStale: false,
+        hasHeartbeat: true,
+        armed: false,
+        flightMode: 'STABILIZE',
+        serverTimeMs: fakeSkewServerNow,
+        lastPacketAt: fakeSkewServerNow - 120,
+        packetAgeMs: 120,
+        heartbeatAgeMs: 120,
+        gpsFix: '3D Fix',
+        satellites: 10,
+        hdop: 1.0,
+        lat: 23.18305,
+        lng: 77.30152,
+        altitude: 531.6,
+        voltageStatus: 'invalid',
+        voltageRawRejected: 2.22,
+        batteryPct: 98,
+        health: { connection: { status: 'connected_valid', wsOpen: true }, telemetry: { autonomousReady: false } }
+    });
+    const skewSnap = svc.getLatestTelemetry();
+    assert.strictEqual(skewSnap.isStale, false, '60s server clock skew must not trigger false stale state');
+    assert.strictEqual(skewSnap.deviceConnectionStatus, 'Connected');
+    assert.strictEqual(skewSnap.hasHeartbeat, true);
+    assert.strictEqual(skewSnap.telemetryValid, true);
+
+    // Regression 2: wsStatusLabel === CLOSED must NOT force deviceWsOpen = true
+    svc.applyBackendSnapshot({
+        deviceId: 'MEDICOPTER-01',
+        wsStatusLabel: 'CLOSED',
+        connectionState: 'disconnected',
+        telemetryValid: false,
+        isStale: false,
+        hasHeartbeat: false,
+        serverTimeMs: Date.now(),
+        lastPacketAt: Date.now() - 8000,
+        packetAgeMs: 8000,
+        gpsFix: 'No Fix',
+        health: { connection: { status: 'disconnected', wsOpen: false }, telemetry: { autonomousReady: false } }
+    });
+    const closedSnap = svc.getLatestTelemetry();
+    assert.strictEqual(closedSnap.wsStatusLabel, 'CLOSED', 'Closed backend device WS must stay CLOSED');
+
+    // Regression 3: Unauthorized Socket.IO error sets operatorAuthRequired & displays auth banner
+    const sockLast = sockets[sockets.length - 1];
+    sockLast.emit('connect_error', new Error('Unauthorized: operator authentication required.'));
+    const authErrSnap = svc.getLatestTelemetry();
+    assert.strictEqual(authErrSnap.operatorAuthRequired, true);
+    renderAllPages(authErrSnap);
+    assert.ok(!elems['auth-required-banner'].classList.contains('hidden'), 'Auth required banner must show on Unauthorized');
+
     svc.stop();
-    console.log('[PASS] BATTERY_STATUS.voltages[] sum, 3.01V rejection, overwrite protection, and telemetry-only lock verified');
+    console.log('[PASS] BATTERY_STATUS, 3.01V rejection, clock-skew immunity, CLOSED state, auth banner & lock verified');
 
     // 3. End-to-End Frontend TelemetryService <-> Real Backend (Express + /device WS + Socket.IO + Operator Auth)
     process.env.LOG_LEVEL = 'silent';
@@ -289,14 +347,47 @@ function createHarness() {
             await new Promise((resolve) => setTimeout(resolve, 50));
         }
 
-        const liveSnap = realSvc.getLatestTelemetry();
-        renderAllPages(liveSnap, realSvc);
-        assert.strictEqual(liveSnap.backendConnected, true);
-        assert.strictEqual(liveSnap.deviceConnectionStatus, 'Connected');
-        assert.strictEqual(liveSnap.voltage, 15.4);
-        assert.strictEqual(liveSnap.gpsQuality.qualityLevel, 'good');
+        const snap1 = realSvc.getLatestTelemetry();
+        renderAllPages(snap1, realSvc);
+        assert.strictEqual(snap1.backendConnected, true);
+        assert.strictEqual(snap1.deviceConnectionStatus, 'Connected');
+        assert.strictEqual(snap1.voltage, 15.4);
+        assert.strictEqual(snap1.gpsQuality.qualityLevel, 'good');
         assert.strictEqual(elems['hdr-conn-text'].textContent, 'LIVE HARDWARE');
         assert.strictEqual(elems['diag-ws-state'].textContent, 'CONNECTED (127.0.0.1)');
+        assert.ok(elems['hdr-hw-meta'].textContent.includes('SIO:CONNECTED'));
+
+        // Stream second updated hardware packet without reload and verify live refresh across pages
+        const pkt1Count = snap1.packetCount;
+        const pkt1Ts = snap1.timestampMs;
+        espWs.send(JSON.stringify({
+            ...fixtures.validBattCellsAndImprovedGps,
+            deviceId: 'MEDICOPTER-01',
+            timestampMs: 25500,
+            altitude: 534.8,
+            globalPosAltMsl: 534.8,
+            groundSpeed: 3.4,
+            heading: 172,
+            batteryPct: 74,
+            satellites: 12,
+            hdop: 0.88
+        }));
+        const dl2 = Date.now() + 3000;
+        while (Date.now() < dl2 && realSvc.getLatestTelemetry().timestampMs === pkt1Ts) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        const snap2 = realSvc.getLatestTelemetry();
+        renderAllPages(snap2, realSvc);
+        assert.ok(snap2.packetCount > pkt1Count, 'Packet count must advance without page reload');
+        assert.strictEqual(snap2.timestampMs, 25500);
+        assert.strictEqual(elems['dash-alt'].textContent, '534.8 m');
+        assert.strictEqual(elems['gps-val-alt'].textContent, '534.8 m');
+        assert.strictEqual(elems['tel-msl'].textContent, '534.8 m');
+        assert.strictEqual(elems['dash-spd'].textContent, '3.4 m/s');
+        assert.strictEqual(elems['gps-val-spd'].textContent, '3.4 m/s');
+        assert.strictEqual(elems['dash-batt-pct'].textContent, '74%');
+        assert.strictEqual(elems['gps-val-hdg'].textContent, '172°');
+        assert.ok(elems['hw-mode-banner'].textContent.includes('Socket.IO: CONNECTED'));
 
         espWs.close();
         realSvc.stop();

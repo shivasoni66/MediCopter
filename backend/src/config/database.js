@@ -5,6 +5,26 @@ const { createLogger } = require('../utils/logger');
 
 const log = createLogger('database');
 
+let activeHandlers = null;
+let singletonAttached = false;
+
+function ensureSingletonListeners() {
+    if (singletonAttached) return;
+    singletonAttached = true;
+    mongoose.set('strictQuery', true);
+    mongoose.set('bufferCommands', false);
+
+    mongoose.connection.on('connected', () => {
+        if (activeHandlers) activeHandlers.onConnected();
+    });
+    mongoose.connection.on('disconnected', () => {
+        if (activeHandlers) activeHandlers.onDisconnected();
+    });
+    mongoose.connection.on('error', (err) => {
+        if (activeHandlers) activeHandlers.onError(err);
+    });
+}
+
 function sanitizeMongoError(err) {
     if (!err) return 'Unknown database error';
     const msg = err.message || String(err);
@@ -20,11 +40,11 @@ function createDatabaseManager(config) {
         updatedAt: new Date().toISOString()
     };
 
-    let boundListeners = false;
     let TelemetrySampleModel = null;
     let reconnectTimer = null;
     let connectPromise = null;
     let isDisconnecting = false;
+    let isResettingClient = false;
 
     const reconnectIntervalMs = Math.max(1000, Number(config.dbReconnectIntervalMs || 15000));
     const canAutoReconnect = config.enableDbReconnect !== undefined
@@ -32,7 +52,7 @@ function createDatabaseManager(config) {
         : config.nodeEnv !== 'test';
 
     function scheduleReconnect(reason) {
-        if (isDisconnecting || !config.mongodbUri || !canAutoReconnect) {
+        if (isDisconnecting || isResettingClient || !config.mongodbUri || !canAutoReconnect) {
             return false;
         }
         if (reconnectTimer) {
@@ -82,13 +102,8 @@ function createDatabaseManager(config) {
         return TelemetrySampleModel;
     }
 
-    function bindConnectionEvents() {
-        if (boundListeners) return;
-        boundListeners = true;
-        mongoose.set('strictQuery', true);
-        mongoose.set('bufferCommands', false);
-
-        mongoose.connection.on('connected', () => {
+    const myHandlers = {
+        onConnected() {
             if (reconnectTimer) {
                 clearTimeout(reconnectTimer);
                 reconnectTimer = null;
@@ -98,19 +113,19 @@ function createDatabaseManager(config) {
             state.lastError = null;
             state.updatedAt = new Date().toISOString();
             log.info('MongoDB connected');
-        });
-
-        mongoose.connection.on('disconnected', () => {
+        },
+        onDisconnected() {
             state.connected = false;
             state.status = isDisconnecting
                 ? (state.configured ? 'disconnected' : 'unconfigured')
                 : (state.configured ? 'unavailable' : 'unconfigured');
             state.updatedAt = new Date().toISOString();
-            log.warn('MongoDB disconnected');
-            scheduleReconnect('connection_lost');
-        });
-
-        mongoose.connection.on('error', (err) => {
+            if (!isResettingClient) {
+                log.warn('MongoDB disconnected');
+                scheduleReconnect('connection_lost');
+            }
+        },
+        onError(err) {
             state.connected = false;
             state.status = 'unavailable';
             state.lastError = sanitizeMongoError(err);
@@ -119,7 +134,12 @@ function createDatabaseManager(config) {
             if (mongoose.connection.readyState !== 1) {
                 scheduleReconnect('connection_error');
             }
-        });
+        }
+    };
+
+    function bindConnectionEvents() {
+        ensureSingletonListeners();
+        activeHandlers = myHandlers;
     }
 
     async function connect() {
@@ -154,8 +174,14 @@ function createDatabaseManager(config) {
                     state.lastError = null;
                     return true;
                 }
-                if (mongoose.connection.readyState === 2) {
-                    await mongoose.disconnect().catch(() => {});
+                // Reset prior client only when reconnecting or tearing down a stale/connecting handle
+                if (mongoose.connection.client || mongoose.connection.readyState === 2 || mongoose.connection.readyState === 3) {
+                    isResettingClient = true;
+                    try {
+                        await mongoose.disconnect().catch(() => {});
+                    } finally {
+                        isResettingClient = false;
+                    }
                 }
                 await mongoose.connect(config.mongodbUri, {
                     serverSelectionTimeoutMS: config.dbConnectTimeoutMs,
@@ -198,6 +224,9 @@ function createDatabaseManager(config) {
         } catch (err) {
             log.warn('Error during MongoDB disconnect', { error: sanitizeMongoError(err) });
         } finally {
+            if (activeHandlers === myHandlers) {
+                activeHandlers = null;
+            }
             state.connected = false;
             state.status = state.configured ? 'disconnected' : 'unconfigured';
             state.updatedAt = new Date().toISOString();

@@ -63,62 +63,75 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
             deviceId,
             remoteAddr: req.socket ? req.socket.remoteAddress : 'unknown'
         });
-        await telemetryService.markDeviceConnected(deviceId);
+
+        // Register WS handlers synchronously before awaiting MongoDB alert initialization,
+        // and serialize per-socket message handling so early frames never drop or race.
+        let socketQueue = Promise.resolve(telemetryService.markDeviceConnected(deviceId)).catch((err) => {
+            log.warn('Failed during device connect initialization', { deviceId, error: err.message });
+        });
 
         ws.on('pong', () => {
             ws.isAlive = true;
         });
 
-        ws.on('message', async (data, isBinary) => {
-            if (isBinary) {
-                sendJson(ws, { ack: { accepted: false, error: 'Binary frames are not supported; send JSON text frames.' } });
-                return;
-            }
-            const rawText = data.toString('utf8');
-            let parsed;
-            try {
-                parsed = JSON.parse(rawText);
-            } catch (_) {
-                sendJson(ws, { ack: { accepted: false, error: 'Malformed JSON telemetry packet.' } });
-                if (alertService) {
-                    await alertService.raiseConditionAlert({
-                        deviceId,
-                        condKey: 'malformed_json',
-                        level: 'warning',
-                        title: 'Invalid Telemetry Packet',
-                        message: `Received malformed non-JSON frame from ${deviceId}.`,
-                        relatedHardware: 'ESP32 DevKit V1 Telemetry Bridge'
-                    });
+        ws.on('message', (data, isBinary) => {
+            socketQueue = socketQueue.then(async () => {
+                if (isBinary) {
+                    sendJson(ws, { ack: { accepted: false, error: 'Binary frames are not supported; send JSON text frames.' } });
+                    return;
                 }
-                return;
-            }
-
-            // Telemetry-only v1.0 safety gate
-            if (parsed && typeof parsed === 'object' && (parsed.command !== undefined || parsed.type === 'command')) {
-                const cmdName = typeof parsed.command === 'string' ? parsed.command : 'UNKNOWN';
-                sendJson(ws, {
-                    ack: {
-                        command: cmdName,
-                        accepted: false,
-                        message: 'Command rejected: MEDICOPTER backend & ESP32 v1.0 are strictly telemetry-only.'
+                const rawText = data.toString('utf8');
+                let parsed;
+                try {
+                    parsed = JSON.parse(rawText);
+                } catch (_) {
+                    sendJson(ws, { ack: { accepted: false, error: 'Malformed JSON telemetry packet.' } });
+                    if (alertService) {
+                        await alertService.raiseConditionAlert({
+                            deviceId,
+                            condKey: 'malformed_json',
+                            level: 'warning',
+                            title: 'Invalid Telemetry Packet',
+                            message: `Received malformed non-JSON frame from ${deviceId}.`,
+                            relatedHardware: 'ESP32 DevKit V1 Telemetry Bridge'
+                        });
                     }
-                });
-                return;
-            }
+                    return;
+                }
 
-            const result = await telemetryService.ingestPacket(deviceId, parsed);
-            if (!result.ok) {
-                log.warn('Rejected invalid telemetry packet', { deviceId, reason: result.error });
-                sendJson(ws, { ack: { accepted: false, error: result.error } });
-            }
+                // Telemetry-only v1.0 safety gate
+                if (parsed && typeof parsed === 'object' && (parsed.command !== undefined || parsed.type === 'command')) {
+                    const cmdName = typeof parsed.command === 'string' ? parsed.command : 'UNKNOWN';
+                    sendJson(ws, {
+                        ack: {
+                            command: cmdName,
+                            accepted: false,
+                            message: 'Command rejected: MEDICOPTER backend & ESP32 v1.0 are strictly telemetry-only.'
+                        }
+                    });
+                    return;
+                }
+
+                const result = await telemetryService.ingestPacket(deviceId, parsed);
+                if (!result.ok) {
+                    log.warn('Rejected invalid telemetry packet', { deviceId, reason: result.error });
+                    sendJson(ws, { ack: { accepted: false, error: result.error } });
+                }
+            }).catch((err) => {
+                log.warn('Device message processing error', { deviceId, error: err.message });
+            });
         });
 
-        ws.on('close', async (code) => {
-            if (activeSockets.get(deviceId) === ws) {
-                activeSockets.delete(deviceId);
-                log.info('ESP32 device disconnected from /device', { deviceId, code });
-                await telemetryService.markDeviceDisconnected(deviceId, `WS closed (${code})`);
-            }
+        ws.on('close', (code) => {
+            socketQueue = socketQueue.then(async () => {
+                if (activeSockets.get(deviceId) === ws) {
+                    activeSockets.delete(deviceId);
+                    log.info('ESP32 device disconnected from /device', { deviceId, code });
+                    await telemetryService.markDeviceDisconnected(deviceId, `WS closed (${code})`);
+                }
+            }).catch((err) => {
+                log.warn('Device close cleanup error', { deviceId, error: err.message });
+            });
         });
 
         ws.on('error', async (err) => {
@@ -128,6 +141,8 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
                 await telemetryService.markDeviceDisconnected(deviceId, `WS error: ${err.message}`);
             }
         });
+
+        await socketQueue;
     });
 
     const heartbeatTimer = setInterval(() => {

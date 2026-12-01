@@ -795,8 +795,9 @@
             if (!apiUrl || !this._fetch) return;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
 
-            const [healthRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
+            const [healthRes, authRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
                 this._apiRequest('/api/health'),
+                this._apiRequest('/api/auth/status'),
                 this._apiRequest(`/api/devices/${droneId}/status`),
                 this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
@@ -806,6 +807,15 @@
 
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
                 this.databaseStatus = healthRes.value.data.database;
+            }
+            if (authRes.status === 'fulfilled' && authRes.value.ok && authRes.value.data) {
+                if (authRes.value.data.authConfigured && !authRes.value.data.authenticated) {
+                    this.operatorAuthenticated = false;
+                    this.operatorAuthRequired = true;
+                } else if (authRes.value.data.authenticated) {
+                    this.operatorAuthenticated = true;
+                    this.operatorAuthRequired = false;
+                }
             }
             if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data.device) {
                 this._applyDeviceStatus(devRes.value.data.device, false);
@@ -1279,6 +1289,10 @@
                     this.backendConnected = true;
                     this.socketStatusLabel = 'CONNECTED';
                     this.connectionError = null;
+                    if (opToken) {
+                        this.operatorAuthenticated = true;
+                        this.operatorAuthRequired = false;
+                    }
                     this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
                     sock.emit('device:request_status', { deviceId: this.settings.droneId });
                     this._hydrateFromBackendRest().catch(() => {});
@@ -1297,11 +1311,27 @@
                 });
 
                 sock.on('connect_error', (err) => {
+                    const msg = (err && err.message) || 'Unreachable';
+                    const isAuthErr = /unauthorized|operator.*auth|session.*expired|invalid operator|device_token/i.test(msg);
                     this.backendConnected = false;
                     this.socketStatusLabel = 'DISCONNECTED';
                     if (!this.deviceWsOpen) this.connectionState = 'disconnected';
                     this.telemetryValid = false;
-                    this.connectionError = `Backend connection error: ${(err && err.message) || 'Unreachable'}`;
+                    if (isAuthErr) {
+                        this.operatorAuthRequired = true;
+                        this.operatorAuthenticated = false;
+                        if (!this._getOperatorAuthToken() || /expired|invalid/i.test(msg)) {
+                            this._operatorToken = '';
+                            this.operatorSessionExpiresAt = null;
+                            safeSessionSet(OPERATOR_SESSION_KEY, null);
+                            if (sock && sock.io && typeof sock.io.reconnection === 'function') {
+                                sock.io.reconnection(false);
+                            }
+                        }
+                        this.connectionError = 'Operator authentication required — sign in under Settings with OPERATOR_TOKEN.';
+                    } else {
+                        this.connectionError = `Backend connection error: ${msg}`;
+                    }
                     this._emit();
                 });
 
@@ -1370,25 +1400,62 @@
             }
         }
 
+        _anchorServerTimestamp(ageMs, rawTimestampMs, serverTimeMs, nowLocalMs, serverReportedStale = null) {
+            if (typeof ageMs === 'number' && Number.isFinite(ageMs)) {
+                return nowLocalMs - Math.max(0, ageMs);
+            }
+            if (typeof serverTimeMs === 'number' && Number.isFinite(serverTimeMs) && typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
+                return nowLocalMs - Math.max(0, serverTimeMs - rawTimestampMs);
+            }
+            // Fallback for older server snapshots lacking serverTimeMs/packetAgeMs: avoid PC clock skew false-stales
+            if (serverReportedStale === true) {
+                return nowLocalMs - (STALE_THRESHOLD_MS + 100);
+            }
+            if (serverReportedStale === false && typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
+                return nowLocalMs;
+            }
+            if (typeof rawTimestampMs === 'number' && Number.isFinite(rawTimestampMs)) {
+                return rawTimestampMs;
+            }
+            return null;
+        }
+
         _applyDeviceStatus(dev, shouldEmit = true) {
             if (!dev || (dev.deviceId && this.settings.droneId && dev.deviceId !== this.settings.droneId)) return;
+            const nowLocalMs = Date.now();
             this.deviceWsOpen = Boolean(dev.wsConnected);
             this.connectionState = dev.connectionState || (this.deviceWsOpen ? 'ws_connected_no_telemetry' : 'disconnected');
             this.telemetryValid = Boolean(dev.telemetryValid && !dev.stale && this.deviceWsOpen);
             if (typeof dev.packetCount === 'number') this.packetCount = dev.packetCount;
-            if (dev.lastTelemetryMs) this.lastPacketAt = dev.lastTelemetryMs;
-            else if (dev.lastTelemetryAt) {
-                const t = Date.parse(dev.lastTelemetryAt);
-                if (Number.isFinite(t)) this.lastPacketAt = t;
-            }
-            if (dev.lastHeartbeatMs) this.lastHeartbeatAt = dev.lastHeartbeatMs;
-            else if (dev.lastHeartbeatAt) {
-                const hb = Date.parse(dev.lastHeartbeatAt);
-                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
-            }
+
+            const rawPktMs = typeof dev.lastTelemetryMs === 'number'
+                ? dev.lastTelemetryMs
+                : (dev.lastTelemetryAt ? Date.parse(dev.lastTelemetryAt) : null);
+            const anchoredPkt = this._anchorServerTimestamp(
+                dev.packetAgeMs,
+                rawPktMs,
+                dev.serverTimeMs,
+                nowLocalMs,
+                typeof dev.stale === 'boolean' ? dev.stale : null
+            );
+            if (anchoredPkt !== null) this.lastPacketAt = anchoredPkt;
+
+            const rawHbMs = typeof dev.lastHeartbeatMs === 'number'
+                ? dev.lastHeartbeatMs
+                : (dev.lastHeartbeatAt ? Date.parse(dev.lastHeartbeatAt) : null);
+            const anchoredHb = this._anchorServerTimestamp(
+                dev.heartbeatAgeMs,
+                rawHbMs,
+                dev.serverTimeMs,
+                nowLocalMs,
+                typeof dev.stale === 'boolean' ? dev.stale : null
+            );
+            if (anchoredHb !== null) this.lastHeartbeatAt = anchoredHb;
+
             if (typeof dev.wifiRssiDbm === 'number') this.state.wifiRssiDbm = dev.wifiRssiDbm;
             if (dev.source) this.state.source = dev.source;
             if (this.deviceWsOpen) this._resolveConnectionConnectingAlerts();
+            if (this.telemetryValid && !dev.stale) this._resolveConditionAlert('telemetry_stale');
             if (shouldEmit) this._emit();
         }
 
@@ -1396,24 +1463,61 @@
             if (!snapIn || typeof snapIn !== 'object') return false;
             if (snapIn.deviceId && this.settings.droneId && snapIn.deviceId !== this.settings.droneId) return false;
 
+            const nowLocalMs = Date.now();
             const s = this.state;
-            this.deviceWsOpen = snapIn.wsStatusLabel === 'OPEN' || (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) || true;
+            this.deviceWsOpen = Boolean(
+                snapIn.wsStatusLabel === 'OPEN' ||
+                (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen)
+            );
             this.connectionState = snapIn.connectionState || 'connected_valid';
             this.telemetryValid = Boolean(snapIn.telemetryValid);
             this.packetCount = typeof snapIn.packetCount === 'number' ? snapIn.packetCount : this.packetCount + 1;
             this.lastRawPacket = snapIn;
-            this.lastPacketAt = typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : Date.now();
-            if (snapIn.lastHeartbeatAt) {
-                const hb = typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt);
-                if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
+
+            const anchoredPkt = this._anchorServerTimestamp(
+                snapIn.packetAgeMs,
+                typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : null,
+                snapIn.serverTimeMs,
+                nowLocalMs,
+                typeof snapIn.isStale === 'boolean' ? snapIn.isStale : null
+            );
+            this.lastPacketAt = anchoredPkt !== null ? anchoredPkt : nowLocalMs;
+
+            const rawHbMs = snapIn.lastHeartbeatAt
+                ? (typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt))
+                : null;
+            const anchoredHb = this._anchorServerTimestamp(
+                snapIn.heartbeatAgeMs,
+                rawHbMs,
+                snapIn.serverTimeMs,
+                nowLocalMs,
+                snapIn.hasHeartbeat === true ? false : (snapIn.isStale === true ? true : null)
+            );
+            if (anchoredHb !== null) {
+                this.lastHeartbeatAt = anchoredHb;
+            } else if (snapIn.hasHeartbeat === false) {
+                this.lastHeartbeatAt = null;
+            }
+
+            if (this.deviceWsOpen) {
+                this._resolveConnectionConnectingAlerts();
+            }
+            if (this.telemetryValid && !snapIn.isStale) {
+                this._resolveConditionAlert('telemetry_stale');
             }
 
             s.source = snapIn.source || s.source;
             s.timestampMs = snapIn.timestampMs ?? s.timestampMs;
             s.wifiRssiDbm = snapIn.wifiRssiDbm ?? s.wifiRssiDbm;
-            s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : s.armed;
-            s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : s.flightMode;
-            s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
+            if (snapIn.hasHeartbeat === false) {
+                s.armed = null;
+                s.flightMode = null;
+                s.stageIndex = null;
+            } else {
+                s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : null;
+                s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : null;
+                s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
+            }
             if (snapIn.stageTimestamps) s.stageTimestamps = { ...snapIn.stageTimestamps };
 
             s.gpsFix = snapIn.gpsFix || 'No Fix';
@@ -1423,7 +1527,9 @@
             s.lng = typeof snapIn.lng === 'number' ? snapIn.lng : null;
             if (Array.isArray(snapIn.lastKnownCoord)) s.lastKnownCoord = [...snapIn.lastKnownCoord];
             if (snapIn.lastKnownCoordAt) s.lastKnownCoordAt = snapIn.lastKnownCoordAt;
-            if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
+            const anchoredGps = this._anchorServerTimestamp(snapIn.gpsAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+            if (anchoredGps !== null) this.lastGpsAt = anchoredGps;
+            else if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
 
             s.altitude = snapIn.altitude ?? null;
             s.agl = snapIn.agl ?? null;
@@ -1433,9 +1539,15 @@
                 s.globalPosAgl = snapIn.altitudeSources.globalPosRelAgl ?? null;
                 s.vfrHudAltMsl = snapIn.altitudeSources.vfrHudMsl ?? null;
                 s.baroAlt = snapIn.altitudeSources.baroMsl ?? null;
-                if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
-                if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
-                if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
+                const anchoredGp = this._anchorServerTimestamp(snapIn.globalPosAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+                const anchoredVh = this._anchorServerTimestamp(snapIn.vfrHudAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+                const anchoredBa = this._anchorServerTimestamp(snapIn.baroAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+                if (anchoredGp !== null) this.lastGlobalPosAt = anchoredGp;
+                else if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
+                if (anchoredVh !== null) this.lastVfrHudAt = anchoredVh;
+                else if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
+                if (anchoredBa !== null) this.lastBaroAt = anchoredBa;
+                else if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
             }
 
             s.groundSpeed = snapIn.groundSpeed ?? null;
@@ -1453,15 +1565,22 @@
             s.packConfigured = Boolean(snapIn.packConfigured);
             s.voltageSource = snapIn.voltageSource || 'N/A';
             s.validCellsMv = Array.isArray(snapIn.validCellsMv) ? [...snapIn.validCellsMv] : [];
-            if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
+            const anchoredBv = this._anchorServerTimestamp(snapIn.battVoltAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+            if (anchoredBv !== null) this.lastBattVoltAt = anchoredBv;
+            else if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
 
             s.batteryPct = snapIn.batteryPct ?? null;
-            if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
+            const anchoredBp = this._anchorServerTimestamp(snapIn.battPctAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+            if (anchoredBp !== null) this.lastBattPctAt = anchoredBp;
+            else if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
+
             s.currentAmps = snapIn.currentAmps ?? null;
             s.remainingCapacityMah = snapIn.remainingCapacityMah ?? null;
             s.estMinutes = snapIn.estMinutes ?? null;
             s.rssiDbm = snapIn.rssiDbm ?? null;
-            if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            const anchoredRc = this._anchorServerTimestamp(snapIn.rcAgeServerMs, null, snapIn.serverTimeMs, nowLocalMs);
+            if (anchoredRc !== null) this.lastRcAt = anchoredRc;
+            else if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
             s.rpm = Array.isArray(snapIn.rpm) ? [...snapIn.rpm] : null;
             s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
 

@@ -657,17 +657,28 @@
             document.getElementById('alerts-page-list').addEventListener('click', (e) => {
                 const readId = e.target.getAttribute('data-read-alert');
                 const detId = e.target.getAttribute('data-detail-alert');
-                if (readId) telemetry.markAlertRead(Number(readId));
+                if (readId) telemetry.markAlertRead(readId);
                 if (detId) {
-                    alertState.selectedAlertId = Number(detId);
+                    alertState.selectedAlertId = detId;
                     telemetry.markAlertRead(alertState.selectedAlertId);
                     Pages.renderAlertsPage(latestSnap, alertState);
                 }
             });
 
+            const bannerSettingsBtn = document.getElementById('btn-banner-goto-settings');
+            if (bannerSettingsBtn) {
+                bannerSettingsBtn.addEventListener('click', () => {
+                    navigateTo('settings');
+                    setTimeout(() => {
+                        const tokEl = document.getElementById('set-operator-token');
+                        if (tokEl && typeof tokEl.focus === 'function') tokEl.focus();
+                    }, 50);
+                });
+            }
+
             // Settings page controls
             Pages.syncSettingsForm(telemetry.getSettings());
-            document.getElementById('settings-form').addEventListener('submit', (e) => {
+            document.getElementById('settings-form').addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const apiUrl = document.getElementById('set-api-url').value.trim().replace(/\/+$/, '');
                 const socketUrl = document.getElementById('set-ws-url').value.trim().replace(/\/+$/, '');
@@ -699,6 +710,8 @@
 
                 const battCellsRaw = document.getElementById('set-battery-cells')?.value || '';
                 const batteryCellCount = battCellsRaw ? Number(battCellsRaw) : null;
+                const opTokenEl = document.getElementById('set-operator-token');
+                const pendingOpToken = opTokenEl ? opTokenEl.value.trim() : '';
 
                 hasCenteredOnHardwareGps = false;
                 telemetry.saveSettings({
@@ -723,9 +736,30 @@
                 followDrone = telemetry.getSettings().followDroneDefault;
                 updateFollowBtnClass();
                 syncMapOverlaysGeometry();
-                fb.textContent = 'Settings saved and applied.';
-                fb.className = 'text-[13px] font-semibold text-[#16A34A]';
-                setTimeout(() => { fb.textContent = ''; }, 3000);
+                if (pendingOpToken) {
+                    const authRes = await telemetry.loginOperator(pendingOpToken, apiUrl || socketUrl);
+                    const authFb = document.getElementById('operator-auth-feedback');
+                    if (authRes.ok) {
+                        if (opTokenEl) opTokenEl.value = '';
+                        if (authFb) {
+                            authFb.textContent = `Session active${authRes.expiresAt ? ' (expires ' + new Date(authRes.expiresAt).toLocaleTimeString() + ')' : ''}.`;
+                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                        }
+                        fb.textContent = 'Settings saved and operator session authenticated.';
+                        fb.className = 'text-[13px] font-semibold text-[#16A34A]';
+                    } else {
+                        if (authFb) {
+                            authFb.textContent = authRes.error || 'Operator authentication failed.';
+                            authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                        }
+                        fb.textContent = `Settings saved, but sign-in failed: ${authRes.error || 'Unauthorized'}`;
+                        fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    }
+                } else {
+                    fb.textContent = 'Settings saved and applied.';
+                    fb.className = 'text-[13px] font-semibold text-[#16A34A]';
+                }
+                setTimeout(() => { fb.textContent = ''; }, 4000);
             });
 
             document.getElementById('btn-reset-settings').addEventListener('click', () => {

@@ -66,6 +66,16 @@
             badge.classList.add('hidden');
             if (sideBadge) sideBadge.classList.add('hidden');
         }
+
+        const authBanner = document.getElementById('auth-required-banner');
+        const authBannerText = document.getElementById('auth-required-banner-text');
+        if (authBanner) {
+            const showAuth = Boolean(snap.operatorAuthRequired && !snap.backendConnected);
+            authBanner.classList.toggle('hidden', !showAuth);
+            if (showAuth && authBannerText) {
+                authBannerText.textContent = snap.connectionError || 'Operator authentication required to connect live telemetry stream. Open Settings and sign in with your OPERATOR_TOKEN.';
+            }
+        }
     }
 
     global.MedicopterChrome = {

@@ -18,7 +18,7 @@
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap"
         rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261201-1" />
+    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261202-1" />
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <script>
         tailwind.config = {
@@ -179,6 +179,15 @@
 
         <!-- MAIN PAGE CONTAINER -->
         <main class="p-4 sm:p-6 max-w-[1600px] mx-auto flex flex-col gap-6">
+
+            <!-- OPERATOR AUTHENTICATION NOTICE (VISIBLE WHEN BACKEND REQUIRES SIGN-IN) -->
+            <div id="auth-required-banner" class="hidden p-3.5 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 text-[13px] font-medium">
+                    <span class="material-symbols-outlined text-[20px] text-[#D97706]">lock</span>
+                    <span id="auth-required-banner-text">Operator authentication is required by the backend to stream live Socket.IO telemetry. Sign in under Settings with your OPERATOR_TOKEN.</span>
+                </div>
+                <button id="btn-banner-goto-settings" type="button" class="h-8 px-3 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[12px] font-semibold transition-colors">Sign In in Settings</button>
+            </div>
 
             <!-- SHARED SINGLE LEAFLET MAP CARD -->
             <div class="hidden">
@@ -901,18 +910,18 @@
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
     <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
-    <script src="./js/telemetry-service.js?v=20261201-1"></script>
-    <script src="./js/components/ui-helpers.js?v=20261201-1"></script>
-    <script src="./js/components/header-sidebar.js?v=20261201-1"></script>
-    <script src="./js/pages/dashboard-page.js?v=20261201-1"></script>
-    <script src="./js/pages/gps-page.js?v=20261201-1"></script>
-    <script src="./js/pages/telemetry-page.js?v=20261201-1"></script>
-    <script src="./js/pages/missions-page.js?v=20261201-1"></script>
-    <script src="./js/pages/hardware-page.js?v=20261201-1"></script>
-    <script src="./js/pages/history-page.js?v=20261201-1"></script>
-    <script src="./js/pages/alerts-page.js?v=20261201-1"></script>
-    <script src="./js/pages/settings-page.js?v=20261201-1"></script>
-    <script src="./js/app.js?v=20261201-1"></script>
+    <script src="./js/telemetry-service.js?v=20261202-1"></script>
+    <script src="./js/components/ui-helpers.js?v=20261202-1"></script>
+    <script src="./js/components/header-sidebar.js?v=20261202-1"></script>
+    <script src="./js/pages/dashboard-page.js?v=20261202-1"></script>
+    <script src="./js/pages/gps-page.js?v=20261202-1"></script>
+    <script src="./js/pages/telemetry-page.js?v=20261202-1"></script>
+    <script src="./js/pages/missions-page.js?v=20261202-1"></script>
+    <script src="./js/pages/hardware-page.js?v=20261202-1"></script>
+    <script src="./js/pages/history-page.js?v=20261202-1"></script>
+    <script src="./js/pages/alerts-page.js?v=20261202-1"></script>
+    <script src="./js/pages/settings-page.js?v=20261202-1"></script>
+    <script src="./js/app.js?v=20261202-1"></script>
     <script>
         window.addEventListener('DOMContentLoaded', function () {
             window.MedicopterApp.init();

@@ -417,9 +417,11 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         devWs1.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID }));
         const goodUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltage === 15.4);
         assert.strictEqual(goodUpd.voltageStatus, 'valid');
+        assert.strictEqual(typeof goodUpd.serverTimeMs, 'number');
+        assert.strictEqual(typeof goodUpd.packetAgeMs, 'number');
         assert.strictEqual(goodUpd.health.telemetry.batteryReady, true);
         assert.strictEqual(goodUpd.health.telemetry.autonomousReady, true);
-        console.log('[PASS] 5. Authenticated /device WS, 3.01V rejection, missing GPS/battery, null RPM & Socket.IO');
+        console.log('[PASS] 5. Authenticated /device WS, 3.01V rejection, serverTimeMs/packetAgeMs, null RPM & Socket.IO');
 
         // 6. Stale Telemetry (> 700ms configured threshold)
         dashEvents.length = 0;

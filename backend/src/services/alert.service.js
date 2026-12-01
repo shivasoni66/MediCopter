@@ -9,6 +9,8 @@ const log = createLogger('alert-service');
 
 function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
     const activeKeysByDevice = new Map(); // deviceId -> Map(condKey -> alertJson)
+    const inFlightRaises = new Map(); // `${deviceId}:${condKey}` -> Promise<alertJson>
+    const cleanKeys = new Set(); // `${deviceId}:${condKey}` confirmed resolved/absent in DB
     const memoryAlerts = []; // bounded recent alert view when DB is offline or pre-DB
     let seq = 1;
 
@@ -48,67 +50,124 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
             return activeMap.get(condKey);
         }
 
-        const now = new Date();
-        const docData = {
-            alertId: nextAlertId(),
-            deviceId,
-            condKey,
-            level,
-            title,
-            message,
-            relatedHardware,
-            relatedMission,
-            time: formatTime(now),
-            resolved: false,
-            resolvedAt: null,
-            resolvedDate: null,
-            read: false
-        };
+        const dedupKey = condKey ? `${deviceId}:${condKey}` : null;
+        if (dedupKey && inFlightRaises.has(dedupKey)) {
+            return inFlightRaises.get(dedupKey);
+        }
 
-        let out = {
-            id: docData.alertId,
-            mongoId: null,
-            deviceId: docData.deviceId,
-            condKey: docData.condKey,
-            level: docData.level,
-            title: docData.title,
-            message: docData.message,
-            relatedHardware: docData.relatedHardware,
-            relatedMission: docData.relatedMission,
-            time: docData.time,
-            resolved: false,
-            resolvedAt: null,
-            read: false,
-            readAt: null,
-            createdAt: now.toISOString()
-        };
-
-        if (dbManager.getStatus().connected) {
-            try {
-                const created = await Alert.create(docData);
-                out = created.toApiJson();
-            } catch (err) {
-                log.warn('Alert MongoDB persistence skipped/failed', { error: err.message });
+        const execRaise = async () => {
+            if (condKey) {
+                cleanKeys.delete(dedupKey);
+                if (activeMap.has(condKey)) {
+                    return activeMap.get(condKey);
+                }
+                if (dbManager.getStatus().connected) {
+                    try {
+                        const openInDb = await Alert.findOne({ deviceId, condKey, resolved: false }).sort({ createdAt: -1 });
+                        if (openInDb) {
+                            const existingJson = openInDb.toApiJson();
+                            activeMap.set(condKey, existingJson);
+                            pushMemoryAlert(existingJson);
+                            return existingJson;
+                        }
+                    } catch (err) {
+                        log.warn('Alert lookup in MongoDB skipped/failed', { error: err.message });
+                    }
+                }
             }
-        }
 
-        if (condKey) {
-            activeMap.set(condKey, out);
+            const now = new Date();
+            const docData = {
+                alertId: nextAlertId(),
+                deviceId,
+                condKey,
+                level,
+                title,
+                message,
+                relatedHardware,
+                relatedMission,
+                time: formatTime(now),
+                resolved: false,
+                resolvedAt: null,
+                resolvedDate: null,
+                read: false
+            };
+
+            let out = {
+                id: docData.alertId,
+                mongoId: null,
+                deviceId: docData.deviceId,
+                condKey: docData.condKey,
+                level: docData.level,
+                title: docData.title,
+                message: docData.message,
+                relatedHardware: docData.relatedHardware,
+                relatedMission: docData.relatedMission,
+                time: docData.time,
+                resolved: false,
+                resolvedAt: null,
+                read: false,
+                readAt: null,
+                createdAt: now.toISOString()
+            };
+
+            if (dbManager.getStatus().connected) {
+                try {
+                    const created = await Alert.create(docData);
+                    out = created.toApiJson();
+                } catch (err) {
+                    log.warn('Alert MongoDB persistence skipped/failed', { error: err.message });
+                }
+            }
+
+            if (condKey) {
+                activeMap.set(condKey, out);
+            }
+            pushMemoryAlert(out);
+            if (typeof onAlertNew === 'function') onAlertNew(out);
+            return out;
+        };
+
+        if (!dedupKey) {
+            return execRaise();
         }
-        pushMemoryAlert(out);
-        if (typeof onAlertNew === 'function') onAlertNew(out);
-        return out;
+        const promise = execRaise().finally(() => {
+            inFlightRaises.delete(dedupKey);
+        });
+        inFlightRaises.set(dedupKey, promise);
+        return promise;
     }
 
     async function resolveConditionAlert(deviceId = 'MEDICOPTER-01', condKey) {
         if (!condKey) return null;
+        const dedupKey = `${deviceId}:${condKey}`;
+        if (inFlightRaises.has(dedupKey)) {
+            await inFlightRaises.get(dedupKey).catch(() => {});
+        }
         const activeMap = getActiveMap(deviceId);
-        const existing = activeMap.get(condKey);
-        if (!existing) return null;
-
-        activeMap.delete(condKey);
+        let existing = activeMap.get(condKey);
         const now = new Date();
         const resolvedAt = formatTime(now);
+
+        if (!existing) {
+            if (cleanKeys.has(dedupKey) || !dbManager.getStatus().connected) {
+                return null;
+            }
+            try {
+                const openInDb = await Alert.findOne({ deviceId, condKey, resolved: false }).sort({ createdAt: -1 });
+                if (!openInDb) {
+                    cleanKeys.add(dedupKey);
+                    return null;
+                }
+                existing = openInDb.toApiJson();
+            } catch (err) {
+                log.warn('Failed to query open alert in MongoDB', { error: err.message });
+                return null;
+            }
+        }
+
+        activeMap.delete(condKey);
+        cleanKeys.add(dedupKey);
         existing.resolved = true;
         existing.resolvedAt = resolvedAt;
         existing.read = true;

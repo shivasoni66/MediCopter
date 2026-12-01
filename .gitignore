@@ -1,0 +1,17 @@
+# Secrets & local credentials
+secrets.h
+**/secrets.h
+.env
+.env.*
+
+# Build & IDE artifacts
+.pio/
+build/
+*.bin
+*.elf
+.vscode/
+
+# OS & Node artifacts
+.DS_Store
+Thumbs.db
+node_modules/

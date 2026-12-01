@@ -1,0 +1,6 @@
+# Ignore local Wi-Fi credentials and build artifacts
+secrets.h
+.pio/
+build/
+*.bin
+*.elf

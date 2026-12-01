@@ -1,0 +1,732 @@
+/**
+ * MEDICOPTER - ESP32 DevKit V1 Wireless Telemetry Bridge
+ *
+ * Bridges Pixhawk 2.4.8 (TELEM2, MAVLink @ 57600 baud) over Wi-Fi Station Mode
+ * to a direct WebSocket Server (ws://<ESP32_IP>:8765/telemetry) consumed by
+ * MEDICOPTER's dashboard/js/telemetry-service.js.
+ *
+ * Architecture:
+ * - FreeRTOS Task (Core 1): Non-blocking UART2 MAVLink v2/v1 parser. Continues
+ *   reading Pixhawk telemetry even if Wi-Fi disconnects.
+ * - Main Loop (Core 0/1): Non-blocking Wi-Fi Station state machine with
+ *   exponential backoff, WebSocketServer event loop, and throttled JSON broadcast.
+ * - Safety: Telemetry-only v1.0. Incoming WebSocket commands are NOT forwarded to
+ *   Pixhawk and return an explicit rejected ACK.
+ */
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebSocketsServer.h>
+#include <ArduinoJson.h>
+#include <esp_task_wdt.h>
+#include <MAVLink.h>
+
+#include "bridge_config.h"
+#include "secrets.h"
+
+// ----------------------------------------------------------------------------
+// Shared Telemetry State (Protected by stateMutex)
+// ----------------------------------------------------------------------------
+struct TelemetryState {
+    // Validity flags (never invent missing sensor data)
+    bool hasHeartbeat = false;
+    bool hasGps = false;
+    bool hasGlobalPos = false;
+    bool hasAttitude = false;
+    bool hasVfrHud = false;
+    bool hasBattery = false;
+    bool hasRssi = false;
+    bool hasEscRpm = false;
+
+    // Flight & Mode
+    bool armed = false;
+    uint32_t customMode = 0;
+    uint8_t mavType = 0;
+    const char* flightMode = "UNKNOWN";
+    int8_t stageIndex = -1; // -1 => null in JSON
+
+    // GPS
+    double lat = 0.0;
+    double lng = 0.0;
+    uint8_t fixType = 0;
+    int satellites = 0;
+    float hdop = -1.0f;
+
+    // Altitude & Speed
+    float altitudeMsl = 0.0f;
+    float agl = 0.0f;
+    float globalPosAltMsl = 0.0f;
+    float globalPosAgl = 0.0f;
+    float vfrHudAltMsl = 0.0f;
+    unsigned long lastGlobalPosMs = 0;
+    unsigned long lastVfrHudMs = 0;
+    unsigned long lastGpsMs = 0;
+    float groundSpeed = 0.0f;
+    float verticalSpeed = 0.0f;
+    int heading = 0;
+
+    // Attitude (degrees)
+    float rollDeg = 0.0f;
+    float pitchDeg = 0.0f;
+    float yawDeg = 0.0f;
+
+    // Battery (track voltage & percentage independently; parse SYS_STATUS & BATTERY_STATUS.voltages[])
+    bool hasBattVoltage = false;
+    bool hasBattPct = false;
+    bool hasBattCurrent = false;
+    float sysVoltageV = -1.0f;
+    float cellVoltageSumV = -1.0f;
+    uint16_t battCellsMv[10] = {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX};
+    uint8_t battCellCount = 0;
+    const char* voltageSource = "None";
+    unsigned long lastBattVoltMs = 0;
+    unsigned long lastBattPctMs = 0;
+    float currentAmps = -1.0f;
+    int batteryPct = -1;
+    int remainingCapacityMah = -1;
+
+    // Link & ESC
+    int rssiDbm = 0;
+    int rpm[4] = {0, 0, 0, 0};
+    uint16_t servoRaw[4] = {0, 0, 0, 0};
+    bool hasServoRaw = false;
+
+    // Diagnostics
+    uint32_t uartBytesRx = 0;
+    uint32_t mavPacketsValid = 0;
+    uint32_t mavPacketsInvalid = 0;
+    unsigned long lastValidMavMs = 0;
+    bool dirty = false;
+};
+
+static TelemetryState g_state;
+static SemaphoreHandle_t g_stateMutex = nullptr;
+// Use default Links2004 constructor (3rd arg is subprotocol, not URL path)
+static WebSocketsServer g_ws(WS_SERVER_PORT);
+
+// Wi-Fi State Machine
+enum WifiConnState {
+    WIFI_STATE_CONNECTING = 0,
+    WIFI_STATE_CONNECTED,
+    WIFI_STATE_BACKOFF_WAIT
+};
+
+static WifiConnState g_wifiState = WIFI_STATE_CONNECTING;
+static unsigned long g_wifiActionAtMs = 0;
+static uint32_t g_wifiRetryDelayMs = WIFI_RETRY_BASE_MS;
+static uint32_t g_wifiReconnectCount = 0;
+static IPAddress g_lastIp(0, 0, 0, 0);
+static unsigned long g_lastBroadcastMs = 0;
+static unsigned long g_lastDiagMs = 0;
+
+// ----------------------------------------------------------------------------
+// Helpers
+// ----------------------------------------------------------------------------
+static const char* mapArduCopterMode(uint32_t mode) {
+    switch (mode) {
+        case 0:  return "STABILIZE";
+        case 2:  return "ALT_HOLD";
+        case 3:  return "AUTO";
+        case 4:  return "GUIDED";
+        case 5:  return "LOITER";
+        case 6:  return "RTL";
+        case 9:  return "LAND";
+        case 17: return "BRAKE";
+        default: return "OTHER";
+    }
+}
+
+static int8_t mapModeToStageIndex(bool armed, uint32_t mode, float relAlt) {
+    if (!armed) return 0; // Standby
+    if (mode == 6) return 5; // Returning Home (RTL)
+    if (mode == 9) return 6; // Landed / Landing
+    if (mode == 3) return 2; // En Route (AUTO)
+    if (mode == 5 || mode == 17) return 3; // Drop Zone / Hover (LOITER/BRAKE)
+    if (mode == 4 && relAlt < 10.0f) return 1; // Takeoff (GUIDED)
+    return 2;
+}
+
+static const char* mapGpsFix(uint8_t fix) {
+    switch (fix) {
+        case 0:
+        case 1: return "No Fix";
+        case 2: return "2D Fix";
+        case 3: return "3D Fix";
+        case 4: return "DGPS";
+        case 5: return "RTK Float";
+        case 6: return "3D RTK Fix";
+        default: return "Unknown";
+    }
+}
+
+static const char* rssiQualityLabel(int rssi) {
+    if (rssi >= -55) return "Excellent";
+    if (rssi >= -67) return "Good";
+    if (rssi >= -78) return "Fair";
+    return "Weak";
+}
+
+// Build JSON matching backend/contracts/telemetry-websocket.md and dashboard/js/telemetry-service.js
+static String buildTelemetryJson() {
+    TelemetryState snap;
+    if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        snap = g_state;
+        g_state.dirty = false;
+        xSemaphoreGive(g_stateMutex);
+    } else {
+        return String();
+    }
+
+    JsonDocument doc;
+    doc["source"] = "esp32_mavlink_bridge";
+    unsigned long nowMs = millis();
+    doc["timestampMs"] = nowMs;
+    doc["wifiRssiDbm"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+
+    if ((snap.hasGlobalPos || snap.hasGps) && snap.fixType >= 2) {
+        doc["lat"] = snap.lat;
+        doc["lng"] = snap.lng;
+    } else {
+        doc["lat"] = nullptr;
+        doc["lng"] = nullptr;
+    }
+
+    if (snap.hasGlobalPos) {
+        doc["altitude"] = roundf(snap.globalPosAltMsl * 10.0f) / 10.0f;
+        doc["agl"] = roundf(snap.globalPosAgl * 10.0f) / 10.0f;
+        doc["altitudeSource"] = "GLOBAL_POSITION_INT.alt";
+        doc["globalPosAltMsl"] = roundf(snap.globalPosAltMsl * 10.0f) / 10.0f;
+        doc["globalPosAgl"] = roundf(snap.globalPosAgl * 10.0f) / 10.0f;
+        doc["globalPosAgeMs"] = nowMs - snap.lastGlobalPosMs;
+    } else if (snap.hasVfrHud) {
+        doc["altitude"] = roundf(snap.vfrHudAltMsl * 10.0f) / 10.0f;
+        doc["agl"] = nullptr;
+        doc["altitudeSource"] = "VFR_HUD.alt";
+        doc["globalPosAltMsl"] = nullptr;
+        doc["globalPosAgl"] = nullptr;
+        doc["globalPosAgeMs"] = nullptr;
+    } else {
+        doc["altitude"] = nullptr;
+        doc["agl"] = nullptr;
+        doc["altitudeSource"] = nullptr;
+        doc["globalPosAltMsl"] = nullptr;
+        doc["globalPosAgl"] = nullptr;
+        doc["globalPosAgeMs"] = nullptr;
+    }
+
+    if (snap.hasVfrHud) {
+        doc["vfrHudAltMsl"] = roundf(snap.vfrHudAltMsl * 10.0f) / 10.0f;
+        doc["vfrHudAgeMs"] = nowMs - snap.lastVfrHudMs;
+    } else {
+        doc["vfrHudAltMsl"] = nullptr;
+        doc["vfrHudAgeMs"] = nullptr;
+    }
+    doc["baroAlt"] = nullptr; // Not reported separately by current MAVLink streams
+
+    if (snap.hasVfrHud) {
+        doc["groundSpeed"] = roundf(snap.groundSpeed * 10.0f) / 10.0f;
+        doc["verticalSpeed"] = roundf(snap.verticalSpeed * 10.0f) / 10.0f;
+        doc["heading"] = snap.heading;
+    } else {
+        doc["groundSpeed"] = nullptr;
+        doc["verticalSpeed"] = nullptr;
+        doc["heading"] = nullptr;
+    }
+
+    if (snap.hasAttitude) {
+        doc["roll"] = roundf(snap.rollDeg * 10.0f) / 10.0f;
+        doc["pitch"] = roundf(snap.pitchDeg * 10.0f) / 10.0f;
+        doc["yaw"] = roundf(snap.yawDeg);
+    } else {
+        doc["roll"] = nullptr;
+        doc["pitch"] = nullptr;
+        doc["yaw"] = nullptr;
+    }
+
+    // Battery Voltage: Prefer valid BATTERY_STATUS.voltages[] sum or valid SYS_STATUS (>=3.0V).
+    // Still forward raw implausible voltage with voltageValid=false so dashboard shows "Invalid Reading".
+    float chosenVoltageV = -1.0f;
+    const char* chosenSource = "None";
+    if (snap.cellVoltageSumV >= 3.0f && snap.cellVoltageSumV <= 100.0f) {
+        chosenVoltageV = snap.cellVoltageSumV;
+        chosenSource = "BATTERY_STATUS.voltages[]";
+    } else if (snap.sysVoltageV >= 3.0f && snap.sysVoltageV <= 100.0f) {
+        chosenVoltageV = snap.sysVoltageV;
+        chosenSource = "SYS_STATUS.voltage_battery";
+    } else if (snap.cellVoltageSumV > 0.0f) {
+        chosenVoltageV = snap.cellVoltageSumV;
+        chosenSource = "BATTERY_STATUS.voltages[]";
+    } else if (snap.sysVoltageV > 0.0f) {
+        chosenVoltageV = snap.sysVoltageV;
+        chosenSource = "SYS_STATUS.voltage_battery";
+    }
+
+    if (snap.hasBattVoltage && chosenVoltageV > 0.0f) {
+        doc["voltage"] = roundf(chosenVoltageV * 100.0f) / 100.0f;
+        doc["voltageValid"] = (chosenVoltageV >= 3.0f && chosenVoltageV <= 100.0f);
+        doc["voltageSource"] = chosenSource;
+        doc["battVoltAgeMs"] = nowMs - snap.lastBattVoltMs;
+    } else {
+        doc["voltage"] = nullptr;
+        doc["voltageValid"] = false;
+        doc["voltageSource"] = nullptr;
+        doc["battVoltAgeMs"] = nullptr;
+    }
+
+    if (snap.battCellCount > 0) {
+        JsonArray cells = doc["voltages"].to<JsonArray>();
+        for (int i = 0; i < 10; i++) {
+            if (snap.battCellsMv[i] != UINT16_MAX) cells.add(snap.battCellsMv[i]);
+        }
+    } else {
+        doc["voltages"] = nullptr;
+    }
+
+    if (snap.hasBattCurrent && snap.currentAmps >= 0.0f) {
+        doc["currentAmps"] = roundf(snap.currentAmps * 10.0f) / 10.0f;
+    } else {
+        doc["currentAmps"] = nullptr;
+    }
+
+    if (snap.hasBattPct && snap.batteryPct >= 0 && snap.batteryPct <= 100) {
+        doc["batteryPct"] = snap.batteryPct;
+        doc["battPctAgeMs"] = nowMs - snap.lastBattPctMs;
+    } else {
+        doc["batteryPct"] = nullptr;
+        doc["battPctAgeMs"] = nullptr;
+    }
+
+    if (snap.hasBattery && snap.remainingCapacityMah >= 0) {
+        doc["remainingCapacityMah"] = snap.remainingCapacityMah;
+    } else {
+        doc["remainingCapacityMah"] = nullptr;
+    }
+
+    doc["estMinutes"] = nullptr; // Not estimated on bridge unless FC provides it
+
+    if (snap.hasGps) {
+        doc["satellites"] = snap.satellites;
+        doc["gpsFix"] = mapGpsFix(snap.fixType);
+        doc["gpsAgeMs"] = nowMs - snap.lastGpsMs;
+        if (snap.hdop >= 0.0f) doc["hdop"] = roundf(snap.hdop * 100.0f) / 100.0f;
+        else doc["hdop"] = nullptr;
+    } else {
+        doc["satellites"] = nullptr;
+        doc["gpsFix"] = "No Fix";
+        doc["gpsAgeMs"] = nullptr;
+        doc["hdop"] = nullptr;
+    }
+
+    if (snap.hasRssi) {
+        doc["rssiDbm"] = snap.rssiDbm;
+    } else {
+        doc["rssiDbm"] = nullptr;
+    }
+
+    // Never fabricate motor RPM from servo outputs
+    if (snap.hasEscRpm) {
+        JsonArray rpmArr = doc["rpm"].to<JsonArray>();
+        for (int i = 0; i < 4; i++) rpmArr.add(snap.rpm[i]);
+    } else {
+        doc["rpm"] = nullptr;
+    }
+
+    if (snap.hasHeartbeat) {
+        doc["armed"] = snap.armed;
+        doc["flightMode"] = snap.flightMode;
+        if (snap.stageIndex >= 0) doc["stageIndex"] = snap.stageIndex;
+        else doc["stageIndex"] = nullptr;
+    } else {
+        doc["armed"] = nullptr;
+        doc["flightMode"] = nullptr;
+        doc["stageIndex"] = nullptr;
+    }
+
+    String out;
+    serializeJson(doc, out);
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// MAVLink Message Handler
+// ----------------------------------------------------------------------------
+static void handleMavlinkMessage(const mavlink_message_t& msg) {
+    if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(15)) != pdTRUE) return;
+
+    g_state.mavPacketsValid++;
+    g_state.lastValidMavMs = millis();
+    g_state.dirty = true;
+
+    switch (msg.msgid) {
+        case MAVLINK_MSG_ID_HEARTBEAT: {
+            mavlink_heartbeat_t hb;
+            mavlink_msg_heartbeat_decode(&msg, &hb);
+            // Ignore GCS / non-autopilot heartbeats
+            if (hb.autopilot != MAV_AUTOPILOT_INVALID) {
+                g_state.hasHeartbeat = true;
+                g_state.armed = (hb.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
+                g_state.customMode = hb.custom_mode;
+                g_state.flightMode = mapArduCopterMode(hb.custom_mode);
+                g_state.stageIndex = mapModeToStageIndex(g_state.armed, hb.custom_mode, g_state.agl);
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_SYS_STATUS: {
+            mavlink_sys_status_t sys;
+            mavlink_msg_sys_status_decode(&msg, &sys);
+            g_state.hasBattery = true;
+            if (sys.voltage_battery != UINT16_MAX && sys.voltage_battery > 0) {
+                float candidateV = sys.voltage_battery / 1000.0f;
+                // Do not overwrite an active valid (>=3.0V) voltage reading with an implausible low packet
+                if (candidateV >= 3.0f || g_state.sysVoltageV < 3.0f) {
+                    g_state.sysVoltageV = candidateV;
+                    g_state.hasBattVoltage = true;
+                    g_state.lastBattVoltMs = millis();
+                }
+            }
+            if (sys.current_battery >= 0) {
+                g_state.hasBattCurrent = true;
+                g_state.currentAmps = sys.current_battery / 100.0f;
+            }
+            if (sys.battery_remaining >= 0 && sys.battery_remaining <= 100) {
+                g_state.hasBattPct = true;
+                g_state.batteryPct = sys.battery_remaining;
+                g_state.lastBattPctMs = millis();
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_BATTERY_STATUS: {
+            mavlink_battery_status_t bat;
+            mavlink_msg_battery_status_decode(&msg, &bat);
+            g_state.hasBattery = true;
+
+            uint32_t cellSumMv = 0;
+            uint8_t validCells = 0;
+            for (int i = 0; i < 10; i++) {
+                g_state.battCellsMv[i] = bat.voltages[i];
+                if (bat.voltages[i] != UINT16_MAX && bat.voltages[i] > 0) {
+                    cellSumMv += bat.voltages[i];
+                    validCells++;
+                }
+            }
+            g_state.battCellCount = validCells;
+            if (validCells > 0) {
+                float cellTotalV = cellSumMv / 1000.0f;
+                if (cellTotalV >= 3.0f || g_state.cellVoltageSumV < 3.0f) {
+                    g_state.cellVoltageSumV = cellTotalV;
+                    g_state.hasBattVoltage = true;
+                    g_state.lastBattVoltMs = millis();
+                }
+            }
+
+            if (bat.current_battery >= 0) {
+                g_state.hasBattCurrent = true;
+                g_state.currentAmps = bat.current_battery / 100.0f;
+            }
+            if (bat.battery_remaining >= 0 && bat.battery_remaining <= 100) {
+                g_state.hasBattPct = true;
+                g_state.batteryPct = bat.battery_remaining;
+                g_state.lastBattPctMs = millis();
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_GPS_RAW_INT: {
+            mavlink_gps_raw_int_t gps;
+            mavlink_msg_gps_raw_int_decode(&msg, &gps);
+            g_state.hasGps = true;
+            g_state.lastGpsMs = millis();
+            g_state.fixType = gps.fix_type;
+            g_state.satellites = (gps.satellites_visible != UINT8_MAX) ? gps.satellites_visible : 0;
+            if (gps.eph != UINT16_MAX) {
+                g_state.hdop = gps.eph / 100.0f;
+            }
+            if (gps.fix_type >= 2) {
+                g_state.lat = gps.lat / 1e7;
+                g_state.lng = gps.lon / 1e7;
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_GLOBAL_POSITION_INT: {
+            mavlink_global_position_int_t pos;
+            mavlink_msg_global_position_int_decode(&msg, &pos);
+            g_state.hasGlobalPos = true;
+            g_state.lastGlobalPosMs = millis();
+            if (g_state.fixType >= 2 && (pos.lat != 0 || pos.lon != 0)) {
+                g_state.lat = pos.lat / 1e7;
+                g_state.lng = pos.lon / 1e7;
+            }
+            g_state.globalPosAltMsl = pos.alt / 1000.0f;
+            g_state.globalPosAgl = pos.relative_alt / 1000.0f;
+            g_state.altitudeMsl = g_state.globalPosAltMsl;
+            g_state.agl = g_state.globalPosAgl;
+            break;
+        }
+        case MAVLINK_MSG_ID_VFR_HUD: {
+            mavlink_vfr_hud_t hud;
+            mavlink_msg_vfr_hud_decode(&msg, &hud);
+            g_state.hasVfrHud = true;
+            g_state.lastVfrHudMs = millis();
+            g_state.groundSpeed = hud.groundspeed;
+            g_state.verticalSpeed = hud.climb;
+            g_state.heading = hud.heading;
+            g_state.vfrHudAltMsl = hud.alt;
+            if (!g_state.hasGlobalPos) {
+                g_state.altitudeMsl = hud.alt;
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_ATTITUDE: {
+            mavlink_attitude_t att;
+            mavlink_msg_attitude_decode(&msg, &att);
+            g_state.hasAttitude = true;
+            g_state.rollDeg = att.roll * 57.2957795f;
+            g_state.pitchDeg = att.pitch * 57.2957795f;
+            float yaw = att.yaw * 57.2957795f;
+            if (yaw < 0.0f) yaw += 360.0f;
+            g_state.yawDeg = yaw;
+            break;
+        }
+        case MAVLINK_MSG_ID_RC_CHANNELS: {
+            mavlink_rc_channels_t rc;
+            mavlink_msg_rc_channels_decode(&msg, &rc);
+            if (rc.rssi != 255) {
+                g_state.hasRssi = true;
+                // Map 0..254 MAVLink RSSI scale to approximate -95..-45 dBm
+                g_state.rssiDbm = -95 + (int)((rc.rssi / 254.0f) * 50.0f);
+            }
+            break;
+        }
+        case MAVLINK_MSG_ID_SERVO_OUTPUT_RAW: {
+            mavlink_servo_output_raw_t srv;
+            mavlink_msg_servo_output_raw_decode(&msg, &srv);
+            g_state.hasServoRaw = true;
+            g_state.servoRaw[0] = srv.servo1_raw;
+            g_state.servoRaw[1] = srv.servo2_raw;
+            g_state.servoRaw[2] = srv.servo3_raw;
+            g_state.servoRaw[3] = srv.servo4_raw;
+            break;
+        }
+#ifdef MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4
+        case MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4: {
+            mavlink_esc_telemetry_1_to_4_t esc;
+            mavlink_msg_esc_telemetry_1_to_4_decode(&msg, &esc);
+            g_state.hasEscRpm = true;
+            for (int i = 0; i < 4; i++) g_state.rpm[i] = esc.rpm[i];
+            break;
+        }
+#endif
+        default:
+            break;
+    }
+
+    xSemaphoreGive(g_stateMutex);
+}
+
+// ----------------------------------------------------------------------------
+// FreeRTOS Task: Non-Blocking Pixhawk UART2 Reader (Independent of Wi-Fi)
+// ----------------------------------------------------------------------------
+static void uartMavlinkTask(void* param) {
+    (void)param;
+    mavlink_message_t msg;
+    mavlink_status_t status;
+    uint32_t prevDrops = 0;
+
+    for (;;) {
+        while (Serial2.available() > 0) {
+            uint8_t c = (uint8_t)Serial2.read();
+            if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                g_state.uartBytesRx++;
+                xSemaphoreGive(g_stateMutex);
+            }
+            if (mavlink_parse_char(MAVLINK_COMM_CHANNEL, c, &msg, &status)) {
+                handleMavlinkMessage(msg);
+            }
+            if (status.packet_rx_drop_count != prevDrops) {
+                if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                    g_state.mavPacketsInvalid += (status.packet_rx_drop_count - prevDrops);
+                    xSemaphoreGive(g_stateMutex);
+                }
+                prevDrops = status.packet_rx_drop_count;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// WebSocket Server Events
+// ----------------------------------------------------------------------------
+static void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+    switch (type) {
+        case WStype_CONNECTED: {
+            IPAddress ip = g_ws.remoteIP(num);
+            Serial.printf("[WS] Client #%u connected from %s\n", num, ip.toString().c_str());
+            String snap = buildTelemetryJson();
+            if (snap.length() > 0) {
+                g_ws.sendTXT(num, snap);
+            }
+            break;
+        }
+        case WStype_DISCONNECTED: {
+            Serial.printf("[WS] Client #%u disconnected\n", num);
+            break;
+        }
+        case WStype_TEXT: {
+            // Telemetry-only v1.0: Acknowledge with explicit safety rejection
+            JsonDocument req;
+            DeserializationError err = deserializeJson(req, payload, length);
+            const char* cmd = (!err && req["command"].is<const char*>()) ? req["command"].as<const char*>() : "UNKNOWN";
+
+            JsonDocument ackDoc;
+            JsonObject ack = ackDoc["ack"].to<JsonObject>();
+            ack["command"] = cmd;
+            ack["accepted"] = false;
+            ack["message"] = "Command rejected: ESP32 bridge v1.0 is telemetry-only (flight command forwarding disabled).";
+            String out;
+            serializeJson(ackDoc, out);
+            g_ws.sendTXT(num, out);
+            Serial.printf("[WS] Rejected command '%s' from client #%u (telemetry-only safety)\n", cmd, num);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Non-Blocking Wi-Fi Station State Machine
+// ----------------------------------------------------------------------------
+static void handleWifiStateMachine() {
+    unsigned long now = millis();
+    wl_status_t st = WiFi.status();
+
+    if (st == WL_CONNECTED) {
+        IPAddress curIp = WiFi.localIP();
+        if (g_wifiState != WIFI_STATE_CONNECTED) {
+            g_wifiState = WIFI_STATE_CONNECTED;
+            g_wifiRetryDelayMs = WIFI_RETRY_BASE_MS;
+            g_lastIp = curIp;
+            Serial.printf("[WIFI] Connected! SSID=%s IP=%s RSSI=%d dBm (%s)\n",
+                          WIFI_SSID, curIp.toString().c_str(), WiFi.RSSI(), rssiQualityLabel(WiFi.RSSI()));
+            Serial.printf("[WS] Server ready at ws://%s:%d/\n",
+                          curIp.toString().c_str(), WS_SERVER_PORT);
+        } else if (curIp != g_lastIp) {
+            g_lastIp = curIp;
+            Serial.printf("[WIFI] IP changed -> %s (ws://%s:%d/)\n",
+                          curIp.toString().c_str(), curIp.toString().c_str(), WS_SERVER_PORT);
+        }
+        return;
+    }
+
+    // Wi-Fi is NOT connected
+    if (g_wifiState == WIFI_STATE_CONNECTED) {
+        g_wifiState = WIFI_STATE_BACKOFF_WAIT;
+        g_wifiActionAtMs = now + g_wifiRetryDelayMs;
+        g_wifiReconnectCount++;
+        Serial.printf("[WIFI] Disconnected! Retry #%lu in %lu ms (UART continues reading)\n",
+                      (unsigned long)g_wifiReconnectCount, (unsigned long)g_wifiRetryDelayMs);
+    } else if (g_wifiState == WIFI_STATE_CONNECTING && (long)(now - g_wifiActionAtMs) >= 0) {
+        g_wifiState = WIFI_STATE_BACKOFF_WAIT;
+        g_wifiActionAtMs = now + g_wifiRetryDelayMs;
+        g_wifiReconnectCount++;
+        g_wifiRetryDelayMs = min((uint32_t)(g_wifiRetryDelayMs * 2), (uint32_t)WIFI_RETRY_MAX_MS);
+        Serial.printf("[WIFI] Connect timeout. Backoff #%lu -> %lu ms\n",
+                      (unsigned long)g_wifiReconnectCount, (unsigned long)g_wifiRetryDelayMs);
+    } else if (g_wifiState == WIFI_STATE_BACKOFF_WAIT && (long)(now - g_wifiActionAtMs) >= 0) {
+        g_wifiState = WIFI_STATE_CONNECTING;
+        g_wifiActionAtMs = now + 8000; // 8s non-blocking connect window
+        WiFi.disconnect(false);
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        Serial.printf("[WIFI] Reconnecting to %s (attempt #%lu)...\n",
+                      WIFI_SSID, (unsigned long)g_wifiReconnectCount);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Setup & Main Loop
+// ----------------------------------------------------------------------------
+void setup() {
+    Serial.begin(USB_DEBUG_BAUD);
+    delay(200);
+    Serial.println("\n=== MEDICOPTER ESP32 DevKit V1 Telemetry Bridge ===");
+
+    g_stateMutex = xSemaphoreCreateMutex();
+
+    // Pixhawk TELEM2 UART2
+    Serial2.begin(PIXHAWK_UART_BAUD, SERIAL_8N1, PIXHAWK_RX_PIN, PIXHAWK_TX_PIN);
+    Serial.printf("[UART2] Initialized on RX=GPIO%d TX=GPIO%d @ %d baud (8N1)\n",
+                  PIXHAWK_RX_PIN, PIXHAWK_TX_PIN, PIXHAWK_UART_BAUD);
+
+    // Wi-Fi Station Mode
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false); // Managed explicitly with exponential backoff
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    g_wifiState = WIFI_STATE_CONNECTING;
+    g_wifiActionAtMs = millis() + 8000;
+    Serial.printf("[WIFI] Connecting to SSID: %s\n", WIFI_SSID);
+
+    // WebSocket Server
+    g_ws.begin();
+    g_ws.onEvent(onWebSocketEvent);
+
+    // Hardware Watchdog
+    esp_task_wdt_config_t wdtCfg = {
+        .timeout_ms = WDT_TIMEOUT_SEC * 1000,
+        .idle_core_mask = 0,
+        .trigger_panic = true
+    };
+    esp_task_wdt_init(&wdtCfg);
+    esp_task_wdt_add(NULL);
+
+    // Start independent UART MAVLink reader task on Core 1
+    xTaskCreatePinnedToCore(uartMavlinkTask, "uart_mavlink", 4096, NULL, 2, NULL, 1);
+}
+
+void loop() {
+    esp_task_wdt_reset();
+
+    handleWifiStateMachine();
+    g_ws.loop();
+
+    unsigned long now = millis();
+
+    // Throttled JSON broadcast when connected & new MAVLink data arrived
+    if (WiFi.status() == WL_CONNECTED && (now - g_lastBroadcastMs >= TELEMETRY_INTERVAL_MS)) {
+        g_lastBroadcastMs = now;
+        bool shouldSend = false;
+        if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            shouldSend = g_state.dirty && (g_ws.connectedClients() > 0);
+            xSemaphoreGive(g_stateMutex);
+        }
+        if (shouldSend) {
+            String json = buildTelemetryJson();
+            if (json.length() > 0) {
+                g_ws.broadcastTXT(json);
+            }
+        }
+    }
+
+    // Periodic USB Serial Diagnostics
+    if (now - g_lastDiagMs >= SERIAL_DIAG_INTERVAL_MS) {
+        g_lastDiagMs = now;
+        TelemetryState snap;
+        if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+            snap = g_state;
+            xSemaphoreGive(g_stateMutex);
+        }
+        bool mavFresh = snap.lastValidMavMs > 0 && (now - snap.lastValidMavMs) <= STALE_MAVLINK_MS;
+        Serial.printf(
+            "[DIAG] Up=%lus | WiFi=%s IP=%s RSSI=%ddBm | Reconn=%lu | WSClients=%u | UART_B=%lu | MAV_OK=%lu MAV_ERR=%lu Fresh=%s\n",
+            now / 1000,
+            WiFi.status() == WL_CONNECTED ? "OK" : "DOWN",
+            WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
+            WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+            (unsigned long)g_wifiReconnectCount,
+            g_ws.connectedClients(),
+            (unsigned long)snap.uartBytesRx,
+            (unsigned long)snap.mavPacketsValid,
+            (unsigned long)snap.mavPacketsInvalid,
+            mavFresh ? "YES" : "NO"
+        );
+    }
+}

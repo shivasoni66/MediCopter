@@ -1,0 +1,86 @@
+/* MEDICOPTER Aviation Ground Control Stylesheet */
+
+:root {
+    --bg-canvas: #F8FAFC;
+    --bg-surface: #FFFFFF;
+    --primary-blue: #2563EB;
+    --text-primary: #1E293B;
+    --text-secondary: #64748B;
+    --border-subtle: #E2E8F0;
+    --status-success: #16A34A;
+    --status-warning: #D97706;
+    --status-critical: #DC2626;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}
+
+.font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbar */
+::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+
+::-webkit-scrollbar-track {
+    background: #F1F5F9;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #CBD5E1;
+    border-radius: 9999px;
+}
+
+/* Leaflet integration */
+.leaflet-container {
+    font-family: 'Inter', sans-serif;
+    z-index: 10;
+    background: #0F172A;
+}
+
+.drone-marker-icon {
+    background: transparent;
+    border: none;
+}
+
+/* Consistent focus outline for accessibility */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+    outline: 2px solid var(--primary-blue);
+    outline-offset: 2px;
+}
+
+/* Smooth page enter transition */
+.page-section:not(.hidden) {
+    animation: pageFadeIn 140ms ease-out;
+}
+
+@keyframes pageFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(2px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}

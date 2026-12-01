@@ -1,0 +1,76 @@
+/**
+ * Shared Header, Sidebar & Real Hardware Connection Chrome Component
+ */
+(function (global) {
+    'use strict';
+
+    function toggleSidebar(open) {
+        const sidebar = document.getElementById('sidebar');
+        const backdrop = document.getElementById('sidebar-backdrop');
+        if (!sidebar || !backdrop) return;
+        sidebar.classList.toggle('-translate-x-full', !open);
+        backdrop.classList.toggle('hidden', !open);
+    }
+
+    function renderHeaderAndChrome(snap) {
+        document.getElementById('hdr-drone-title').textContent = snap.settings.droneName || 'MEDICOPTER';
+        document.getElementById('hdr-drone-id').textContent = snap.settings.droneId || 'MEDICOPTER-01';
+        document.getElementById('sidebar-rate').textContent =
+            `Packets Rx: ${snap.packetCount ?? 0} · ${snap.lastPacketTimeStr || 'N/A'}`;
+
+        // Real Hardware Connection States:
+        // LIVE HARDWARE (#16A34A), CONNECTING (#D97706), STALE DATA (#D97706), DISCONNECTED (#DC2626)
+        const connBadge = document.getElementById('hdr-conn-badge');
+        const connText = document.getElementById('hdr-conn-text');
+        if (snap.connectionState === 'connected_valid') {
+            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] text-[12px] font-semibold whitespace-nowrap';
+            connText.textContent = 'LIVE HARDWARE';
+        } else if (snap.connectionState === 'stale') {
+            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[12px] font-semibold whitespace-nowrap';
+            connText.textContent = 'STALE DATA';
+        } else if (
+            snap.connectionState === 'connecting' ||
+            snap.connectionState === 'ws_connected_no_telemetry' ||
+            snap.connectionState === 'reconnecting'
+        ) {
+            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[12px] font-semibold whitespace-nowrap';
+            connText.textContent = 'CONNECTING';
+        } else {
+            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[12px] font-semibold whitespace-nowrap';
+            connText.textContent = 'DISCONNECTED';
+        }
+
+        const hwMeta = document.getElementById('hdr-hw-meta');
+        if (hwMeta) {
+            const ipTxt = snap.esp32Ip || 'Not Configured';
+            const wsTxt = snap.wsStatusLabel || 'CLOSED';
+            const rssiTxt = typeof snap.wifiRssiDbm === 'number' ? `${snap.wifiRssiDbm} dBm` : 'N/A';
+            const lastTxt = snap.lastPacketTimeStr || 'N/A';
+            hwMeta.textContent = `${ipTxt} · WS:${wsTxt} · RSSI:${rssiTxt} · ${lastTxt}`;
+        }
+
+        document.getElementById('hdr-gps-text').textContent =
+            typeof snap.satellites === 'number'
+                ? `${snap.gpsFix || 'No Fix'} (${snap.satellites} sats)`
+                : `GPS: ${snap.gpsFix || 'No Fix'}`;
+
+        const badge = document.getElementById('alerts-badge');
+        const sideBadge = document.getElementById('sidebar-alerts-badge');
+        if (snap.unreadAlerts > 0) {
+            badge.textContent = snap.unreadAlerts;
+            badge.classList.remove('hidden');
+            if (sideBadge) {
+                sideBadge.textContent = snap.unreadAlerts;
+                sideBadge.classList.remove('hidden');
+            }
+        } else {
+            badge.classList.add('hidden');
+            if (sideBadge) sideBadge.classList.add('hidden');
+        }
+    }
+
+    global.MedicopterChrome = {
+        toggleSidebar,
+        renderHeaderAndChrome
+    };
+})(window);

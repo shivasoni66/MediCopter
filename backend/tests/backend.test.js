@@ -239,7 +239,25 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(stAfterFail.reconnectScheduled, true, 'Background reconnect timer must be scheduled after DB failure');
         await dbRec.disconnect();
         assert.strictEqual(dbRec.getStatus().reconnectScheduled, false);
-        console.log('[PASS] 0. Pack-aware battery validator (3.01V / 5V / 4S bounds) & DB reconnect scheduler');
+
+        // Listener-leak regression check across repeated createDatabaseManager() lifecycles
+        const mongooseMod = require('mongoose');
+        for (let i = 0; i < 6; i += 1) {
+            const tempMgr = createDatabaseManager({
+                nodeEnv: 'test',
+                mongodbUri: '',
+                dbConnectTimeoutMs: 100
+            });
+            await tempMgr.connect();
+            assert.strictEqual(mongooseMod.connection.listenerCount('connected'), 1, 'Expected constant 1 connected singleton listener');
+            assert.strictEqual(mongooseMod.connection.listenerCount('disconnected'), 1, 'Expected constant 1 disconnected singleton listener');
+            assert.strictEqual(mongooseMod.connection.listenerCount('error'), 1, 'Expected constant 1 error singleton listener');
+            await tempMgr.disconnect();
+        }
+        assert.strictEqual(mongooseMod.connection.listenerCount('connected'), 1, 'Singleton connected listener must remain constant at 1');
+        assert.strictEqual(mongooseMod.connection.listenerCount('disconnected'), 1, 'Singleton disconnected listener must remain constant at 1');
+        assert.strictEqual(mongooseMod.connection.listenerCount('error'), 1, 'Singleton error listener must remain constant at 1');
+        console.log('[PASS] 0. Pack-aware battery validator, DB reconnect scheduler & constant singleton listeners');
     }
 
     // -------------------------------------------------------------------------

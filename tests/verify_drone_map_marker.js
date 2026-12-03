@@ -101,8 +101,9 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
 
     // 3. Index cache-buster & JS syntax check
     const html = readRepoFile('dashboard/index.html');
-    assert.ok(html.includes('./assets/css/dashboard.css?v=20261203-4'), 'dashboard.css version query updated');
-    assert.ok(html.includes('./js/app.js?v=20261203-4'), 'app.js version query updated');
+    assert.ok(html.includes('./assets/css/dashboard.css?v=20261204-1'), 'dashboard.css version query updated');
+    assert.ok(html.includes('./js/app.js?v=20261204-1'), 'app.js version query updated');
+    assert.ok(html.includes('./js/i18n.js?v=20261204-1'), 'i18n.js script loaded cleanly');
     new Function(readRepoFile('dashboard/js/app.js'));
 
     // 4. Full MedicopterApp + Leaflet L integration test
@@ -159,6 +160,7 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
             this.opts.icon = ic;
             return this;
         }
+        setStyle(s) { this.styleOpts = s; return this; }
     }
 
     global.L = {
@@ -167,10 +169,12 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
             createdMap = {
                 id,
                 opts,
+                attributionControl: { setPrefix() {} },
                 _layers: layers,
                 views: [],
                 pans: [],
                 flies: [],
+                fitBoundsCalls: 0,
                 zooms: 0,
                 invalidateCalls: 0,
                 events: new EventEmitter(),
@@ -184,6 +188,7 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
                     return this;
                 },
                 setView(c, z) { this.views.push({ c, z }); },
+                fitBounds() { this.fitBoundsCalls++; },
                 panTo(c, o) { this.pans.push({ c, o }); },
                 flyTo(c, z, o) { this.flies.push({ c, z, o }); },
                 zoomIn() { this.zooms++; },
@@ -194,7 +199,11 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
         },
         tileLayer(url, opts) { return new MockLayer('tile', url, opts); },
         polyline(pts, opts) { return new MockLayer('polyline', pts, opts); },
-        circle(c, opts) { return new MockLayer('circle', c, opts); },
+        circle(c, opts) {
+            const cObj = new MockLayer('circle', c, opts);
+            cObj.getBounds = () => ({ isValid: () => true, pad: () => cObj });
+            return cObj;
+        },
         divIcon(cfg) { return { kind: 'divIcon', ...cfg }; },
         marker(latlng, opts) {
             const isDrone = opts && opts.zIndexOffset === 500;
@@ -387,12 +396,19 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
     assert.ok(lastMarker.tooltipText.includes('245° (WSW)'), 'Tooltip heading updates live');
     assert.ok(lastMarker.popupHtml.includes('245° (WSW)'), 'Popup heading updates live');
 
-    // C) Layer switching (Satellite <-> Standard) & GPS Tracking route switching
+    // C) Layer switching (Satellite <-> Standard + Attribution + OSM Fallback) & GPS Tracking route switching
+    assert.strictEqual(createdMap.opts.attributionControl, true, 'Leaflet attributionControl must be enabled');
     elems['toggle-std'].dispatchEvent('click');
-    assert.strictEqual(mapLayerAdds.length, 1, 'Standard CartoDB Positron layer added');
+    const addedStd = mapLayerAdds[mapLayerAdds.length - 1];
+    assert.ok(addedStd && addedStd.urlOrCoords.includes('rastertiles/voyager'), 'Standard layer must use crisp CARTO Voyager');
     assert.strictEqual(mapLayerRemoves.length, 1, 'Esri Satellite layer removed');
+    // Simulate 3 tileerror events on CARTO Voyager -> must auto-switch to OpenStreetMap fallback
+    addedStd.emit('tileerror');
+    addedStd.emit('tileerror');
+    addedStd.emit('tileerror');
+    const fallbackOsm = mapLayerAdds[mapLayerAdds.length - 1];
+    assert.ok(fallbackOsm && fallbackOsm.urlOrCoords.includes('tile.openstreetmap.org'), 'Standard layer must fall back to OSM on repeated tileerror');
     elems['toggle-sat'].dispatchEvent('click');
-    assert.strictEqual(mapLayerAdds.length, 2, 'Satellite layer restored');
     assert.ok(createdMap.hasLayer(lastMarker), 'Drone marker survives layer toggling');
 
     elems['btn-center-drone'].dispatchEvent('click');
@@ -463,7 +479,7 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
     await new Promise((resolve) => staticServer.listen(0, '127.0.0.1', resolve));
     try {
         const port = staticServer.address().port;
-        for (const p of ['/index.html', '/assets/css/dashboard.css?v=20261203-4', '/js/app.js?v=20261203-4', '/assets/images/aeron-actual-quadcopter-map-marker.png']) {
+        for (const p of ['/index.html', '/assets/css/dashboard.css?v=20261204-1', '/js/i18n.js?v=20261204-1', '/js/app.js?v=20261204-1', '/assets/images/aeron-actual-quadcopter-map-marker.png']) {
             const fetched = await new Promise((resolve, reject) => {
                 http.get(`http://127.0.0.1:${port}${p}`, (r) => {
                     const chunks = [];

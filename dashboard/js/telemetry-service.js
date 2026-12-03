@@ -442,7 +442,7 @@
             homeName: String(merged.homeName || '').trim(),
             homeLat: hLat !== null && hLng !== null ? hLat : null,
             homeLng: hLat !== null && hLng !== null ? hLng : null,
-            geofenceRadiusM: geoR,
+            geofenceRadiusM: hLat !== null && hLng !== null ? geoR : null,
             batteryCellCount,
             units: merged.units === 'imperial' ? 'imperial' : 'metric',
             mapDefaultLayer: merged.mapDefaultLayer === 'standard' ? 'standard' : 'satellite',
@@ -465,6 +465,7 @@
             this._fetch = options.fetch || (typeof global.fetch === 'function' ? global.fetch.bind(global) : null);
             this._pendingIoScript = null;
             this._pendingIoLoadHandler = null;
+            this._hydrationEpoch = (this._hydrationEpoch || 0) + 1;
 
             this.listeners = new Set();
             this.staleTimer = null;
@@ -905,6 +906,7 @@
         }
 
         logoutOperator() {
+            this._hydrationEpoch += 1;
             this._operatorToken = '';
             this.operatorSessionExpiresAt = null;
             this.operatorAuthenticated = false;
@@ -971,6 +973,7 @@
         async _hydrateFromBackendRest() {
             const apiUrl = this._getResolvedApiUrl();
             if (!apiUrl || !this._fetch) return;
+            const epoch = this._hydrationEpoch;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
 
             const [healthRes, devRes, latestRes, histRes, misRes, fltRes, altRes] = await Promise.allSettled([
@@ -982,6 +985,7 @@
                 this._apiRequest(`/api/flights?deviceId=${droneId}`),
                 this._apiRequest(`/api/alerts?deviceId=${droneId}`)
             ]);
+            if (epoch !== this._hydrationEpoch) return;
 
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
                 this.databaseStatus = healthRes.value.data.database;
@@ -1285,6 +1289,7 @@
             }
             this._pendingIoScript = null;
             this._pendingIoLoadHandler = null;
+            this._hydrationEpoch = (this._hydrationEpoch || 0) + 1;
             if (this.connectTimeout) {
                 clearTimeout(this.connectTimeout);
                 this.connectTimeout = null;
@@ -2274,74 +2279,95 @@
                     id: 'bridge',
                     name: 'ESP32 DevKit V1 Telemetry Bridge',
                     status: wsStatusText,
-                    source: `WSS /device -> Socket.IO (${backendHost})`,
-                    connectionState: wsOpen ? 'WebSocket OPEN' : 'WebSocket CLOSED',
-                    telemetryAvailability: this.packetCount > 0 ? `${this.packetCount} packets received` : 'Awaiting frames',
                     lastUpdate: lastStr,
                     lastUpdateMs: this.lastPacketAt,
-                    diagnostic: this._getResolvedSocketUrl()
-                        ? `Cloud WSS via ${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ' · Wi-Fi RSSI N/A'}`
-                        : 'Backend URL not configured',
-                    warning: !this.backendConnected && this._getResolvedSocketUrl()
-                        ? this.connectionError || 'Backend Socket.IO disconnected'
+                    summaryKey: wsOpen ? 'hw.bridgeOn' : 'hw.bridgeOff',
+                    summaryVars: {},
+                    diagnostic: wsOpen
+                        ? `Bridge online and forwarding aircraft telemetry${s.wifiRssiDbm !== null ? ` (Wi-Fi ${s.wifiRssiDbm} dBm)` : ''}.`
+                        : 'Aircraft telemetry bridge is offline.',
+                    warningKey: !this.backendConnected && this._getResolvedSocketUrl()
+                        ? 'hw.warnLinkDown'
                         : !wsOpen
-                            ? 'ESP32 device offline on /device WebSocket'
+                            ? 'hw.warnBridgeOffline'
+                            : null,
+                    warning: !this.backendConnected && this._getResolvedSocketUrl()
+                        ? 'Ground station link disconnected'
+                        : !wsOpen
+                            ? 'Aircraft telemetry link offline'
                             : s.wifiRssiDbm !== null && s.wifiRssiDbm < -80
-                                ? `Weak ESP32 Wi-Fi RSSI (${s.wifiRssiDbm} dBm)`
+                                ? `Weak aircraft Wi-Fi signal (${s.wifiRssiDbm} dBm)`
                                 : null
                 },
                 {
                     id: 'pixhawk',
                     name: 'Pixhawk 2.4.8 Flight Controller',
                     status: heartbeatStatus,
-                    source: 'MAVLink HEARTBEAT (UART2 57600)',
-                    connectionState: heartbeatStatus,
-                    telemetryAvailability: hasFreshHeartbeat ? 'Heartbeat + Attitude/Mode Active' : 'No fresh HEARTBEAT',
                     lastUpdate: this.lastHeartbeatAt ? formatTime(new Date(this.lastHeartbeatAt)) : 'N/A',
                     lastUpdateMs: this.lastHeartbeatAt,
+                    summaryKey: s.flightMode !== null || s.armed !== null ? 'hw.fcActive' : 'hw.fcWaiting',
+                    summaryVars: {
+                        mode: s.flightMode || 'N/A',
+                        arm: s.armed === true ? 'Armed' : s.armed === false ? 'Disarmed' : 'Unknown'
+                    },
                     diagnostic:
                         s.flightMode !== null || s.armed !== null
-                            ? `ArduCopter · ${s.flightMode || 'N/A'} · ${s.armed === true ? 'ARMED' : s.armed === false ? 'DISARMED' : 'N/A'}`
-                            : 'No MAVLink HEARTBEAT received',
-                    warning: heartbeatStatus === 'Stale' ? 'Pixhawk HEARTBEAT timed out (>5s)' : null
+                            ? `Flight controller active in ${s.flightMode || 'N/A'} mode (${s.armed === true ? 'Armed' : s.armed === false ? 'Disarmed' : 'Unknown'}).`
+                            : 'Waiting for flight controller heartbeat.',
+                    warningKey: heartbeatStatus === 'Stale' ? 'hw.warnFcTimeout' : null,
+                    warning: heartbeatStatus === 'Stale' ? 'Flight controller heartbeat timed out' : null
                 },
                 {
                     id: 'gps',
                     name: 'u-blox NEO-M8N GPS + Compass',
                     status: gpsStatus,
-                    source: 'MAVLink GPS_RAW_INT + GLOBAL_POSITION_INT',
-                    connectionState: gpsStatus,
-                    telemetryAvailability: hasGpsFix && !isGpsStale ? `${s.gpsFix} · ${gpsQuality.qualityLabel}` : gpsQuality.moduleStatus,
                     lastUpdate: this.lastGpsAt ? formatTime(new Date(this.lastGpsAt)) : 'N/A',
                     lastUpdateMs: this.lastGpsAt,
+                    summaryKey: s.satellites !== null ? 'hw.gpsGood' : 'hw.gpsWait',
+                    summaryVars: {
+                        fix: s.gpsFix || 'No Fix',
+                        sats: s.satellites ?? 0,
+                        hdop: s.hdop !== null ? s.hdop.toFixed(2) : 'N/A'
+                    },
                     diagnostic:
                         s.satellites !== null
-                            ? `${s.gpsFix} · ${gpsQuality.qualityLabel} · ${s.satellites} Sats${s.hdop !== null ? ` · HDOP ${s.hdop.toFixed(2)}` : ''}`
-                            : 'No GNSS telemetry received',
+                            ? `${s.gpsFix} · ${s.satellites} sats${s.hdop !== null ? ` · HDOP ${s.hdop.toFixed(2)}` : ''} (${gpsQuality.qualityLabel}).`
+                            : 'Waiting for GNSS coordinates.',
+                    warningKey: gpsQuality.qualityLevel === 'poor' || gpsQuality.qualityLevel === 'moderate'
+                        ? null
+                        : gpsStatus === 'No Fix'
+                            ? 'hw.warnGpsNoFix'
+                            : gpsStatus === 'Stale'
+                                ? 'hw.warnGpsTimeout'
+                                : null,
                     warning: gpsQuality.qualityLevel === 'poor' || gpsQuality.qualityLevel === 'moderate'
                         ? gpsQuality.warning
                         : gpsStatus === 'No Fix'
                             ? 'Waiting for 2D/3D GNSS fix'
                             : gpsStatus === 'Stale'
-                                ? 'GNSS receiver updates timed out'
+                                ? 'GNSS signal updates timed out'
                                 : null
                 },
                 {
                     id: 'battery',
                     name: 'Battery & Power Module',
                     status: battStatus,
-                    source: `V:${s.voltageSource || 'N/A'} · %:${s.batteryPctSource || 'N/A'} · A:${s.currentSource || 'N/A'}`,
-                    connectionState: battStatus,
-                    telemetryAvailability: hasValidVolt ? 'Pack Verified' : isUnverifiedVolt ? 'Battery State Unverified' : isInvalidVolt ? 'Rejected (Implausible)' : 'Unavailable',
                     lastUpdate: this.lastBattVoltAt || this.lastBattPctAt ? formatTime(new Date(Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0))) : 'N/A',
                     lastUpdateMs: Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0) || null,
+                    summaryKey: hasValidVolt || isUnverifiedVolt || hasBattPct || isInvalidVolt ? 'hw.battOk' : 'hw.battNoData',
+                    summaryVars: {
+                        volt: (hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? `${s.voltage.toFixed(1)} V` : isInvalidVolt ? `Invalid (${s.voltageRawRejected} V)` : 'N/A',
+                        pct: hasBattPct ? `${s.batteryPct}%` : 'N/A',
+                        curr: s.currentAmps !== null ? `${s.currentAmps.toFixed(1)} A` : 'N/A'
+                    },
                     diagnostic: hasValidVolt || isUnverifiedVolt || hasBattPct || isInvalidVolt
-                        ? `Volt: ${(hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? s.voltage.toFixed(1) + ' V' + (isUnverifiedVolt ? ' (Unverified)' : '') : isInvalidVolt ? 'Invalid (' + s.voltageRawRejected + ' V)' : 'N/A'} · %: ${hasBattPct ? s.batteryPct + '%' : 'N/A'} · Curr: ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'N/A'}`
-                        : 'No battery telemetry reported',
+                        ? `${(hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? s.voltage.toFixed(1) + ' V' : isInvalidVolt ? 'Invalid (' + s.voltageRawRejected + ' V)' : 'Voltage N/A'} · ${hasBattPct ? s.batteryPct + '%' : 'Charge N/A'} · ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'Current N/A'}`
+                        : 'Battery readings not yet received.',
+                    warningKey: !isUnverifiedVolt && !isInvalidVolt && s.batteryPct !== null && s.batteryPct < 20 ? 'hw.warnLowBatt' : null,
                     warning: isUnverifiedVolt
-                        ? batteryValidationMsg || 'Battery State Unverified — confirm pack cell count and check power module with a multimeter'
+                        ? batteryValidationMsg || 'Battery State Unverified — confirm battery cell count in Settings'
                         : isInvalidVolt
-                            ? `Implausible battery voltage (${s.voltageRawRejected} V) — cannot confirm battery readiness`
+                            ? `Implausible battery voltage (${s.voltageRawRejected} V) — check power module`
                             : s.batteryPct !== null && s.batteryPct < 20
                                 ? 'Low battery warning (<20%)'
                                 : null
@@ -2350,54 +2376,56 @@
                     id: 'rc',
                     name: 'FlySky FS-i6S Transmitter',
                     status: rcStatus,
-                    source: 'MAVLink RC_CHANNELS (Radio RSSI)',
-                    connectionState: rcStatus,
-                    telemetryAvailability: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable (never substituted with Wi-Fi RSSI)',
                     lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
                     lastUpdateMs: this.lastRcAt,
-                    diagnostic: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable — RC_CHANNELS RSSI / failsafe telemetry not reported by Pixhawk',
-                    warning: hasFreshRc && s.rssiDbm < -80 ? 'Weak RF signal' : null
+                    summaryKey: hasFreshRc ? 'hw.rcConnected' : 'hw.rcUnavailable',
+                    summaryVars: { rssi: s.rssiDbm ?? 'N/A' },
+                    telemetryAvailability: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable',
+                    diagnostic: hasFreshRc
+                        ? `Radio control link active (${s.rssiDbm} dBm).`
+                        : 'Radio signal strength is not reported by the receiver.',
+                    warningKey: hasFreshRc && s.rssiDbm < -80 ? 'hw.warnWeakRc' : null,
+                    warning: hasFreshRc && s.rssiDbm < -80 ? 'Weak radio signal' : null
                 },
                 {
                     id: 'esc',
                     name: 'ESC & Motors (M1–M4)',
                     status: escStatus,
-                    source: 'MAVLink ESC_TELEMETRY_1_TO_4',
-                    connectionState: escStatus,
-                    telemetryAvailability: Array.isArray(s.rpm) ? '4-Channel ESC RPM Active' : 'ESC Telemetry Not Connected',
                     lastUpdate: Array.isArray(s.rpm) ? lastStr : 'N/A',
                     lastUpdateMs: Array.isArray(s.rpm) ? this.lastPacketAt : null,
+                    summaryKey: Array.isArray(s.rpm) ? 'hw.escActive' : 'hw.escUnavailable',
+                    summaryVars: {
+                        rpm: Array.isArray(s.rpm) ? Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4) : 0
+                    },
                     diagnostic: Array.isArray(s.rpm)
-                        ? `Avg ${Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4)} RPM`
-                        : 'RPM Not Available — ESC Telemetry Not Connected',
+                        ? `Propulsion telemetry active (Avg ${Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4)} RPM).`
+                        : 'ESC RPM telemetry is not connected on this aircraft.',
                     warning: null
                 },
                 {
                     id: 'camera',
                     name: 'AI Thinker ESP32-CAM',
                     status: 'Camera Not Connected',
-                    source: 'Standalone ESP32-CAM (None Configured)',
-                    connectionState: 'Disconnected',
-                    telemetryAvailability: 'No stream endpoint or camera heartbeat',
                     lastUpdate: 'N/A',
                     lastUpdateMs: null,
-                    diagnostic: 'Camera Not Connected — separate standalone Wi-Fi module not integrated with MAVLink bridge',
+                    summaryKey: 'hw.camDisconnected',
+                    summaryVars: {},
+                    diagnostic: 'Camera module is not connected to this link.',
                     warning: null
                 },
                 {
                     id: 'servo',
                     name: 'SG90 Payload Release Servo',
                     status: servoCardStatus,
-                    source: servoHasPwm ? 'MAVLink SERVO_OUTPUT_RAW (PWM only)' : 'Telemetry-Only Bridge v1.0',
-                    connectionState: servoPhysicalConfirmed ? 'Feedback Reported' : (servoHasPwm ? 'PWM Reported / No Physical Sensor' : 'Physical Feedback Unavailable'),
-                    telemetryAvailability: `Cmd Sent: Disabled · Physical Confirm: ${servoPhysicalConfirmed ? s.payloadStatus : 'Not Reported'}`,
                     lastUpdate: servoPhysicalConfirmed ? lastStr : (this.lastServoAt ? formatTime(new Date(this.lastServoAt)) : 'N/A'),
                     lastUpdateMs: servoPhysicalConfirmed ? this.lastPacketAt : this.lastServoAt,
+                    summaryKey: servoPhysicalConfirmed ? 'hw.servoConfirmed' : servoHasPwm ? 'hw.servoPwmOnly' : 'hw.servoNotReported',
+                    summaryVars: { status: s.payloadStatus || 'Not Reported' },
                     diagnostic: servoPhysicalConfirmed
-                        ? `Physical confirmation: ${s.payloadStatus}`
+                        ? `Payload release status: ${s.payloadStatus}.`
                         : servoHasPwm
-                            ? `PWM reported (${s.servoOutputsUs.slice(0, 8).join('/')} us); Physical position: Not Reported`
-                            : 'Not Reported (servo commands disabled in telemetry-only v1.0; no physical feedback sensor)',
+                            ? 'Servo pulse active; physical release sensor not installed.'
+                            : 'Payload release switch feedback not reported.',
                     warning: null
                 }
             ];
@@ -2439,6 +2467,17 @@
                     : null;
 
             const isLiveGps = s.lat !== null && s.lng !== null && s.gpsFix !== 'No Fix' && !isStale && !isGpsStale && effectiveConn === 'connected_valid';
+            const geofenceRadiusM = typeof this.settings.geofenceRadiusM === 'number' && this.settings.geofenceRadiusM >= 10
+                ? this.settings.geofenceRadiusM
+                : null;
+            const geofenceConfigured = Boolean(home && geofenceRadiusM !== null);
+            const geofenceStatus = !geofenceConfigured
+                ? 'unconfigured'
+                : !isLiveGps || distToHomeM === null
+                    ? 'waiting_gps'
+                    : distToHomeM > geofenceRadiusM
+                        ? 'outside'
+                        : 'inside';
             const gpsQuality = evaluateGpsQuality({
                 wsOpen,
                 isStale,
@@ -2586,6 +2625,13 @@
                 servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
                 rpm: !isStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
                 home,
+                geofence: {
+                    configured: geofenceConfigured,
+                    home,
+                    radiusM: geofenceRadiusM,
+                    distanceM: isLiveGps && distToHomeM !== null ? distToHomeM : null,
+                    status: geofenceStatus
+                },
                 target: s.target ? { ...s.target } : null,
                 waypoints: [...s.waypoints],
                 distToTargetKm: distToTargetM !== null ? +(distToTargetM / 1000).toFixed(2) : null,

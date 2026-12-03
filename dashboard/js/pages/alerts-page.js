@@ -1,43 +1,46 @@
 /**
- * Page 7: Alerts & Notifications Renderer (Active Grouped + Resolved Historical Preservation)
+ * Page 7: Alerts & Notifications Renderer (Active Grouped + Resolved History)
  */
 (function (global) {
     'use strict';
 
-    function renderAlertCard(a, escapeHtml, formatLocalTime) {
+    function renderAlertCard(a, escapeHtml, formatLocalTime, t) {
         const isCrit = a.level === 'critical' && !a.resolved;
         const isWarn = a.level === 'warning' && !a.resolved;
         const badgeCls = a.resolved
-            ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+            ? 'mc-pill mc-pill-success'
             : isCrit
-            ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]'
-            : isWarn
-            ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
-            : 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]';
-        const cardBg = a.resolved ? 'bg-[#F8FAFC] opacity-90' : 'bg-white';
+                ? 'mc-pill mc-pill-danger'
+                : isWarn
+                    ? 'mc-pill mc-pill-warning'
+                    : 'mc-pill mc-pill-info';
+        const cardBg = a.resolved ? 'mc-subtile opacity-90' : 'mc-card';
         const unreadAccent = !a.read && !a.resolved ? 'border-l-4 border-l-[#2563EB]' : '';
         const localTime = formatLocalTime(a.createdAt || a.time, a.time || 'N/A');
         const localResolved = formatLocalTime(a.resolvedDate || a.resolvedAt, a.resolvedAt || '');
-        const statusText = a.resolved ? `Resolved ${localResolved}`.trim() : a.level;
+        const statusText = a.resolved
+            ? `${t('alerts.statusResolved', {}, 'Resolved')} ${localResolved}`.trim()
+            : a.level;
         const safeId = escapeHtml(String(a.id));
-        return `<div class="p-4 rounded-[8px] border border-[#E2E8F0] ${cardBg} ${unreadAccent} flex flex-wrap items-center justify-between gap-3 transition-colors">
+
+        return `<div class="p-4 rounded-[8px] border ${cardBg} ${unreadAccent} flex flex-wrap items-center justify-between gap-3 transition-colors">
             <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2.5 flex-wrap">
-                    <span class="px-2 py-0.5 rounded-[6px] border text-[12px] font-medium capitalize ${badgeCls}">${escapeHtml(statusText)}</span>
-                    <span class="text-[14px] ${a.read || a.resolved ? 'font-medium text-[#64748B]' : 'font-semibold text-[#1E293B]'}">${escapeHtml(a.title)}</span>
-                    <span class="font-mono text-[12px] text-[#64748B]">${escapeHtml(localTime)}</span>
+                    <span class="capitalize ${badgeCls}">${escapeHtml(statusText)}</span>
+                    <span class="text-[14px] ${a.read || a.resolved ? 'font-medium' : 'font-semibold'}" style="color: ${a.read || a.resolved ? 'var(--text-muted)' : 'var(--text-primary)'}">${escapeHtml(a.title)}</span>
+                    <span class="mc-mono-num text-[12px]" style="color: var(--text-muted)">${escapeHtml(localTime)}</span>
                 </div>
-                <p class="text-[13px] text-[#64748B] mt-1">${escapeHtml(a.message)}</p>
+                <p class="text-[13px] mt-1 leading-relaxed" style="color: var(--text-muted)">${escapeHtml(a.message)}</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-                ${!a.read && !a.resolved ? `<button type="button" data-read-alert="${safeId}" class="h-8 px-3 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">Mark Read</button>` : ''}
-                <button type="button" data-detail-alert="${safeId}" class="h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">Details</button>
+                ${!a.read && !a.resolved ? `<button type="button" data-read-alert="${safeId}" class="h-8 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium">${escapeHtml(t('alerts.markRead', {}, 'Mark Read'))}</button>` : ''}
+                <button type="button" data-detail-alert="${safeId}" class="h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-medium transition-colors">${escapeHtml(t('history.details', {}, 'Details'))}</button>
             </div>
         </div>`;
     }
 
     function renderAlertsPage(snap, filterState) {
-        const { escapeHtml, formatLocalTime } = global.MedicopterUIHelpers;
+        const { escapeHtml, formatLocalTime, t } = global.MedicopterUIHelpers;
         const { alertFilter, selectedAlertId } = filterState;
 
         const filtered = snap.alerts.filter((a) => {
@@ -52,33 +55,35 @@
             const active = btn.dataset.filter === alertFilter;
             btn.className = active
                 ? 'alert-filter-btn h-9 px-3.5 rounded-[8px] bg-[#2563EB] text-white text-[13px] font-semibold transition-colors'
-                : 'alert-filter-btn h-9 px-3.5 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B] hover:text-[#1E293B] text-[13px] font-medium transition-colors';
+                : 'alert-filter-btn h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium';
         });
 
         const listEl = document.getElementById('alerts-page-list');
         if (!filtered.length) {
-            const msg = snap.alerts.length === 0 ? 'No active alerts.' : 'No alerts match this filter.';
-            listEl.innerHTML = `<div class="p-8 text-center text-[13px] text-[#64748B] bg-white border border-[#E2E8F0] rounded-[8px]">${msg}</div>`;
+            const msg = snap.alerts.length === 0
+                ? t('dash.noActiveAlerts', {}, 'No active alerts.')
+                : t('alerts.noneActive', {}, 'No active alerts in this category.');
+            listEl.innerHTML = `<div class="p-8 text-center text-[13px] mc-card" style="color: var(--text-muted)">${escapeHtml(msg)}</div>`;
         } else if (alertFilter === 'all') {
             const groups = [
-                { label: 'Critical', items: filtered.filter((a) => !a.resolved && a.level === 'critical') },
-                { label: 'Warnings', items: filtered.filter((a) => !a.resolved && a.level === 'warning') },
-                { label: 'Information', items: filtered.filter((a) => !a.resolved && a.level !== 'critical' && a.level !== 'warning') },
-                { label: 'Resolved / Historical', items: filtered.filter((a) => a.resolved) }
+                { label: t('alerts.critical', {}, 'Critical'), items: filtered.filter((a) => !a.resolved && a.level === 'critical') },
+                { label: t('alerts.warning', {}, 'Warning'), items: filtered.filter((a) => !a.resolved && a.level === 'warning') },
+                { label: t('alerts.info', {}, 'Info'), items: filtered.filter((a) => !a.resolved && a.level !== 'critical' && a.level !== 'warning') },
+                { label: t('alerts.resolvedSection', {}, 'Resolved Alerts'), items: filtered.filter((a) => a.resolved) }
             ].filter((g) => g.items.length > 0);
 
             listEl.innerHTML = groups
                 .map(
                     (g) => `<div class="flex flex-col gap-2">
                         <div class="flex items-center justify-between px-1">
-                            <h3 class="text-[13px] font-semibold text-[#64748B]">${g.label} (${g.items.length})</h3>
+                            <h3 class="text-[13px] font-semibold" style="color: var(--text-muted)">${escapeHtml(g.label)} (${g.items.length})</h3>
                         </div>
-                        <div class="flex flex-col gap-2">${g.items.map((a) => renderAlertCard(a, escapeHtml, formatLocalTime)).join('')}</div>
+                        <div class="flex flex-col gap-2">${g.items.map((a) => renderAlertCard(a, escapeHtml, formatLocalTime, t)).join('')}</div>
                     </div>`
                 )
                 .join('');
         } else {
-            listEl.innerHTML = filtered.map((a) => renderAlertCard(a, escapeHtml, formatLocalTime)).join('');
+            listEl.innerHTML = filtered.map((a) => renderAlertCard(a, escapeHtml, formatLocalTime, t)).join('');
         }
 
         const det = snap.alerts.find((a) => String(a.id) === String(selectedAlertId));
@@ -90,7 +95,7 @@
             document.getElementById('alert-det-title').textContent = det.title;
             document.getElementById('alert-det-msg').textContent = det.message;
             document.getElementById('alert-det-meta').textContent =
-                `ID: ${det.id} · Time: ${detTime}${det.resolved ? ' · Resolved: ' + detRes : ''} · Severity: ${det.level.toUpperCase()} · Hardware: ${det.relatedHardware} · Mission: ${det.relatedMission}`;
+                `${detTime}${det.resolved ? ` · ${t('alerts.statusResolved', {}, 'Resolved')} ${detRes}` : ''} · ${det.relatedHardware} · ${det.relatedMission}`;
         } else {
             detPanel.classList.add('hidden');
         }

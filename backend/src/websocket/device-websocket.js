@@ -48,11 +48,14 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
 
     wss.on('connection', async (ws, req, deviceId) => {
         ws.isAlive = true;
+        ws.isClosed = false;
         ws.deviceId = deviceId;
 
         const prevSocket = activeSockets.get(deviceId);
         if (prevSocket && prevSocket !== ws) {
             log.warn('Replacing existing connection for device', { deviceId });
+            prevSocket.isClosed = true;
+            activeSockets.delete(deviceId);
             try {
                 prevSocket.terminate();
             } catch (_) {}
@@ -65,7 +68,9 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
         });
 
         // Register WS handlers synchronously before awaiting MongoDB alert initialization,
-        // and serialize per-socket message handling so early frames never drop or race.
+        // and serialize per-socket message handling with bounded queue depth so bursts never leak.
+        let pendingFrames = 0;
+        const MAX_PENDING_FRAMES = 64;
         let socketQueue = Promise.resolve(telemetryService.markDeviceConnected(deviceId)).catch((err) => {
             log.warn('Failed during device connect initialization', { deviceId, error: err.message });
         });
@@ -75,7 +80,14 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
         });
 
         ws.on('message', (data, isBinary) => {
+            if (ws.isClosed || ws.readyState !== 1 || activeSockets.get(deviceId) !== ws) return;
+            if (pendingFrames >= MAX_PENDING_FRAMES) {
+                log.warn('Dropping excess burst frame while backend busy', { deviceId, pendingFrames });
+                return;
+            }
+            pendingFrames += 1;
             socketQueue = socketQueue.then(async () => {
+                if (ws.isClosed || ws.readyState !== 1 || activeSockets.get(deviceId) !== ws) return;
                 if (isBinary) {
                     sendJson(ws, { ack: { accepted: false, error: 'Binary frames are not supported; send JSON text frames.' } });
                     return;
@@ -119,10 +131,13 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
                 }
             }).catch((err) => {
                 log.warn('Device message processing error', { deviceId, error: err.message });
+            }).finally(() => {
+                pendingFrames = Math.max(0, pendingFrames - 1);
             });
         });
 
         ws.on('close', (code) => {
+            ws.isClosed = true;
             socketQueue = socketQueue.then(async () => {
                 if (activeSockets.get(deviceId) === ws) {
                     activeSockets.delete(deviceId);
@@ -134,12 +149,17 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
             });
         });
 
-        ws.on('error', async (err) => {
+        ws.on('error', (err) => {
+            ws.isClosed = true;
             log.warn('Device WebSocket error', { deviceId, error: err.message });
-            if (activeSockets.get(deviceId) === ws) {
-                activeSockets.delete(deviceId);
-                await telemetryService.markDeviceDisconnected(deviceId, `WS error: ${err.message}`);
-            }
+            socketQueue = socketQueue.then(async () => {
+                if (activeSockets.get(deviceId) === ws) {
+                    activeSockets.delete(deviceId);
+                    await telemetryService.markDeviceDisconnected(deviceId, `WS error: ${err.message}`);
+                }
+            }).catch((cleanupErr) => {
+                log.warn('Device error cleanup failure', { deviceId, error: cleanupErr.message });
+            });
         });
 
         await socketQueue;
@@ -180,12 +200,31 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
     async function closeAll() {
         clearInterval(heartbeatTimer);
         for (const ws of activeSockets.values()) {
+            ws.isClosed = true;
             try {
                 ws.close(1001, 'Server shutting down');
             } catch (_) {}
         }
         activeSockets.clear();
-        await new Promise((resolve) => wss.close(resolve));
+        await new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(forceCloseTimer);
+                resolve();
+            };
+            const forceCloseTimer = setTimeout(() => {
+                for (const client of wss.clients) {
+                    try {
+                        client.terminate();
+                    } catch (_) {}
+                }
+                finish();
+            }, 1500);
+            if (forceCloseTimer.unref) forceCloseTimer.unref();
+            wss.close(finish);
+        });
     }
 
     return {

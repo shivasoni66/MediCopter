@@ -5,58 +5,65 @@
     'use strict';
 
     function renderDashboardPage(snap) {
-        const { escapeHtml, formatLocalTime, fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
+        const { escapeHtml, formatLocalTime, fmtAlt, fmtSpeed, t, translateStatus } = global.MedicopterUIHelpers;
         const u = snap.settings.units;
 
-        const armedTxt = snap.armed === true ? 'ARMED' : snap.armed === false ? 'DISARMED' : 'N/A';
-        document.getElementById('dash-stage').textContent = snap.flightStageLabel || 'Waiting for Pixhawk';
-        document.getElementById('dash-mode').textContent = snap.hasHeartbeat
-            ? `${snap.flightMode} · ${armedTxt} · ${snap.backendHost || snap.esp32Ip}`
-            : `SIO:${snap.socketStatusLabel || 'DISCONNECTED'} · Dev:${snap.deviceConnectionStatus || 'Disconnected'}`;
+        const armedTxt = snap.armed === true
+            ? t('status.armed', {}, 'Armed')
+            : snap.armed === false
+                ? t('status.disarmed', {}, 'Disarmed')
+                : 'N/A';
 
-        // Battery % and Voltage rendered independently without inventing voltage from %
-        document.getElementById('dash-batt-pct').textContent = typeof snap.batteryPct === 'number' ? `${snap.batteryPct}%` : 'N/A';
+        document.getElementById('dash-stage').textContent =
+            translateStatus(snap.flightStageLabel || 'Waiting') || 'Waiting';
+
+        document.getElementById('dash-mode').textContent = snap.hasHeartbeat
+            ? `${snap.flightMode} · ${armedTxt}`
+            : translateStatus(snap.deviceConnectionStatus || 'Offline');
+
+        document.getElementById('dash-batt-pct').textContent =
+            typeof snap.batteryPct === 'number' ? `${snap.batteryPct}%` : 'N/A';
+
         const battVoltEl = document.getElementById('dash-batt-volt');
         if (snap.voltageStatus === 'valid' && typeof snap.voltage === 'number') {
-            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · Verified (${snap.voltageSource || 'MAVLink'})`;
-            battVoltEl.className = 'text-[12px] font-mono text-[#16A34A]';
+            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · ${t('kpi.battVerified', {}, 'Verified')}`;
+            battVoltEl.className = 'text-[12px] mc-mono-num font-medium text-[#16A34A]';
         } else if (snap.voltageStatus === 'unverified' && typeof snap.voltage === 'number') {
-            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · Battery State Unverified`;
-            battVoltEl.className = 'text-[12px] font-mono font-semibold text-[#D97706]';
+            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · ${t('status.unverified', {}, 'Unverified')}`;
+            battVoltEl.className = 'text-[12px] mc-mono-num font-semibold text-[#D97706]';
         } else if (snap.voltageStatus === 'invalid') {
-            battVoltEl.textContent = `Invalid Reading (${snap.voltageRawRejected ?? 'Low'} V)`;
-            battVoltEl.className = 'text-[12px] font-mono font-semibold text-[#DC2626]';
+            battVoltEl.textContent = `${t('status.invalid', {}, 'Invalid')} (${snap.voltageRawRejected ?? 'Low'} V)`;
+            battVoltEl.className = 'text-[12px] mc-mono-num font-semibold text-[#DC2626]';
         } else {
-            battVoltEl.textContent = 'Voltage N/A';
-            battVoltEl.className = 'text-[12px] font-mono text-[#64748B]';
+            battVoltEl.textContent = t('status.unavailable', {}, 'Unavailable');
+            battVoltEl.className = 'text-[12px] text-[#64748B]';
         }
 
-        // Canonical Altitude MSL + exact telemetry source label (never mislabel EKF/GPS as barometric)
         document.getElementById('dash-alt').textContent = fmtAlt(snap.altitude, u);
         const altSrcEl = document.getElementById('dash-alt-source');
         if (altSrcEl) {
-            altSrcEl.textContent = snap.altitude !== null ? `Source: ${snap.altitudeSource}` : 'No Altitude Telemetry';
+            altSrcEl.textContent = `AGL: ${fmtAlt(snap.agl, u)}`;
         }
 
         document.getElementById('dash-spd').textContent = fmtSpeed(snap.groundSpeed, u);
         document.getElementById('dash-coords').textContent = snap.isLiveGps
             ? `${snap.lat.toFixed(5)}, ${snap.lng.toFixed(5)}`
-            : snap.gpsFix || 'No Fix';
+            : translateStatus(snap.gpsFix || 'No Fix');
 
         const satsEl = document.getElementById('dash-sats');
         const q = snap.gpsQuality;
         if (typeof snap.satellites === 'number') {
-            const hdopTxt = typeof snap.hdop === 'number' ? ` · HDOP ${snap.hdop.toFixed(2)}` : '';
-            satsEl.textContent = `${snap.gpsFix} · ${snap.satellites} sats${hdopTxt} (${q.qualityLabel})`;
+            const qualTxt = translateStatus(q.qualityLabel);
+            satsEl.textContent = `${snap.gpsFix} · ${snap.satellites} sats · ${qualTxt}`;
             satsEl.className =
                 q.qualityLevel === 'good'
-                    ? 'text-[12px] text-[#16A34A] font-medium mt-2 whitespace-nowrap truncate'
+                    ? 'mc-supporting text-[#16A34A] font-medium truncate'
                     : q.qualityLevel === 'poor' || q.qualityLevel === 'moderate'
-                    ? 'text-[12px] text-[#D97706] font-medium mt-2 whitespace-nowrap truncate'
-                    : 'text-[12px] text-[#64748B] font-medium mt-2 whitespace-nowrap truncate';
+                        ? 'mc-supporting text-[#D97706] font-medium truncate'
+                        : 'mc-supporting truncate';
         } else {
-            satsEl.textContent = 'Sats: N/A';
-            satsEl.className = 'text-[12px] text-[#64748B] font-medium mt-2 whitespace-nowrap';
+            satsEl.textContent = translateStatus('No Fix');
+            satsEl.className = 'mc-supporting truncate';
         }
 
         const m = snap.activeMission;
@@ -65,31 +72,21 @@
             document.getElementById('dash-mission-dest').textContent = m.destinationName;
             document.getElementById('dash-mission-payload').textContent =
                 snap.payloadStatus !== 'Not Reported' ? snap.payloadStatus : m.payloadName;
-            const autoBlocker = q.qualityLevel !== 'good'
-                ? q.qualityLabel
-                : snap.voltageStatus === 'invalid'
-                    ? 'Invalid Battery'
-                    : snap.voltageStatus === 'unverified'
-                        ? 'Battery Unverified'
-                        : !snap.hasHeartbeat
-                            ? 'No Heartbeat'
-                            : 'Check Hardware';
             document.getElementById('dash-mission-progress').textContent = snap.health.telemetry.autonomousReady
-                ? 'Telemetry Only (Execution Disabled)'
-                : `Blocked (${autoBlocker})`;
+                ? 'Telemetry Only'
+                : 'Readiness Blocked';
             document.getElementById('dash-mission-bar').style.width = '0%';
         } else {
-            document.getElementById('dash-mission-code').textContent = 'No active mission';
+            document.getElementById('dash-mission-code').textContent = t('dash.noActiveMission', {}, 'No active mission');
             document.getElementById('dash-mission-dest').textContent =
                 snap.target && snap.target.isTemporary
-                    ? `Temp Pin (Not Saved): ${snap.target.name}`
-                    : snap.target
                     ? snap.target.name
-                    : 'N/A';
-            document.getElementById('dash-mission-payload').textContent = snap.payloadStatus || 'Not Reported';
-            document.getElementById('dash-mission-progress').textContent = snap.health.telemetry.autonomousReady
-                ? 'Telemetry Only (FlySky FS-i6S)'
-                : 'Auto Readiness Blocked';
+                    : snap.target
+                        ? snap.target.name
+                        : 'N/A';
+            document.getElementById('dash-mission-payload').textContent =
+                translateStatus(snap.payloadStatus || 'Not Reported');
+            document.getElementById('dash-mission-progress').textContent = 'Telemetry Only';
             document.getElementById('dash-mission-bar').style.width = '0%';
         }
 
@@ -102,10 +99,11 @@
                 const warn = !crit && (Boolean(c.warning) || c.status === 'Unverified' || c.status === 'Waiting for Data' || c.status === 'Stale' || c.status === 'No Fix');
                 const dotCls = ok ? 'bg-[#16A34A]' : neutral ? 'bg-[#64748B]' : warn ? 'bg-[#D97706]' : 'bg-[#DC2626]';
                 const txtCls = ok ? 'text-[#16A34A]' : neutral ? 'text-[#64748B]' : warn ? 'text-[#D97706]' : 'text-[#DC2626]';
-                const label = c.status === 'Connected' && c.warning ? 'Warning' : c.status;
-                return `<div class="flex items-center justify-between py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
-                    <span class="font-medium text-[#1E293B] truncate pr-2">${escapeHtml(c.name)}</span>
-                    <span class="inline-flex items-center gap-1.5 font-semibold shrink-0 ${txtCls}">
+                const rawLabel = c.status === 'Connected' && c.warning ? 'Warning' : c.status;
+                const label = translateStatus(rawLabel) || rawLabel;
+                return `<div class="flex items-center justify-between py-2 px-3 rounded-[8px] mc-subtile text-[13px] gap-2">
+                    <span class="font-medium truncate" style="color: var(--text-primary)">${escapeHtml(c.name)}</span>
+                    <span class="inline-flex items-center gap-1.5 font-medium shrink-0 whitespace-nowrap ${txtCls}">
                         <span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span>${escapeHtml(label)}
                     </span>
                 </div>`;
@@ -117,9 +115,9 @@
         const resolvedCount = snap.alerts.length - activeAlerts.length;
         if (!activeAlerts.length) {
             const histNote = resolvedCount > 0
-                ? `<div class="text-[12px] text-[#64748B] mt-1">${resolvedCount} resolved event${resolvedCount === 1 ? '' : 's'} in Alerts History</div>`
+                ? `<div class="text-[12px] mt-1" style="color: var(--text-muted)">${resolvedCount} ${t('alerts.statusResolved', {}, 'Resolved')}</div>`
                 : '';
-            alertsEl.innerHTML = `<div class="py-4 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B] text-center">No active alerts.${histNote}</div>`;
+            alertsEl.innerHTML = `<div class="py-4 px-3 rounded-[8px] mc-subtile text-[13px] text-center" style="color: var(--text-muted)">${escapeHtml(t('dash.noActiveAlerts', {}, 'No active alerts.'))}${histNote}</div>`;
         } else {
             alertsEl.innerHTML = activeAlerts
                 .slice(0, 3)
@@ -127,17 +125,17 @@
                     const dot = a.level === 'critical'
                         ? 'bg-[#DC2626]'
                         : a.level === 'warning'
-                        ? 'bg-[#D97706]'
-                        : 'bg-[#2563EB]';
+                            ? 'bg-[#D97706]'
+                            : 'bg-[#2563EB]';
                     const timeStr = formatLocalTime(a.createdAt || a.time);
-                    return `<div class="flex items-start gap-2.5 py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
+                    return `<div class="flex items-start gap-2.5 py-2 px-3 rounded-[8px] mc-subtile text-[13px]">
                         <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
                         <div class="min-w-0 flex-1">
                             <div class="flex justify-between gap-2">
-                                <span class="font-semibold text-[#1E293B] truncate">${escapeHtml(a.title)}</span>
-                                <span class="font-mono text-[12px] text-[#64748B] shrink-0">${escapeHtml(timeStr)}</span>
+                                <span class="font-semibold truncate" style="color: var(--text-primary)">${escapeHtml(a.title)}</span>
+                                <span class="mc-mono-num text-[12px] shrink-0" style="color: var(--text-muted)">${escapeHtml(timeStr)}</span>
                             </div>
-                            <p class="text-[12px] text-[#64748B] truncate mt-0.5">${escapeHtml(a.message)}</p>
+                            <p class="text-[12px] truncate mt-0.5" style="color: var(--text-muted)">${escapeHtml(a.message)}</p>
                         </div>
                     </div>`;
                 })

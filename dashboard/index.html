@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light" data-density="comfortable">
 
 <head>
     <meta charset="utf-8" />
@@ -8,25 +8,45 @@
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
     <title>MEDICOPTER – Medical Drone Ground Control</title>
-    <link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg?v=20261203-5" />
+    <link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg?v=20261204-1" />
+    <script>
+        (function () {
+            try {
+                var raw = localStorage.getItem('medicopter_profile_prefs_v1');
+                var prefs = raw ? JSON.parse(raw) : {};
+                var themePref = prefs.theme === 'dark' || prefs.theme === 'system' ? prefs.theme : 'light';
+                var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                var resolved = themePref === 'system' ? (prefersDark ? 'dark' : 'light') : themePref;
+                var density = prefs.density === 'compact' ? 'compact' : 'comfortable';
+                var lang = prefs.language === 'hi' ? 'hi' : 'en';
+                var root = document.documentElement;
+                root.setAttribute('data-theme', resolved);
+                root.setAttribute('data-density', density);
+                root.setAttribute('lang', lang);
+                if (resolved === 'dark') root.classList.add('dark');
+                else root.classList.remove('dark');
+            } catch (_) {}
+        })();
+    </script>
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Noto+Sans+Devanagari:wght@400;500;600;700&amp;display=swap"
         rel="stylesheet" />
     <link
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap"
         rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261203-4" />
+    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261204-1" />
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <script>
         tailwind.config = {
+            darkMode: 'class',
             theme: {
                 extend: {
                     fontFamily: {
-                        sans: ['Inter', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'monospace'],
+                        sans: ['Inter', 'Noto Sans Devanagari', 'system-ui', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
                     }
                 }
             }
@@ -34,1231 +54,1195 @@
     </script>
 </head>
 
-<body class="bg-[#F8FAFC] text-[#1E293B] font-sans antialiased selection:bg-[#DBEAFE] selection:text-[#1E293B]">
+<body class="font-sans antialiased selection:bg-[#DBEAFE] selection:text-[#0F172A]">
     <!-- MOBILE SIDEBAR BACKDROP -->
-    <div id="sidebar-backdrop" class="fixed inset-0 bg-[#0F172A]/40 z-40 hidden md:hidden"></div>
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-[#0F172A]/45 z-40 hidden md:hidden backdrop-blur-[1px]"></div>
 
-    <!-- SIDEBAR (8 APPLICATION PAGES) -->
+    <!-- SIDEBAR (8 APPLICATION PAGES + PROFILE FOOTER) -->
     <aside id="sidebar"
-        class="fixed left-0 top-0 h-full w-60 bg-white border-r border-[#E2E8F0] z-50 flex flex-col justify-between select-none -translate-x-full md:translate-x-0 transition-transform duration-150">
-        <div class="flex flex-col">
-            <div class="h-16 px-4 flex items-center justify-between border-b border-[#E2E8F0]">
-                <div class="flex items-center gap-3">
-                    <img src="./assets/images/medicopter-icon.svg?v=20261203-5" alt="MEDICOPTER logo"
+        class="mc-sidebar fixed left-0 top-0 h-full w-60 border-r z-50 flex flex-col justify-between select-none -translate-x-full md:translate-x-0 transition-transform duration-150">
+        <div class="flex flex-col min-h-0 flex-1 overflow-y-auto">
+            <div class="h-16 px-4 flex items-center justify-between mc-border-b shrink-0">
+                <div class="flex items-center gap-3 min-w-0">
+                    <img src="./assets/images/medicopter-icon.svg?v=20261204-1" alt="MEDICOPTER logo"
                         class="w-9 h-9 shrink-0 rounded-[8px] object-contain select-none" draggable="false" />
-                    <div class="flex flex-col">
-                        <span
-                            class="text-[15px] font-semibold tracking-tight text-[#1E293B] leading-tight">MEDICOPTER</span>
-                        <span class="text-[12px] text-[#64748B]">Flight Control v2.4</span>
-                    </div>
+                    <span class="text-[16px] font-semibold tracking-tight truncate" style="color: var(--text-primary)">MEDICOPTER</span>
                 </div>
-                <button id="close-sidebar-btn" type="button" title="Close Navigation"
-                    class="md:hidden w-8 h-8 rounded-[8px] text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] flex items-center justify-center">
+                <button id="close-sidebar-btn" type="button"
+                    class="md:hidden h-9 w-9 inline-flex items-center justify-center rounded-[8px] mc-nav-item shrink-0"
+                    aria-label="Close sidebar">
                     <span class="material-symbols-outlined text-[20px]">close</span>
                 </button>
             </div>
 
-            <nav class="flex flex-col p-3 gap-1" id="sidebar-nav" aria-label="Main Navigation">
-                <button data-route="dashboard" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] bg-[#EFF6FF] text-[#2563EB] font-semibold transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#2563EB]">space_dashboard</span>
-                        <span class="text-[14px]">Dashboard</span>
-                    </span>
+            <nav class="p-3 space-y-1 flex-1" id="sidebar-nav">
+                <button type="button" data-route="dashboard"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">dashboard</span>
+                    <span class="truncate" data-i18n="nav.dashboard">Dashboard</span>
                 </button>
-                <button data-route="gps" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">explore</span>
-                        <span class="text-[14px]">GPS Tracking</span>
-                    </span>
+                <button type="button" data-route="gps"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">satellite_alt</span>
+                    <span class="truncate" data-i18n="nav.gps">GPS Tracking</span>
                 </button>
-                <button data-route="telemetry" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">speed</span>
-                        <span class="text-[14px]">Telemetry</span>
-                    </span>
+                <button type="button" data-route="telemetry"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">speed</span>
+                    <span class="truncate" data-i18n="nav.telemetry">Telemetry</span>
                 </button>
-                <button data-route="missions" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">flight_takeoff</span>
-                        <span class="text-[14px]">Mission Control</span>
-                    </span>
+                <button type="button" data-route="missions"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">flight_takeoff</span>
+                    <span class="truncate" data-i18n="nav.missions">Mission Control</span>
                 </button>
-                <button data-route="hardware" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">memory</span>
-                        <span class="text-[14px]">Hardware Status</span>
-                    </span>
+                <button type="button" data-route="hardware"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">memory</span>
+                    <span class="truncate" data-i18n="nav.hardware">Hardware Status</span>
                 </button>
-                <button data-route="history" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">history</span>
-                        <span class="text-[14px]">Flight History</span>
-                    </span>
+                <button type="button" data-route="history"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">history</span>
+                    <span class="truncate" data-i18n="nav.history">Flight History</span>
                 </button>
-                <button data-route="alerts" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">notifications</span>
-                        <span class="text-[14px]">Alerts</span>
+                <button type="button" data-route="alerts"
+                    class="nav-item mc-nav-item flex items-center justify-between gap-2 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="flex items-center gap-3 min-w-0">
+                        <span class="material-symbols-outlined text-[20px] shrink-0">notifications</span>
+                        <span class="truncate" data-i18n="nav.alerts">Alerts</span>
                     </span>
                     <span id="sidebar-alerts-badge"
-                        class="hidden px-1.5 py-0.5 rounded-full bg-[#DC2626] text-white text-[11px] font-semibold">0</span>
+                        class="hidden mc-mono-num px-1.5 py-0.5 text-[11px] font-semibold rounded-full bg-[#FEF2F2] text-[#DC2626] shrink-0">0</span>
                 </button>
-                <button data-route="settings" type="button"
-                    class="nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full">
-                    <span class="flex items-center gap-3">
-                        <span class="material-symbols-outlined text-[20px] text-[#64748B]">tune</span>
-                        <span class="text-[14px]">Settings</span>
-                    </span>
+                <button type="button" data-route="settings"
+                    class="nav-item mc-nav-item flex items-center gap-3 h-10 px-3 rounded-[8px] text-[14px] font-medium w-full text-left">
+                    <span class="material-symbols-outlined text-[20px] shrink-0">settings</span>
+                    <span class="truncate" data-i18n="nav.settings">Settings</span>
                 </button>
             </nav>
         </div>
 
-        <div class="p-3 m-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px]">
-            <div class="flex items-center justify-between mb-1">
-                <span class="text-[12px] font-medium text-[#64748B]">Ground Station</span>
-                <span class="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#16A34A]">
-                    <span class="w-2 h-2 rounded-full bg-[#16A34A]"></span> Live Client
-                </span>
-            </div>
-            <p class="text-[13px] text-[#1E293B] font-medium">Anveshna Medical GCS</p>
-            <p id="sidebar-rate" class="text-[12px] font-mono text-[#64748B] mt-0.5">Packets Rx: 0 · N/A</p>
+        <!-- PROFILE & PREFERENCES FOOTER -->
+        <div class="p-3 mc-border-t shrink-0">
+            <button id="profile-trigger-btn" type="button"
+                class="w-full p-2.5 rounded-[10px] mc-subtile hover:brightness-95 transition-all flex items-center justify-between gap-2.5 text-left"
+                data-i18n-title="profile.openTooltip" title="Operator Profile & Preferences">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <div id="profile-avatar-initials"
+                        class="w-9 h-9 rounded-full bg-[#2563EB] text-white text-[13px] font-semibold flex items-center justify-center shrink-0 tracking-tight">
+                        OP
+                    </div>
+                    <div class="min-w-0">
+                        <p id="profile-display-name" class="text-[13px] font-semibold truncate"
+                            style="color: var(--text-primary)">Operator</p>
+                        <p id="profile-display-role" class="text-[11px] truncate" style="color: var(--text-muted)">
+                            Ground Control
+                        </p>
+                    </div>
+                </div>
+                <span class="material-symbols-outlined text-[18px] shrink-0" style="color: var(--text-muted)">tune</span>
+            </button>
         </div>
     </aside>
 
-    <!-- MAIN WRAPPER -->
-    <div class="md:pl-60 min-h-screen bg-[#F8FAFC]">
+    <!-- MAIN CONTENT -->
+    <div class="md:pl-60 min-h-screen flex flex-col">
         <!-- GLOBAL HEADER -->
-        <header
-            class="sticky top-0 z-30 min-h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex items-center gap-3">
-                <button id="open-sidebar-btn" type="button" title="Open Navigation"
-                    class="md:hidden w-9 h-9 rounded-[8px] border border-[#E2E8F0] text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] flex items-center justify-center">
+        <header class="mc-header h-16 border-b px-4 sm:px-6 flex items-center justify-between gap-3 sticky top-0 z-30">
+            <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <button id="open-sidebar-btn" type="button"
+                    class="md:hidden h-9 w-9 inline-flex items-center justify-center rounded-[8px] mc-btn-secondary shrink-0"
+                    aria-label="Open navigation">
                     <span class="material-symbols-outlined text-[20px]">menu</span>
                 </button>
-                <div class="flex items-center gap-2.5 flex-wrap">
-                    <span id="hdr-drone-title"
-                        class="text-[16px] font-semibold text-[#1E293B] tracking-tight">MEDICOPTER</span>
+                <div class="flex items-center gap-2 min-w-0">
+                    <span id="hdr-drone-title" class="text-[15px] font-semibold tracking-tight truncate" style="color: var(--text-primary)">MEDICOPTER</span>
                     <span id="hdr-drone-id"
-                        class="px-2 py-0.5 rounded-[6px] bg-[#F8FAFC] text-[#64748B] text-[12px] font-mono font-medium border border-[#E2E8F0]">MEDICOPTER-01</span>
+                        class="mc-mono-num text-[11px] font-medium px-2 py-0.5 rounded-[6px] mc-subtile shrink-0"
+                        style="color: var(--text-muted)">MEDICOPTER-01</span>
                 </div>
             </div>
 
-            <div class="flex items-center gap-2 flex-wrap">
-                <div class="flex items-center gap-2">
-                    <div id="hdr-conn-badge"
-                        class="inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[12px] font-semibold whitespace-nowrap">
-                        <span class="w-2 h-2 rounded-full bg-current"></span>
-                        <span id="hdr-conn-text">DISCONNECTED</span>
-                    </div>
-                    <span id="hdr-hw-meta"
-                        class="hidden xl:inline-flex items-center h-8 px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[12px] font-mono text-[#64748B] whitespace-nowrap">
-                        Not Configured · WS:CLOSED · RSSI:N/A · N/A
-                    </span>
-                </div>
+            <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+                <span id="hdr-conn-badge" class="mc-pill mc-pill-neutral">
+                    <span class="w-2 h-2 rounded-full bg-[#64748B] shrink-0"></span>
+                    <span id="hdr-conn-text" data-i18n="status.offline">Offline</span>
+                </span>
 
-                <div
-                    class="hidden lg:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-medium whitespace-nowrap">
-                    <span class="material-symbols-outlined text-[16px] text-[#2563EB]">satellite_alt</span>
-                    <span id="hdr-gps-text">GPS: No Fix</span>
-                </div>
-
-                <button id="btn-alerts-shortcut" type="button" title="Notifications &amp; Alerts"
-                    class="relative w-8 h-8 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B] hover:text-[#1E293B] flex items-center justify-center transition-colors">
-                    <span class="material-symbols-outlined text-[18px]">notifications</span>
+                <button id="btn-alerts-shortcut" type="button"
+                    class="relative h-9 w-9 inline-flex items-center justify-center rounded-[8px] mc-btn-secondary shrink-0"
+                    aria-label="Open Alerts">
+                    <span class="material-symbols-outlined text-[20px]">notifications</span>
                     <span id="alerts-badge"
-                        class="hidden absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-semibold flex items-center justify-center">0</span>
+                        class="hidden mc-mono-num absolute -top-1 -right-1 px-1.5 min-w-[18px] h-[18px] rounded-full bg-[#DC2626] text-white text-[10px] font-semibold inline-flex items-center justify-center">0</span>
                 </button>
 
                 <button id="open-rtl-modal-btn" type="button"
-                    title="Manual Flight Control — Use FlySky FS-i6S (Browser Commands Disabled)"
-                    class="inline-flex items-center gap-1.5 h-8 px-3 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A] rounded-[8px] text-[12px] font-semibold transition-all whitespace-nowrap">
-                    <span class="material-symbols-outlined text-[16px]">lock</span>
-                    <span>Manual Control · FlySky FS-i6S</span>
+                    class="h-9 px-3 rounded-[8px] bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[13px] font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0">
+                    <span class="material-symbols-outlined text-[18px] shrink-0">emergency_home</span>
+                    <span class="hidden sm:inline" data-i18n="header.emergencyRtl">Emergency RTL</span>
+                    <span class="sm:hidden" data-i18n="header.rtlShort">RTL</span>
                 </button>
             </div>
         </header>
 
-        <!-- MAIN PAGE CONTAINER -->
-        <main class="p-4 sm:p-6 max-w-[1600px] mx-auto flex flex-col gap-6">
-
-            <!-- OPERATOR AUTHENTICATION NOTICE (VISIBLE WHEN BACKEND REQUIRES SIGN-IN) -->
-            <div id="auth-required-banner"
-                class="hidden p-3.5 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] flex flex-wrap items-center justify-between gap-3">
-                <div class="flex items-center gap-2.5 text-[13px] font-medium">
-                    <span class="material-symbols-outlined text-[20px] text-[#D97706]">lock</span>
-                    <span id="auth-required-banner-text">Operator authentication is required by the backend to stream
-                        live Socket.IO telemetry. Sign in under Settings with your OPERATOR_TOKEN.</span>
-                </div>
-                <button id="btn-banner-goto-settings" type="button"
-                    class="h-8 px-3 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[12px] font-semibold transition-colors">Sign
-                    In in Settings</button>
+        <!-- AUTH SESSION REQUIRED BANNER (hidden automatically once operator signs in) -->
+        <div id="auth-required-banner"
+            class="hidden border-b px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5 bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] text-[13px] font-medium">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="material-symbols-outlined text-[18px] shrink-0">lock</span>
+                <span id="auth-required-banner-text" data-i18n="auth.banner">Sign in on the Settings page to view live hardware telemetry and saved records.</span>
             </div>
+            <button type="button" id="btn-banner-goto-settings"
+                class="h-8 px-3 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                data-i18n="auth.openSettings">Open Settings</button>
+        </div>
 
-            <!-- SHARED SINGLE LEAFLET MAP CARD -->
-            <div class="hidden">
-                <div id="shared-map-card"
-                    class="bg-white border border-[#E2E8F0] rounded-[8px] overflow-hidden flex flex-col">
+        <main class="flex-1 mc-main max-w-[1600px] w-full mx-auto">
+            <!-- SHARED LEAFLET MAP CARD (moved dynamically between Dashboard and GPS page) -->
+            <section id="shared-map-card" class="mc-card overflow-hidden">
+                <div class="px-4 py-3 mc-border-b flex flex-wrap items-center justify-between gap-2.5">
+                    <div class="flex flex-wrap items-center gap-2 min-w-0">
+                        <h2 id="map-card-title" class="mc-section-title" data-i18n="map.satelliteTitle">Satellite Map</h2>
+                        <select id="map-mission-select"
+                            class="h-9 rounded-[8px] mc-input px-2.5 text-[13px] max-w-[200px]">
+                            <option value="" data-i18n="map.noTarget">No Target Selected</option>
+                        </select>
+                        <button type="button" id="btn-clear-target"
+                            class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium whitespace-nowrap"
+                            data-i18n="map.clearTarget">Clear Target</button>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button type="button" id="btn-set-target"
+                            class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <span class="material-symbols-outlined text-[16px] text-[#DC2626] shrink-0">location_on</span>
+                            <span data-i18n="map.setTarget">Set Target</span>
+                        </button>
+                        <button type="button" id="btn-follow-drone"
+                            class="h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors">
+                            <span class="material-symbols-outlined text-[16px] shrink-0">my_location</span>
+                            <span data-i18n="map.follow">Follow</span>
+                        </button>
+                        <div class="flex items-center rounded-[8px] p-0.5 gap-0.5 mc-subtile">
+                            <button type="button" id="toggle-layer-route"
+                                class="h-8 px-2.5 rounded-[6px] text-[12px] font-medium bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] whitespace-nowrap"
+                                data-i18n="map.route">Route</button>
+                            <button type="button" id="toggle-layer-trail"
+                                class="h-8 px-2.5 rounded-[6px] text-[12px] font-medium bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] whitespace-nowrap"
+                                data-i18n="map.trail">Trail</button>
+                            <button type="button" id="toggle-layer-corridor"
+                                class="h-8 px-2.5 rounded-[6px] text-[12px] font-medium bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] whitespace-nowrap"
+                                data-i18n="map.geofence">Geofence</button>
+                        </div>
+                        <div class="flex items-center rounded-[8px] p-0.5 gap-0.5 mc-subtile">
+                            <button type="button" id="toggle-sat"
+                                class="h-8 px-2.5 rounded-[6px] text-[12px] font-semibold bg-white text-[#1E293B] border border-[#E2E8F0] whitespace-nowrap"
+                                data-i18n="map.satellite">Satellite</button>
+                            <button type="button" id="toggle-std"
+                                class="h-8 px-2.5 rounded-[6px] text-[12px] font-medium text-[#64748B] whitespace-nowrap"
+                                data-i18n="map.standard">Standard</button>
+                        </div>
+                        <div class="flex items-center gap-1">
+                            <button type="button" id="btn-center-drone"
+                                class="h-9 px-2.5 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] hover:brightness-95 text-[#2563EB] text-[12px] font-medium inline-flex items-center gap-1 whitespace-nowrap">
+                                <span class="material-symbols-outlined text-[16px] shrink-0">center_focus_strong</span>
+                                <span data-i18n="map.center">Center</span>
+                            </button>
+                            <button type="button" id="btn-zoom-in"
+                                class="h-9 w-9 rounded-[8px] mc-btn-secondary inline-flex items-center justify-center"
+                                aria-label="Zoom in">
+                                <span class="material-symbols-outlined text-[18px]">add</span>
+                            </button>
+                            <button type="button" id="btn-zoom-out"
+                                class="h-9 w-9 rounded-[8px] mc-btn-secondary inline-flex items-center justify-center"
+                                aria-label="Zoom out">
+                                <span class="material-symbols-outlined text-[18px]">remove</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Map Interactive Mode & Geofence Advisories -->
+                <div id="set-target-banner"
+                    class="hidden px-4 py-2 mc-border-b text-[12px] font-medium bg-[#FEF2F2] text-[#DC2626] flex items-center justify-between gap-2">
+                    <span data-i18n="map.clickTarget">Click anywhere on the map to place a destination target pin.</span>
+                </div>
+                <div id="geofence-advisory-banner"
+                    class="hidden px-4 py-2 mc-border-b text-[12px] font-medium flex flex-wrap items-center justify-between gap-2">
+                </div>
+
+                <div id="map-viewport" class="relative w-full h-[380px] sm:h-[420px]">
+                    <div id="leaflet-map" class="w-full h-full z-10"></div>
+
+                    <div id="map-status-banner" class="hidden"></div>
+                    <div id="map-tile-loading"
+                        class="hidden absolute top-3 right-3 z-[450] px-2.5 py-1 rounded-[6px] bg-[#0F172A]/80 text-white text-[11px] font-medium pointer-events-none">
+                        Loading map tiles...
+                    </div>
+                    <div id="map-tile-error"
+                        class="hidden absolute top-12 right-3 z-[450] px-2.5 py-1 rounded-[6px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[11px] font-medium pointer-events-none">
+                        Tile server fallback active
+                    </div>
+
                     <div
-                        class="px-4 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 bg-white">
-                        <div class="flex items-center gap-2.5 flex-wrap">
-                            <span class="font-semibold text-[#1E293B] text-[15px]">Satellite Map</span>
-                            <select id="map-mission-select" aria-label="Select Operator Destination"
-                                title="Select Operator Target"
-                                class="h-9 rounded-[8px] border-[#E2E8F0] bg-[#F8FAFC] text-[13px] font-medium text-[#1E293B] pl-3 pr-8 focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                <option value="">No Target Selected</option>
-                            </select>
-                            <button id="btn-clear-target" type="button" title="Clear map target pin"
-                                class="h-9 px-2.5 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#1E293B] text-[12px] font-medium transition-colors">
-                                Clear Target
-                            </button>
+                        class="absolute left-3 right-3 bottom-7 z-[400] px-3.5 py-2 rounded-[8px] bg-[#0F172A]/88 backdrop-blur-sm border border-white/15 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[12px] text-white pointer-events-none">
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.lat">Lat</span><strong id="map-lat" class="mc-mono-num">N/A</strong></span>
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.lng">Lng</span><strong id="map-lng" class="mc-mono-num">N/A</strong></span>
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.fix">Fix</span><strong id="map-fix" class="font-medium">No Fix</strong></span>
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.geofenceShort">Geofence</span><strong id="map-hud-geofence" class="font-medium mc-mono-num">Not Set</strong></span>
                         </div>
-
-                        <div class="flex items-center gap-2 flex-wrap">
-                            <button id="btn-set-target" type="button"
-                                title="Click on map to set operator delivery target"
-                                class="h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors">
-                                <span
-                                    class="material-symbols-outlined text-[16px] text-[#DC2626]">add_location_alt</span>
-                                <span>Set Target</span>
-                            </button>
-
-                            <button id="btn-follow-drone" type="button" title="Keep map centered on live aircraft GPS"
-                                class="h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors">
-                                <span class="material-symbols-outlined text-[16px]">gps_fixed</span>
-                                <span>Follow</span>
-                            </button>
-
-                            <div class="inline-flex items-center gap-1">
-                                <button id="toggle-layer-route" type="button" title="Show/hide configured route"
-                                    class="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors">Route</button>
-                                <button id="toggle-layer-trail" type="button" title="Show/hide live GPS trail"
-                                    class="h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium transition-colors">Trail</button>
-                                <button id="toggle-layer-corridor" type="button"
-                                    title="Show/hide configured geofence boundary"
-                                    class="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors">Geofence</button>
-                            </div>
-
-                            <div
-                                class="inline-flex p-0.5 bg-[#F8FAFC] rounded-[8px] border border-[#E2E8F0] text-[12px] font-medium">
-                                <button id="toggle-sat" type="button" title="Esri World Imagery Satellite"
-                                    class="h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0]">Satellite</button>
-                                <button id="toggle-std" type="button" title="CartoDB Positron Standard Map"
-                                    class="h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B]">Standard</button>
-                            </div>
-
-                            <div class="flex items-center gap-1 border-l border-[#E2E8F0] pl-2">
-                                <button id="btn-center-drone" type="button"
-                                    title="Center map on aircraft or configured home"
-                                    class="h-9 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] border border-[#BFDBFE] inline-flex items-center gap-1.5 text-[12px] font-semibold transition-colors">
-                                    <span class="material-symbols-outlined text-[16px]">my_location</span>
-                                    <span class="hidden sm:inline">Center</span>
-                                </button>
-                                <button id="btn-zoom-in" type="button" title="Zoom In"
-                                    class="w-9 h-9 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] flex items-center justify-center transition-colors">
-                                    <span class="material-symbols-outlined text-[18px]">add</span>
-                                </button>
-                                <button id="btn-zoom-out" type="button" title="Zoom Out"
-                                    class="w-9 h-9 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] flex items-center justify-center transition-colors">
-                                    <span class="material-symbols-outlined text-[18px]">remove</span>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div id="map-viewport" class="relative w-full bg-[#0F172A] select-none overflow-hidden"
-                        style="height: 420px;">
-                        <div id="leaflet-map" class="w-full h-full"></div>
-
-                        <div id="map-status-banner"
-                            class="hidden absolute top-3 left-3 z-[450] px-3 py-1.5 rounded-[8px] text-[12px] font-semibold">
-                        </div>
-
-                        <div id="map-tile-loading"
-                            class="hidden absolute top-3 right-3 z-[450] bg-[#0F172A]/85 text-white text-[12px] font-medium px-3 py-1.5 rounded-[8px]">
-                            Loading map tiles...
-                        </div>
-                        <div id="map-tile-error"
-                            class="hidden absolute top-3 right-3 z-[450] bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] text-[12px] font-semibold px-3 py-1.5 rounded-[8px]">
-                            Map tiles unavailable (check internet)
-                        </div>
-
-                        <div id="set-target-banner"
-                            class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-[450] bg-[#DC2626] text-white text-[12px] font-semibold px-3.5 py-1.5 rounded-[8px] flex items-center gap-2">
-                            <span class="material-symbols-outlined text-[16px]">touch_app</span>
-                            <span>Click map to place operator delivery target (Esc to cancel)</span>
-                        </div>
-
-                        <div
-                            class="absolute bottom-3 left-3 right-3 z-[450] bg-[#0F172A]/90 backdrop-blur-sm text-white rounded-[8px] px-4 py-2.5 text-[12px] flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 border border-white/10">
-                            <div class="flex items-center gap-4 flex-wrap">
-                                <span class="font-mono"><span class="text-[#94A3B8]">Lat</span> <strong id="map-lat"
-                                        class="font-semibold ml-1">N/A</strong></span>
-                                <span class="font-mono"><span class="text-[#94A3B8]">Lng</span> <strong id="map-lng"
-                                        class="font-semibold ml-1">N/A</strong></span>
-                                <span class="font-mono"><span class="text-[#94A3B8]">Fix</span> <strong id="map-fix"
-                                        class="font-semibold ml-1">No Fix</strong></span>
-                            </div>
-                            <div class="flex items-center gap-4 flex-wrap">
-                                <span class="font-mono"><span class="text-[#94A3B8]">Heading</span> <strong id="map-hdg"
-                                        class="font-semibold ml-1">N/A</strong></span>
-                                <span class="font-mono"><span class="text-[#94A3B8]">Updated</span> <strong
-                                        id="map-last-update" class="font-semibold ml-1">N/A</strong></span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- PAGE 1: DASHBOARD -->
-            <section id="page-dashboard" class="page-section flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Dashboard Overview
-                    </h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Real-time hardware telemetry, live GNSS status, and
-                        subsystem monitoring</p>
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-                    <div class="bg-white border border-[#E2E8F0] p-4 rounded-[8px] flex flex-col justify-between">
-                        <span class="text-[13px] font-medium text-[#64748B]">Flight Stage</span>
-                        <div id="dash-stage"
-                            class="text-[22px] font-semibold text-[#1E293B] mt-2 leading-snug truncate">Waiting for
-                            Pixhawk</div>
-                        <div id="dash-mode"
-                            class="text-[12px] font-mono text-[#2563EB] mt-2 whitespace-nowrap truncate">N/A</div>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] p-4 rounded-[8px] flex flex-col justify-between">
-                        <span class="text-[13px] font-medium text-[#64748B]">Battery</span>
-                        <div class="flex items-baseline gap-2 mt-2 whitespace-nowrap">
-                            <span id="dash-batt-pct"
-                                class="text-[28px] font-semibold font-mono text-[#1E293B] leading-none">N/A</span>
-                            <span id="dash-batt-volt" class="text-[12px] font-mono text-[#64748B]">Voltage N/A</span>
-                        </div>
-                        <div class="text-[12px] text-[#64748B] mt-2">Power Module</div>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] p-4 rounded-[8px] flex flex-col justify-between">
-                        <span class="text-[13px] font-medium text-[#64748B]">Altitude (MSL)</span>
-                        <div id="dash-alt"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] mt-2 leading-none whitespace-nowrap">
-                            N/A</div>
-                        <div id="dash-alt-source" class="text-[12px] text-[#64748B] mt-2 whitespace-nowrap truncate">No
-                            Altitude Telemetry</div>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] p-4 rounded-[8px] flex flex-col justify-between">
-                        <span class="text-[13px] font-medium text-[#64748B]">Ground Speed</span>
-                        <div id="dash-spd"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] mt-2 leading-none whitespace-nowrap">
-                            N/A</div>
-                        <div class="text-[12px] text-[#64748B] mt-2">GPS Velocity</div>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] p-4 rounded-[8px] flex flex-col justify-between">
-                        <span class="text-[13px] font-medium text-[#64748B]">GPS Position</span>
-                        <div id="dash-coords"
-                            class="text-[18px] font-semibold font-mono text-[#1E293B] mt-2 leading-snug whitespace-nowrap truncate">
-                            No Fix</div>
-                        <div id="dash-sats" class="text-[12px] text-[#64748B] font-medium mt-2 whitespace-nowrap">Sats:
-                            N/A</div>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <div class="lg:col-span-8 flex flex-col gap-3">
-                        <div id="dashboard-map-slot"></div>
-                        <div class="flex justify-end">
-                            <button type="button" data-goto="gps"
-                                class="h-9 px-3 rounded-[8px] text-[13px] font-semibold text-[#2563EB] hover:bg-[#EFF6FF] inline-flex items-center gap-1.5 transition-colors">
-                                <span>Open GPS Tracking</span>
-                                <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="lg:col-span-4 flex flex-col gap-4">
-                        <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                            <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
-                                <h2 class="text-[17px] font-semibold text-[#1E293B]">Active Mission</h2>
-                                <button type="button" data-goto="missions"
-                                    class="text-[13px] font-semibold text-[#2563EB] hover:underline">Manage →</button>
-                            </div>
-                            <div class="mt-3 flex flex-col gap-2 text-[13px]">
-                                <div class="flex justify-between gap-2"><span
-                                        class="text-[#64748B]">Status</span><strong id="dash-mission-code"
-                                        class="font-mono text-[#1E293B]">No active mission</strong></div>
-                                <div class="flex justify-between gap-2"><span class="text-[#64748B]">Details</span><span
-                                        id="dash-mission-dest"
-                                        class="font-medium text-[#1E293B] text-right truncate">N/A</span></div>
-                                <div class="flex justify-between gap-2"><span class="text-[#64748B]">Payload</span><span
-                                        id="dash-mission-payload" class="font-medium text-[#1E293B]">Not Reported</span>
-                                </div>
-                                <div class="pt-1.5">
-                                    <div class="flex justify-between text-[12px] mb-1.5"><span
-                                            class="text-[#64748B]">Progress</span><span id="dash-mission-progress"
-                                            class="font-semibold text-[#64748B]">N/A</span></div>
-                                    <div class="w-full bg-[#F1F5F9] h-2 rounded-full overflow-hidden">
-                                        <div id="dash-mission-bar"
-                                            class="bg-[#2563EB] h-full transition-all duration-300" style="width:0%">
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                            <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
-                                <h2 class="text-[17px] font-semibold text-[#1E293B]">Hardware Status</h2>
-                                <button type="button" data-goto="hardware"
-                                    class="text-[13px] font-semibold text-[#2563EB] hover:underline">All 8 →</button>
-                            </div>
-                            <div id="dash-hw-list" class="mt-3 flex flex-col gap-2"></div>
-                        </div>
-
-                        <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                            <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
-                                <h2 class="text-[17px] font-semibold text-[#1E293B]">Recent Alerts</h2>
-                                <button type="button" data-goto="alerts"
-                                    class="text-[13px] font-semibold text-[#2563EB] hover:underline">View All →</button>
-                            </div>
-                            <div id="dash-alerts-list" class="mt-3 flex flex-col gap-2"></div>
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.heading">Heading</span><strong id="map-hdg" class="mc-mono-num">N/A</strong></span>
+                            <span><span class="text-[#94A3B8] mr-1" data-i18n="map.updated">Updated</span><strong id="map-last-update" class="mc-mono-num">N/A</strong></span>
                         </div>
                     </div>
                 </div>
             </section>
 
-            <!-- PAGE 2: GPS TRACKING -->
-            <section id="page-gps" class="page-section hidden flex flex-col gap-6">
+            <!-- ==================== 1. DASHBOARD OVERVIEW ==================== -->
+            <section id="page-dashboard" class="space-y-5">
                 <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Live GPS Tracking
-                    </h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Real-time GNSS fix status, position quality diagnostics,
-                        and operator-configured waypoints</p>
+                    <h1 class="mc-page-title" data-i18n="page.dashboard.title">Dashboard Overview</h1>
+                    <p class="mc-page-subtitle" data-i18n="page.dashboard.subtitle">Live aircraft status, location, and subsystem readiness</p>
+                </div>
+
+                <!-- KPI Strip -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+                    <div class="mc-card mc-card-pad min-w-0 flex flex-col justify-between gap-2">
+                        <span class="mc-card-kicker" data-i18n="kpi.flightStage">Flight Stage</span>
+                        <p id="dash-stage" class="text-[20px] sm:text-[22px] font-semibold leading-snug break-words"
+                            style="color: var(--text-primary)">Waiting</p>
+                        <p id="dash-mode" class="mc-supporting truncate">Offline</p>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0 flex flex-col justify-between gap-2">
+                        <span class="mc-card-kicker" data-i18n="kpi.battery">Battery</span>
+                        <div class="flex items-baseline gap-2 min-w-0 flex-wrap">
+                            <p id="dash-batt-pct" class="mc-metric-val mc-mono-num">N/A</p>
+                            <span id="dash-batt-volt" class="text-[12px] mc-mono-num truncate" style="color: var(--text-muted)">N/A</span>
+                        </div>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0 flex flex-col justify-between gap-2">
+                        <span class="mc-card-kicker" data-i18n="kpi.altitude">Altitude (MSL)</span>
+                        <p id="dash-alt" class="mc-metric-val mc-mono-num">N/A</p>
+                        <p id="dash-alt-source" class="mc-supporting truncate">AGL: N/A</p>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0 flex flex-col justify-between gap-2">
+                        <span class="mc-card-kicker" data-i18n="kpi.groundSpeed">Ground Speed</span>
+                        <p id="dash-spd" class="mc-metric-val mc-mono-num">N/A</p>
+                        <p class="mc-supporting truncate" data-i18n="kpi.gpsVelocity">GNSS Velocity</p>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0 flex flex-col justify-between gap-2 sm:col-span-2 lg:col-span-2 xl:col-span-1">
+                        <span class="mc-card-kicker" data-i18n="kpi.gpsPosition">GPS Position</span>
+                        <p id="dash-coords" class="text-[17px] font-semibold mc-mono-num tracking-tight truncate"
+                            style="color: var(--text-primary)">No Fix</p>
+                        <p id="dash-sats" class="mc-supporting truncate">No Fix</p>
+                    </div>
+                </div>
+
+                <!-- Map + Side Summary -->
+                <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                    <div class="xl:col-span-7 space-y-2.5 min-w-0">
+                        <div id="dashboard-map-slot"></div>
+                        <div class="flex justify-end">
+                            <button type="button" data-goto="gps"
+                                class="text-[13px] font-medium text-[#2563EB] hover:underline inline-flex items-center gap-1">
+                                <span data-i18n="dash.openGps">Open GPS Tracking</span>
+                                <span aria-hidden="true">→</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="xl:col-span-5 space-y-4 min-w-0">
+                        <div class="mc-card mc-card-pad">
+                            <div class="flex items-center justify-between gap-2 mb-3">
+                                <h2 class="mc-section-title" data-i18n="dash.activeMission">Active Mission</h2>
+                                <button type="button" data-goto="missions"
+                                    class="text-[13px] font-medium text-[#2563EB] hover:underline shrink-0">
+                                    <span data-i18n="dash.manage">Manage</span> →
+                                </button>
+                            </div>
+                            <div class="space-y-2 text-[13px]">
+                                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)" data-i18n="common.status">Status</span><strong id="dash-mission-code" class="font-medium text-right" style="color: var(--text-primary)">No active mission</strong></div>
+                                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)" data-i18n="common.destination">Destination</span><span id="dash-mission-dest" class="font-medium text-right truncate" style="color: var(--text-primary)">N/A</span></div>
+                                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)" data-i18n="common.payload">Payload</span><span id="dash-mission-payload" class="text-right truncate" style="color: var(--text-secondary)">Not Reported</span></div>
+                                <div class="pt-1.5">
+                                    <div class="flex justify-between text-[12px] mb-1.5" style="color: var(--text-muted)">
+                                        <span data-i18n="common.mode">Mode</span>
+                                        <span id="dash-mission-progress" class="mc-mono-num">Telemetry Only</span>
+                                    </div>
+                                    <div class="w-full h-2 rounded-full overflow-hidden" style="background-color: var(--bg-subtle)">
+                                        <div id="dash-mission-bar" class="h-full bg-[#2563EB] transition-all duration-300" style="width: 0%"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad">
+                            <div class="flex items-center justify-between gap-2 mb-3">
+                                <h2 class="mc-section-title" data-i18n="dash.hardwareStatus">Hardware Status</h2>
+                                <button type="button" data-goto="hardware"
+                                    class="text-[13px] font-medium text-[#2563EB] hover:underline shrink-0">
+                                    <span data-i18n="dash.viewAll">View all</span> →
+                                </button>
+                            </div>
+                            <div id="dash-hw-list" class="space-y-2"></div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad">
+                            <div class="flex items-center justify-between gap-2 mb-3">
+                                <h2 class="mc-section-title" data-i18n="dash.recentAlerts">Recent Alerts</h2>
+                                <button type="button" data-goto="alerts"
+                                    class="text-[13px] font-medium text-[#2563EB] hover:underline shrink-0">
+                                    <span data-i18n="dash.viewAll">View all</span> →
+                                </button>
+                            </div>
+                            <div id="dash-alerts-list" class="space-y-2"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ==================== 2. GPS TRACKING ==================== -->
+            <section id="page-gps" class="hidden space-y-5">
+                <div>
+                    <h1 class="mc-page-title" data-i18n="page.gps.title">GPS Tracking</h1>
+                    <p class="mc-page-subtitle" data-i18n="page.gps.subtitle">Live aircraft coordinates, signal quality, and geofence status</p>
                 </div>
 
                 <div id="gps-quality-banner" class="hidden"></div>
 
-                <div id="gps-live-strip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-4">
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Latitude</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#2563EB]">south_america</span>
-                        </div>
-                        <div id="gps-val-lat"
-                            class="text-[22px] xl:text-[24px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span class="text-[12px] text-[#64748B] mt-2">WGS84 North</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Longitude</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#2563EB]">public</span>
-                        </div>
-                        <div id="gps-val-lng"
-                            class="text-[22px] xl:text-[24px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span class="text-[12px] text-[#64748B] mt-2">WGS84 East</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">GPS Fix</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#16A34A]">my_location</span>
-                        </div>
-                        <div id="gps-val-fix"
-                            class="text-[24px] xl:text-[26px] font-semibold text-[#D97706] leading-none whitespace-nowrap mt-2">
-                            No Fix</div>
-                        <span id="gps-val-quality"
-                            class="text-[12px] text-[#64748B] mt-2 whitespace-nowrap truncate">Module: Disconnected ·
-                            Unavailable</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Satellites</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#2563EB]">satellite_alt</span>
-                        </div>
-                        <div id="gps-val-sats"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span id="gps-val-hdop" class="text-[12px] font-mono text-[#64748B] mt-2 whitespace-nowrap">HDOP
-                            N/A</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Altitude</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#2563EB]">height</span>
-                        </div>
-                        <div id="gps-val-alt"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span id="gps-val-agl" class="text-[12px] font-mono text-[#64748B] mt-2 whitespace-nowrap">AGL
-                            N/A</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Heading</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#2563EB]">explore</span>
-                        </div>
-                        <div id="gps-val-hdg"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span id="gps-val-compass" class="text-[12px] text-[#64748B] mt-2 whitespace-nowrap">Compass
-                            N/A</span>
-                    </div>
-
-                    <div
-                        class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between min-h-[112px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-[13px] font-medium text-[#64748B]">Ground Speed</span>
-                            <span class="material-symbols-outlined text-[18px] text-[#16A34A]">speed</span>
-                        </div>
-                        <div id="gps-val-spd"
-                            class="text-[28px] font-semibold font-mono text-[#1E293B] leading-none whitespace-nowrap mt-2">
-                            N/A</div>
-                        <span id="gps-val-kmh"
-                            class="text-[12px] font-mono text-[#64748B] mt-2 whitespace-nowrap">N/A</span>
-                    </div>
-                </div>
-
                 <div id="gps-map-slot"></div>
-            </section>
 
-            <!-- PAGE 3: DRONE TELEMETRY -->
-            <section id="page-telemetry" class="page-section hidden flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Drone Telemetry
-                    </h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">MAVLink attitude, barometric altitude, power pack
-                        metrics, and reported ESC outputs</p>
-                </div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Flight Data
-                        </h2>
-                        <div class="mt-3 grid grid-cols-2 gap-3">
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Altitude AGL</span>
-                                <div id="tel-agl"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Altitude MSL</span>
-                                <div id="tel-msl"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Ground Speed</span>
-                                <div id="tel-gspd"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Vertical Speed</span>
-                                <div id="tel-vspd"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Heading</span>
-                                <div id="tel-hdg"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Flight Mode</span>
-                                <div id="tel-mode"
-                                    class="font-mono font-semibold text-[#2563EB] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Roll</span>
-                                <div id="tel-roll"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Pitch</span>
-                                <div id="tel-pitch"
-                                    class="font-mono font-semibold text-[#1E293B] text-[18px] mt-1 whitespace-nowrap">
-                                    N/A</div>
-                            </div>
-                            <div
-                                class="col-span-2 p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center">
-                                <span class="text-[13px] text-[#64748B]">Yaw</span><span id="tel-yaw"
-                                    class="font-mono font-semibold text-[#1E293B] text-[16px]">N/A</span>
-                            </div>
-                            <div class="col-span-2 p-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-mono text-[#64748B]"
-                                id="tel-alt-sources">Altitude sources: Waiting for telemetry</div>
-                        </div>
+                <div id="gps-live-strip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3.5">
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="gps.latitude">Latitude</span>
+                        <p id="gps-val-lat" class="text-[17px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
                     </div>
-
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Battery</h2>
-                        <div class="mt-3 flex flex-col gap-3 text-[13px]">
-                            <div
-                                class="flex justify-between items-center p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <span class="text-[#64748B]">Battery Percentage</span><strong id="tel-batt-pct"
-                                    class="font-mono text-[18px] text-[#1E293B]">N/A</strong>
-                            </div>
-                            <div
-                                class="flex justify-between items-center p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <span class="text-[#64748B]">Voltage</span><strong id="tel-batt-volt"
-                                    class="font-mono text-[18px] text-[#1E293B]">N/A</strong>
-                            </div>
-                            <div
-                                class="flex justify-between items-center p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <span class="text-[#64748B]">Current</span><strong id="tel-batt-amps"
-                                    class="font-mono text-[18px] text-[#1E293B]">N/A</strong>
-                            </div>
-                            <div
-                                class="flex justify-between items-center p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <span class="text-[#64748B]">Remaining Capacity</span><strong id="tel-batt-mah"
-                                    class="font-mono text-[16px] text-[#1E293B]">N/A</strong>
-                            </div>
-                            <div
-                                class="flex justify-between items-center p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <span class="text-[#64748B]">Est. Flight Time</span><strong id="tel-batt-eta"
-                                    class="font-mono text-[16px] text-[#2563EB]">N/A</strong>
-                            </div>
-                        </div>
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="gps.longitude">Longitude</span>
+                        <p id="gps-val-lng" class="text-[17px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
                     </div>
-
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Motors</h2>
-                        <div id="tel-motors-grid" class="mt-3 flex flex-col gap-3"></div>
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="gps.quality">Signal Quality</span>
+                        <p id="gps-val-fix" class="text-[18px] font-semibold mt-1 truncate" style="color: var(--text-primary)">No Fix</p>
+                        <p id="gps-val-quality" class="mc-supporting mt-1 truncate">Unavailable</p>
+                    </div>
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="gps.fixSats">Satellites</span>
+                        <p id="gps-val-sats" class="text-[18px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
+                        <p id="gps-val-hdop" class="mc-supporting mc-mono-num mt-1 truncate">HDOP N/A</p>
+                    </div>
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="gps.altMsl">Altitude (MSL)</span>
+                        <p id="gps-val-alt" class="text-[17px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
+                        <p id="gps-val-agl" class="mc-supporting mc-mono-num mt-1 truncate">AGL N/A</p>
+                    </div>
+                    <div class="mc-card mc-card-pad-sm min-w-0">
+                        <span class="mc-card-kicker" data-i18n="map.heading">Heading</span>
+                        <p id="gps-val-hdg" class="text-[17px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
+                        <p id="gps-val-compass" class="mc-supporting mt-1 truncate">Compass N/A</p>
+                    </div>
+                    <div class="mc-card mc-card-pad-sm min-w-0 col-span-2 sm:col-span-1">
+                        <span class="mc-card-kicker" data-i18n="kpi.groundSpeed">Ground Speed</span>
+                        <p id="gps-val-spd" class="text-[17px] font-semibold mc-mono-num mt-1 truncate" style="color: var(--text-primary)">N/A</p>
+                        <p id="gps-val-kmh" class="mc-supporting mc-mono-num mt-1 truncate">N/A</p>
                     </div>
                 </div>
 
-                <!-- Telemetry History Charts (Empty Until Real Packets Arrive) -->
-                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[14px] font-semibold text-[#1E293B]">Altitude History</span>
-                            <span id="chart-alt-cur"
-                                class="font-mono text-[12px] font-semibold text-[#2563EB]">N/A</span>
-                        </div>
-                        <svg id="chart-alt" class="w-full h-24" viewBox="0 0 280 90" preserveAspectRatio="none">
-                            <line x1="34" y1="16" x2="276" y2="16" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="49" x2="276" y2="49" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="82" x2="276" y2="82" stroke="#E2E8F0" />
-                            <text class="chart-max font-mono" x="30" y="20" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <text class="chart-min font-mono" x="30" y="84" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <polyline class="chart-fill" fill="rgba(37,99,235,0.10)" stroke="none" points="" />
-                            <polyline class="chart-line" fill="none" stroke="#2563EB" stroke-width="2" points="" />
-                            <text class="chart-empty" x="155" y="50" text-anchor="middle" fill="#64748B"
-                                font-size="11">Waiting for samples</text>
-                        </svg>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[14px] font-semibold text-[#1E293B]">Ground Speed History</span>
-                            <span id="chart-spd-cur"
-                                class="font-mono text-[12px] font-semibold text-[#16A34A]">N/A</span>
-                        </div>
-                        <svg id="chart-spd" class="w-full h-24" viewBox="0 0 280 90" preserveAspectRatio="none">
-                            <line x1="34" y1="16" x2="276" y2="16" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="49" x2="276" y2="49" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="82" x2="276" y2="82" stroke="#E2E8F0" />
-                            <text class="chart-max font-mono" x="30" y="20" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <text class="chart-min font-mono" x="30" y="84" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <polyline class="chart-fill" fill="rgba(22,163,74,0.10)" stroke="none" points="" />
-                            <polyline class="chart-line" fill="none" stroke="#16A34A" stroke-width="2" points="" />
-                            <text class="chart-empty" x="155" y="50" text-anchor="middle" fill="#64748B"
-                                font-size="11">Waiting for samples</text>
-                        </svg>
-                    </div>
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[14px] font-semibold text-[#1E293B]">Battery Voltage History</span>
-                            <span id="chart-volt-cur"
-                                class="font-mono text-[12px] font-semibold text-[#D97706]">N/A</span>
-                        </div>
-                        <svg id="chart-volt" class="w-full h-24" viewBox="0 0 280 90" preserveAspectRatio="none">
-                            <line x1="34" y1="16" x2="276" y2="16" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="49" x2="276" y2="49" stroke="#E2E8F0" stroke-dasharray="2,2" />
-                            <line x1="34" y1="82" x2="276" y2="82" stroke="#E2E8F0" />
-                            <text class="chart-max font-mono" x="30" y="20" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <text class="chart-min font-mono" x="30" y="84" text-anchor="end" fill="#64748B"
-                                font-size="9"></text>
-                            <polyline class="chart-fill" fill="rgba(217,119,6,0.10)" stroke="none" points="" />
-                            <polyline class="chart-line" fill="none" stroke="#D97706" stroke-width="2" points="" />
-                            <text class="chart-empty" x="155" y="50" text-anchor="middle" fill="#64748B"
-                                font-size="11">Waiting for samples</text>
-                        </svg>
-                    </div>
+                <!-- Home & Geofence Status Summary -->
+                <div id="gps-geofence-summary"
+                    class="mc-card mc-card-pad-sm flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                    <span style="color: var(--text-muted)" data-i18n="gps.geofenceNotSet">Home point and geofence not configured. Configure them in Settings.</span>
                 </div>
             </section>
 
-            <!-- PAGE 4: MISSION CONTROL -->
-            <section id="page-missions" class="page-section hidden flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Mission Control
-                    </h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Operator mission configurations, Pixhawk flight stage
-                        status, and telemetry-only safety lock</p>
+            <!-- ==================== 3. DRONE TELEMETRY ==================== -->
+            <section id="page-telemetry" class="hidden space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="mc-page-title" data-i18n="page.telemetry.title">Telemetry</h1>
+                        <p class="mc-page-subtitle" data-i18n="page.telemetry.subtitle">Attitude, speed, power system measurements, and live trends</p>
+                    </div>
+                    <div class="flex items-center rounded-[8px] p-0.5 gap-0.5 mc-subtile">
+                        <button type="button" id="btn-tel-metric"
+                            class="h-8 px-3 rounded-[6px] text-[12px] font-semibold bg-white text-[#1E293B]"
+                            data-i18n="units.metric">Metric (m, m/s)</button>
+                        <button type="button" id="btn-tel-imperial"
+                            class="h-8 px-3 rounded-[6px] text-[12px] font-medium text-[#64748B]"
+                            data-i18n="units.imperial">Imperial (ft, mph)</button>
+                    </div>
                 </div>
 
-                <div id="cmd-ack-banner" class="hidden"></div>
-
-                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                    <div class="lg:col-span-5 bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                        <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
-                            <h2 class="font-semibold text-[#1E293B] text-[17px]">Flight Stage Sequence</h2>
-                            <span id="stage-counter-badge"
-                                class="text-[12px] font-mono font-medium text-[#2563EB] bg-[#EFF6FF] border border-[#BFDBFE] px-2.5 py-0.5 rounded-[6px]">Waiting
-                                for Pixhawk</span>
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    <div class="lg:col-span-2 mc-card mc-card-pad space-y-3 min-w-0">
+                        <h2 class="mc-section-title" data-i18n="tel.flightData">Flight Data</h2>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="gps.altAgl">Altitude (AGL)</span>
+                                <p id="tel-agl" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="gps.altMsl">Altitude (MSL)</span>
+                                <p id="tel-msl" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="kpi.groundSpeed">Ground Speed</span>
+                                <p id="tel-gspd" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="tel.verticalSpeed">Vertical Speed</span>
+                                <p id="tel-vspd" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="map.heading">Heading</span>
+                                <p id="tel-hdg" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="tel.flightMode">Flight Mode</span>
+                                <p id="tel-mode" class="text-[15px] sm:text-[16px] font-semibold leading-snug break-words mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="tel.roll">Roll Angle</span>
+                                <p id="tel-roll" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="tel.pitch">Pitch Angle</span>
+                                <p id="tel-pitch" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
+                            <div class="p-3.5 mc-subtile min-w-0">
+                                <span class="mc-card-kicker" data-i18n="tel.yaw">Yaw Angle</span>
+                                <p id="tel-yaw" class="text-[20px] font-semibold mc-mono-num mt-1" style="color: var(--text-primary)">N/A</p>
+                            </div>
                         </div>
-                        <div id="stage-stepper" class="mt-3 flex flex-col gap-2"></div>
-
-                        <div class="mt-4 pt-3 border-t border-[#E2E8F0]">
-                            <div class="text-[11px] font-semibold text-[#D97706] mb-2 flex items-center gap-1.5">
-                                <span class="material-symbols-outlined text-[15px]">sports_esports</span>
-                                <span>Manual Flight Control — Use FlySky FS-i6S (Commands Disabled)</span>
-                            </div>
-                            <div class="grid grid-cols-2 gap-2">
-                                <button id="btn-start-mission" type="button" disabled
-                                    class="h-10 px-3 rounded-[8px] bg-[#16A34A] text-white font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">lock</span>
-                                    <span>Start (Locked)</span>
-                                </button>
-                                <button id="btn-pause-hold" type="button" disabled
-                                    class="h-10 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">pause</span>
-                                    <span>Pause (Locked)</span>
-                                </button>
-                                <button id="btn-rth" type="button" disabled
-                                    class="h-10 px-3 rounded-[8px] bg-[#EFF6FF] border border-[#BFDBFE] text-[#2563EB] font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">keyboard_return</span>
-                                    <span>RTL (Locked)</span>
-                                </button>
-                                <button id="btn-estop" type="button" disabled
-                                    class="h-10 px-3 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] font-semibold text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">pan_tool</span>
-                                    <span>Brake (Locked)</span>
-                                </button>
-                                <button id="btn-reset-mission" type="button" disabled
-                                    class="h-9 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] font-medium text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">restart_alt</span>
-                                    <span>Reset (Locked)</span>
-                                </button>
-                                <button id="btn-toggle-payload" type="button" disabled
-                                    class="h-9 px-3 rounded-[8px] bg-white border border-[#E2E8F0] text-[#1E293B] font-medium text-[13px] inline-flex items-center justify-center gap-1.5 opacity-50 cursor-not-allowed">
-                                    <span class="material-symbols-outlined text-[17px]">inventory_2</span>
-                                    <span>Servo (Locked)</span>
-                                </button>
-                            </div>
+                        <div id="tel-alt-sources" class="px-3 py-2 mc-subtile text-[12px] leading-relaxed" style="color: var(--text-muted)">
+                            Altitude readings update here when telemetry is active.
                         </div>
                     </div>
 
-                    <div class="lg:col-span-7 flex flex-col gap-6">
-                        <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                            <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Selected
-                                Mission Config &amp; Waypoints</h2>
-                            <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
-                                <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                        class="text-[12px] text-[#64748B]">Mission / Status</span>
-                                    <div id="mis-detail-code" class="font-mono font-semibold text-[#1E293B] mt-1">No
-                                        active mission</div>
+                    <div class="space-y-4 min-w-0">
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="tel.powerSystem">Power System</h2>
+                                <span id="tel-batt-status-badge" class="mc-pill mc-pill-neutral">Unavailable</span>
+                            </div>
+                            <div class="space-y-2.5 text-[13px]">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="tel.charge">Charge</span>
+                                    <strong id="tel-batt-pct" class="mc-mono-num text-right" style="color: var(--text-primary)">N/A</strong>
                                 </div>
-                                <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                        class="text-[12px] text-[#64748B]">Destination</span>
-                                    <div id="mis-detail-dest" class="font-semibold text-[#1E293B] mt-1">N/A</div>
+                                <div class="flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="tel.voltage">Voltage</span>
+                                    <strong id="tel-batt-volt" class="mc-mono-num text-right" style="color: var(--text-primary)">N/A</strong>
                                 </div>
-                                <div class="sm:col-span-2 p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                        class="text-[12px] text-[#64748B]">Payload Status</span>
-                                    <div id="mis-detail-payload" class="font-semibold text-[#1E293B] mt-1">Not Reported
+                                <div class="flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="tel.current">Current</span>
+                                    <strong id="tel-batt-amps" class="mc-mono-num text-right" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                                <div class="flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)">Remaining</span>
+                                    <strong id="tel-batt-mah" class="mc-mono-num text-right" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                                <div class="flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)">Est. Time</span>
+                                    <strong id="tel-batt-eta" class="mc-mono-num text-right" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <h2 class="mc-section-title" data-i18n="tel.motors">Propulsion</h2>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5" id="tel-motors-grid"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Charts -->
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    <div class="mc-card mc-card-pad min-w-0">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="mc-card-title" data-i18n="tel.altTrend">Altitude Trend</span>
+                            <span id="chart-alt-cur" class="mc-mono-num text-[12px] font-semibold text-[#2563EB]">N/A</span>
+                        </div>
+                        <svg id="chart-alt" class="w-full h-[145px]" viewBox="0 0 290 95" preserveAspectRatio="none">
+                            <line x1="34" y1="16" x2="276" y2="16" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="49" x2="276" y2="49" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="82" x2="276" y2="82" stroke="var(--chart-grid)" stroke-width="1"></line>
+                            <polygon class="chart-fill" points=""></polygon>
+                            <polyline class="chart-line" fill="none" stroke="#2563EB" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points=""></polyline>
+                            <text class="chart-max mc-mono-num" x="30" y="20" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-min mc-mono-num" x="30" y="84" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-empty" x="155" y="52" text-anchor="middle" fill="var(--chart-label)" font-size="11">Waiting for telemetry samples</text>
+                        </svg>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="mc-card-title" data-i18n="tel.speedTrend">Speed Trend</span>
+                            <span id="chart-spd-cur" class="mc-mono-num text-[12px] font-semibold text-[#16A34A]">N/A</span>
+                        </div>
+                        <svg id="chart-spd" class="w-full h-[145px]" viewBox="0 0 290 95" preserveAspectRatio="none">
+                            <line x1="34" y1="16" x2="276" y2="16" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="49" x2="276" y2="49" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="82" x2="276" y2="82" stroke="var(--chart-grid)" stroke-width="1"></line>
+                            <polygon class="chart-fill" points=""></polygon>
+                            <polyline class="chart-line" fill="none" stroke="#16A34A" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points=""></polyline>
+                            <text class="chart-max mc-mono-num" x="30" y="20" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-min mc-mono-num" x="30" y="84" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-empty" x="155" y="52" text-anchor="middle" fill="var(--chart-label)" font-size="11">Waiting for telemetry samples</text>
+                        </svg>
+                    </div>
+                    <div class="mc-card mc-card-pad min-w-0 md:col-span-2 xl:col-span-1">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="mc-card-title" data-i18n="tel.voltTrend">Voltage Trend</span>
+                            <span id="chart-volt-cur" class="mc-mono-num text-[12px] font-semibold text-[#D97706]">N/A</span>
+                        </div>
+                        <svg id="chart-volt" class="w-full h-[145px]" viewBox="0 0 290 95" preserveAspectRatio="none">
+                            <line x1="34" y1="16" x2="276" y2="16" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="49" x2="276" y2="49" stroke="var(--chart-grid)" stroke-width="1" stroke-dasharray="3,3"></line>
+                            <line x1="34" y1="82" x2="276" y2="82" stroke="var(--chart-grid)" stroke-width="1"></line>
+                            <polygon class="chart-fill" points=""></polygon>
+                            <polyline class="chart-line" fill="none" stroke="#D97706" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points=""></polyline>
+                            <text class="chart-max mc-mono-num" x="30" y="20" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-min mc-mono-num" x="30" y="84" text-anchor="end" fill="var(--chart-label)" font-size="11"></text>
+                            <text class="chart-empty" x="155" y="52" text-anchor="middle" fill="var(--chart-label)" font-size="11">Waiting for telemetry samples</text>
+                        </svg>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ==================== 4. MISSION CONTROL ==================== -->
+            <section id="page-missions" class="hidden space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="mc-page-title" data-i18n="page.missions.title">Mission Control</h1>
+                        <p class="mc-page-subtitle" data-i18n="page.missions.subtitle">Flight stage monitor, mission planning, and safety controls</p>
+                    </div>
+                </div>
+
+                <div class="mc-banner bg-[#EFF6FF] border-[#BFDBFE] text-[#2563EB] flex items-start gap-2.5">
+                    <span class="material-symbols-outlined text-[18px] shrink-0 mt-0.5">shield_lock</span>
+                    <span data-i18n="missions.safetyNotice">Telemetry-only ground station mode: Mission planning saves routes on the map, while flight controls remain locked. Use the FlySky FS-i6S transmitter for manual control.</span>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    <div class="lg:col-span-5 space-y-4 min-w-0">
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="missions.flightStage">Flight Stage</h2>
+                                <span id="stage-counter-badge" class="mc-pill mc-pill-neutral">Waiting</span>
+                            </div>
+                            <div id="stage-stepper" class="space-y-2"></div>
+                            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2">
+                                <button type="button" id="btn-start-mission" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span data-i18n="missions.startDisabled">Start</span>
+                                </button>
+                                <button type="button" id="btn-pause-hold" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span data-i18n="missions.holdDisabled">Hold</span>
+                                </button>
+                                <button type="button" id="btn-rth" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span data-i18n="missions.rtlDisabled">RTL</span>
+                                </button>
+                                <button type="button" id="btn-estop" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span data-i18n="missions.abortDisabled">Stop</span>
+                                </button>
+                                <button type="button" id="btn-reset-mission" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span>Reset</span>
+                                </button>
+                                <button type="button" id="btn-toggle-payload" disabled
+                                    class="h-9 px-2.5 rounded-[8px] mc-subtile text-[12px] font-medium opacity-75 cursor-not-allowed flex items-center justify-center gap-1"
+                                    style="color: var(--text-muted)">
+                                    <span class="material-symbols-outlined text-[15px]">lock</span>
+                                    <span>Payload</span>
+                                </button>
+                            </div>
+                            <div id="cmd-ack-banner" class="hidden"></div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad space-y-2.5">
+                            <h2 class="mc-section-title" data-i18n="missions.selectedPlan">Selected Mission</h2>
+                            <div class="space-y-1.5 text-[13px]">
+                                <div class="flex justify-between gap-2"><span style="color: var(--text-muted)" data-i18n="common.status">Status</span><strong id="mis-detail-code" class="text-right" style="color: var(--text-primary)">No active mission</strong></div>
+                                <div class="flex justify-between gap-2"><span style="color: var(--text-muted)" data-i18n="common.destination">Destination</span><strong id="mis-detail-dest" class="text-right" style="color: var(--text-primary)">N/A</strong></div>
+                                <div class="flex justify-between gap-2"><span style="color: var(--text-muted)" data-i18n="common.payload">Payload</span><span id="mis-detail-payload" class="text-right" style="color: var(--text-primary)">N/A</span></div>
+                                <div class="flex justify-between gap-2"><span style="color: var(--text-muted)" data-i18n="common.mode">Mode</span><span id="mis-detail-prog-text" class="text-right" style="color: var(--text-muted)">Telemetry Only</span></div>
+                            </div>
+                            <div class="w-full h-1.5 rounded-full overflow-hidden" style="background-color: var(--bg-subtle)">
+                                <div id="mis-detail-prog-bar" class="h-full bg-[#2563EB]" style="width: 0%"></div>
+                            </div>
+                            <div id="mis-waypoints-list" class="space-y-1.5 pt-1"></div>
+                        </div>
+                    </div>
+
+                    <div class="lg:col-span-7 space-y-4 min-w-0">
+                        <!-- Mission Form -->
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="missions.createTitle">Create Mission Plan</h2>
+                                <button type="button" id="btn-use-map-pin"
+                                    class="hidden h-8 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-medium">
+                                    Use Map Target Pin
+                                </button>
+                            </div>
+                            <form id="mission-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formTitle">Mission Title</label>
+                                    <input id="mis-input-title" type="text" required placeholder="Emergency Insulin Dispatch"
+                                        class="w-full h-10 px-3 mc-input" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formDest">Destination</label>
+                                    <input id="mis-input-dest-name" type="text" required placeholder="District Trauma Center"
+                                        class="w-full h-10 px-3 mc-input" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formLat">Destination Latitude</label>
+                                    <input id="mis-input-lat" type="number" step="0.00001" required placeholder="23.25993"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formLng">Destination Longitude</label>
+                                    <input id="mis-input-lng" type="number" step="0.00001" required placeholder="77.41261"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formPayload">Payload Name</label>
+                                    <input id="mis-input-payload" type="text" required placeholder="Blood Cold-Chain Box A"
+                                        class="w-full h-10 px-3 mc-input" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="missions.formPriority">Priority</label>
+                                    <select id="mis-input-priority" class="w-full h-10 px-3 mc-input">
+                                        <option value="Critical">Critical</option>
+                                        <option value="Urgent">Urgent</option>
+                                        <option value="Routine">Routine</option>
+                                    </select>
+                                </div>
+                                <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
+                                    <span id="mis-form-feedback" class="text-[12px] font-medium"></span>
+                                    <div class="flex items-center gap-2 ml-auto">
+                                        <button type="button" id="mis-form-cancel-edit"
+                                            class="hidden h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                                            data-i18n="common.cancel">Cancel</button>
+                                        <button type="submit" id="mis-form-submit-btn"
+                                            class="h-9 px-5 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-medium transition-colors"
+                                            data-i18n="missions.savePlan">Save Mission Plan</button>
                                     </div>
                                 </div>
-                            </div>
-                            <div class="mt-3">
-                                <div class="flex justify-between text-[12px] mb-1.5"><span
-                                        class="text-[#64748B]">Execution State</span><span id="mis-detail-prog-text"
-                                        class="font-semibold text-[#64748B]">Telemetry Only</span></div>
-                                <div class="w-full bg-[#F1F5F9] h-2 rounded-full overflow-hidden">
-                                    <div id="mis-detail-prog-bar"
-                                        class="bg-[#2563EB] h-full transition-all duration-300" style="width:0%"></div>
-                                </div>
-                            </div>
-                            <div class="mt-4">
-                                <div class="text-[13px] font-medium text-[#64748B] mb-2">Waypoints</div>
-                                <div id="mis-waypoints-list" class="flex flex-col gap-1.5"></div>
-                            </div>
-                        </div>
-
-                        <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                            <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Create /
-                                Edit Mission Configuration</h2>
-                            <form id="mission-form" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <input id="mis-input-title" type="text" required placeholder="Mission title"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                <input id="mis-input-dest-name" type="text" required placeholder="Destination label"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                <input id="mis-input-lat" type="number" step="any" required
-                                    placeholder="Target Latitude (-90 to 90)"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                <input id="mis-input-lng" type="number" step="any" required
-                                    placeholder="Target Longitude (-180 to 180)"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                <input id="mis-input-payload" type="text" required placeholder="Payload description"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                <select id="mis-input-priority"
-                                    class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                    <option value="Urgent">Urgent</option>
-                                    <option value="Critical">Critical</option>
-                                    <option value="Routine">Routine</option>
-                                </select>
-                                <div id="mis-form-feedback" class="hidden"></div>
-                                <div class="sm:col-span-2 flex flex-wrap items-center gap-2">
-                                    <button id="mis-form-submit-btn" type="submit"
-                                        class="h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold text-[13px] transition-colors">Save
-                                        Mission Config</button>
-                                    <button id="btn-use-map-pin" type="button"
-                                        class="hidden h-10 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] text-[#2563EB] font-semibold text-[13px] transition-colors">Use
-                                        Map Pin Coords</button>
-                                    <button id="mis-form-cancel-edit" type="button"
-                                        class="hidden h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] font-medium text-[13px] transition-colors">Cancel
-                                        Edit</button>
-                                </div>
                             </form>
-                            <div class="mt-4 pt-3 border-t border-[#E2E8F0]">
-                                <div class="text-[13px] font-medium text-[#64748B] mb-2">Mission Queue</div>
-                                <div id="mis-list-container" class="flex flex-col gap-2"></div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad">
+                            <h2 class="mc-section-title mb-3" data-i18n="missions.savedPlans">Saved Mission Plans</h2>
+                            <div id="mis-list-container" class="space-y-2.5"></div>
+                        </div>
+
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="missions.eventLog">Activity Log</h2>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <button type="button" id="btn-export-json"
+                                        class="h-8 px-2.5 rounded-[8px] mc-btn-secondary text-[12px] font-medium">JSON</button>
+                                    <button type="button" id="btn-export-csv"
+                                        class="h-8 px-2.5 rounded-[8px] mc-btn-secondary text-[12px] font-medium">CSV</button>
+                                    <button type="button" id="btn-clear-log"
+                                        class="h-8 px-2.5 rounded-[8px] mc-btn-secondary text-[12px] font-medium">Clear</button>
+                                </div>
                             </div>
+                            <div id="mission-log-list" class="space-y-2 max-h-[260px] overflow-y-auto pr-1"></div>
                         </div>
                     </div>
                 </div>
+            </section>
 
-                <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4">
-                    <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0] flex-wrap gap-2">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B]">Event Timeline</h2>
-                        <div class="flex items-center gap-2">
-                            <button id="btn-export-csv" type="button"
-                                class="h-9 px-3 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">Export
-                                CSV</button>
-                            <button id="btn-export-json" type="button"
-                                class="h-9 px-3 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">Export
-                                JSON</button>
-                            <button id="btn-clear-log" type="button"
-                                class="h-9 px-3 rounded-[8px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[12px] font-semibold transition-colors">Clear</button>
-                        </div>
+            <!-- ==================== 5. HARDWARE STATUS ==================== -->
+            <section id="page-hardware" class="hidden space-y-5">
+                <div>
+                    <h1 class="mc-page-title" data-i18n="page.hardware.title">Hardware Status</h1>
+                    <p class="mc-page-subtitle" data-i18n="page.hardware.subtitle">Component health and sensor readiness from connected aircraft hardware</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4" id="hw-cards-grid"></div>
+            </section>
+
+            <!-- ==================== 6. FLIGHT HISTORY ==================== -->
+            <section id="page-history" class="hidden space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="mc-page-title" data-i18n="page.history.title">Flight History</h1>
+                        <p class="mc-page-subtitle" data-i18n="page.history.subtitle">Completed flights recorded from confirmed aircraft takeoff and landing</p>
                     </div>
-                    <div id="mission-log-list" class="mt-3 max-h-56 overflow-y-auto flex flex-col gap-2"></div>
-                </div>
-            </section>
-
-            <!-- PAGE 5: HARDWARE STATUS -->
-            <section id="page-hardware" class="page-section hidden flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Hardware Status
-                    </h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Verified health of ESP32 bridge, Pixhawk 2.4.8, GPS,
-                        power, RC, and onboard devices</p>
-                </div>
-                <div id="hw-mode-banner"
-                    class="p-3.5 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[13px] font-medium">
-                </div>
-                <div id="hw-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
-            </section>
-
-            <!-- PAGE 6: FLIGHT HISTORY -->
-            <section id="page-history" class="page-section hidden flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Flight History
-                    </h1>
-                    <p id="history-storage-subtitle" class="text-[12px] text-[#64748B] mt-1">Confirmed hardware flight
-                        sessions archived via backend &amp; MongoDB Atlas</p>
+                    <button type="button" id="btn-export-history-csv"
+                        class="h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="material-symbols-outlined text-[18px]">download</span>
+                        <span data-i18n="history.exportCsv">Export CSV</span>
+                    </button>
                 </div>
 
-                <div
-                    class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex items-center gap-3 flex-wrap">
-                        <input id="history-search" type="text" placeholder="Search Flight ID, Mission, Destination..."
-                            class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] w-full sm:w-72 focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                        <select id="history-filter"
-                            class="h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                            <option value="all">All Recorded Flights</option>
-                            <option value="MongoDB Atlas">MongoDB Atlas</option>
-                            <option value="Local Browser Storage">Local Browser Storage</option>
-                            <option value="Confirmed">Confirmed Landings</option>
+                <div class="mc-card overflow-hidden">
+                    <div class="px-4 py-3 mc-border-b flex flex-wrap items-center gap-3">
+                        <input id="history-search" type="text" placeholder="Search flight ID, mission, or destination..."
+                            data-i18n-placeholder="history.searchPlaceholder"
+                            class="h-9 px-3 mc-input flex-1 min-w-[200px]" />
+                        <select id="history-filter" class="h-9 px-3 mc-input">
+                            <option value="all" data-i18n="history.allOutcomes">All Outcomes</option>
+                            <option value="Confirmed Landing / Disarm">Landing / Disarm</option>
+                            <option value="Confirmed RTL & Disarm">RTL &amp; Disarm</option>
                         </select>
                     </div>
-                    <button id="btn-export-history-csv" type="button"
-                        class="h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-semibold transition-colors">Export
-                        CSV</button>
+
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-[13px]">
+                            <thead class="mc-border-b" style="background-color: var(--bg-subtle); color: var(--text-muted)">
+                                <tr>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colId">Flight ID</th>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colTime">Flight Window</th>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colDuration">Duration</th>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colMaxAlt">Max Altitude</th>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colMaxSpeed">Max Speed</th>
+                                    <th class="px-4 py-3 font-medium" data-i18n="history.colOutcome">Outcome</th>
+                                    <th class="px-4 py-3 font-medium text-right" data-i18n="history.colAction">Details</th>
+                                </tr>
+                            </thead>
+                            <tbody id="history-table-body" class="divide-y divide-[#E2E8F0]"></tbody>
+                        </table>
+                    </div>
                 </div>
 
-                <div class="bg-white border border-[#E2E8F0] rounded-[8px] overflow-x-auto">
-                    <table class="w-full text-left text-[13px]">
-                        <thead class="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B] text-[12px] font-semibold">
-                            <tr>
-                                <th class="px-4 py-3">Flight ID</th>
-                                <th class="px-4 py-3">Window</th>
-                                <th class="px-4 py-3">Duration</th>
-                                <th class="px-4 py-3">Max Alt</th>
-                                <th class="px-4 py-3">Max Speed</th>
-                                <th class="px-4 py-3">Outcome &amp; Source</th>
-                                <th class="px-4 py-3 text-right">Details</th>
-                            </tr>
-                        </thead>
-                        <tbody id="history-table-body" class="divide-y divide-[#E2E8F0]"></tbody>
-                    </table>
-                </div>
-
-                <div id="history-detail-panel"
-                    class="hidden bg-white border border-[#E2E8F0] rounded-[8px] p-4 text-[13px] flex flex-col gap-2">
-                    <h3 id="hist-det-id" class="text-[17px] font-semibold text-[#1E293B]"></h3>
-                    <div><span class="text-[#64748B]">Destination &amp; Source:</span> <strong id="hist-det-dest"
-                            class="text-[#1E293B]"></strong></div>
-                    <div><span class="text-[#64748B]">Route:</span> <span id="hist-det-route"
-                            class="font-mono text-[#1E293B]"></span></div>
-                    <div><span class="text-[#64748B]">Summary:</span> <span id="hist-det-summary"
-                            class="font-mono text-[#1E293B]"></span></div>
+                <div id="history-detail-panel" class="hidden mc-card mc-card-pad space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 id="hist-det-id" class="mc-section-title">Flight</h3>
+                        <button type="button" id="btn-hist-det-close"
+                            class="h-8 w-8 rounded-[8px] mc-btn-secondary inline-flex items-center justify-center"
+                            aria-label="Close flight details">
+                            <span class="material-symbols-outlined text-[18px]">close</span>
+                        </button>
+                    </div>
+                    <p id="hist-det-dest" class="text-[13px] font-medium" style="color: var(--text-primary)"></p>
+                    <p id="hist-det-route" class="text-[13px]" style="color: var(--text-secondary)"></p>
+                    <p id="hist-det-summary" class="text-[13px] mc-mono-num" style="color: var(--text-muted)"></p>
                 </div>
             </section>
 
-            <!-- PAGE 7: ALERTS & NOTIFICATIONS -->
-            <section id="page-alerts" class="page-section hidden flex flex-col gap-6">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Alerts &amp;
-                        Notifications</h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Genuine telemetry events, link state changes, and battery
-                        warnings</p>
-                </div>
-
-                <div
-                    class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div class="flex items-center gap-2 flex-wrap">
-                        <button type="button" data-filter="all"
-                            class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-[#2563EB] text-white text-[13px] font-semibold">All
-                            Alerts</button>
-                        <button type="button" data-filter="unread"
-                            class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-white border border-[#E2E8F0] text-[#64748B] text-[13px] font-medium">Unread</button>
-                        <button type="button" data-filter="critical"
-                            class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-white border border-[#E2E8F0] text-[#64748B] text-[13px] font-medium">Critical</button>
-                        <button type="button" data-filter="warning"
-                            class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-white border border-[#E2E8F0] text-[#64748B] text-[13px] font-medium">Warnings</button>
-                        <button type="button" data-filter="resolved"
-                            class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-white border border-[#E2E8F0] text-[#64748B] text-[13px] font-medium">Resolved</button>
+            <!-- ==================== 7. ALERTS ==================== -->
+            <section id="page-alerts" class="hidden space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="mc-page-title" data-i18n="page.alerts.title">Alerts</h1>
+                        <p class="mc-page-subtitle" data-i18n="page.alerts.subtitle">Flight, power, and GNSS notifications requiring operator attention</p>
                     </div>
-                    <button id="btn-alerts-mark-all" type="button"
-                        class="h-9 px-3.5 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Mark
-                        All as Read</button>
+                    <button type="button" id="btn-alerts-mark-all"
+                        class="h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                        data-i18n="alerts.markRead">Mark All Read</button>
                 </div>
 
-                <div id="alert-detail-panel" class="hidden bg-white border border-[#2563EB] rounded-[8px] p-4">
-                    <h3 id="alert-det-title" class="text-[16px] font-semibold text-[#1E293B]"></h3>
-                    <p id="alert-det-msg" class="text-[14px] text-[#1E293B] mt-1"></p>
-                    <p id="alert-det-meta" class="text-[12px] font-mono text-[#64748B] mt-2"></p>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" data-filter="all"
+                        class="alert-filter-btn h-9 px-3.5 rounded-[8px] bg-[#2563EB] text-white text-[13px] font-semibold"
+                        data-i18n="alerts.all">All</button>
+                    <button type="button" data-filter="critical"
+                        class="alert-filter-btn h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                        data-i18n="alerts.critical">Critical</button>
+                    <button type="button" data-filter="warning"
+                        class="alert-filter-btn h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                        data-i18n="alerts.warning">Warning</button>
+                    <button type="button" data-filter="unread"
+                        class="alert-filter-btn h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium">Unread</button>
+                    <button type="button" data-filter="resolved"
+                        class="alert-filter-btn h-9 px-3.5 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                        data-i18n="alerts.resolved">Resolved</button>
                 </div>
 
-                <div id="alerts-page-list" class="flex flex-col gap-5"></div>
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    <div class="lg:col-span-7 space-y-3 min-w-0" id="alerts-page-list"></div>
+
+                    <div id="alert-detail-panel" class="hidden lg:col-span-5 mc-card mc-card-pad space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3 id="alert-det-title" class="mc-section-title" data-i18n="alerts.noneSelected">Alert Detail</h3>
+                            <button type="button" id="btn-alert-det-close"
+                                class="h-8 w-8 rounded-[8px] mc-btn-secondary inline-flex items-center justify-center"
+                                aria-label="Close alert details">
+                                <span class="material-symbols-outlined text-[18px]">close</span>
+                            </button>
+                        </div>
+                        <p id="alert-det-meta" class="text-[12px]" style="color: var(--text-muted)"></p>
+                        <p id="alert-det-msg" class="text-[13px] leading-relaxed" style="color: var(--text-secondary)"></p>
+                    </div>
+                </div>
             </section>
 
-            <!-- PAGE 8: SETTINGS -->
-            <section id="page-settings" class="page-section hidden flex flex-col gap-6 max-w-4xl">
-                <div>
-                    <h1 class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Settings</h1>
-                    <p class="text-[12px] text-[#64748B] mt-1">Configure aircraft identity, cloud backend API &amp;
-                        Socket.IO endpoints, optional home/geofence coordinates, and notifications</p>
+            <!-- ==================== 8. SETTINGS & SYSTEM DIAGNOSTICS ==================== -->
+            <section id="page-settings" class="hidden space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h1 class="mc-page-title" data-i18n="page.settings.title">Settings</h1>
+                        <p class="mc-page-subtitle" data-i18n="page.settings.subtitle">Backend connection, home geofence, battery pack configuration, and operator authentication</p>
+                    </div>
+                    <span id="settings-feedback" class="text-[13px] font-medium"></span>
                 </div>
 
-                <form id="settings-form" class="flex flex-col gap-6">
-                    <!-- Section 1: Drone & Home Base Configuration -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Drone &amp;
-                            Operator Home Configuration</h2>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <div>
-                                <label for="set-drone-name"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Drone Name</label>
-                                <input id="set-drone-name" type="text"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div>
-                                <label for="set-drone-id"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Drone ID</label>
-                                <input id="set-drone-id" type="text"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div>
-                                <label for="set-battery-cells"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Battery Pack
-                                    Cells</label>
-                                <select id="set-battery-cells"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                    <option value="">Unconfigured (&ge;6.0 V multi-cell)</option>
-                                    <option value="2">2S LiPo (6.0–8.8 V)</option>
-                                    <option value="3">3S LiPo (9.0–13.2 V)</option>
-                                    <option value="4">4S LiPo (12.0–17.6 V)</option>
-                                    <option value="6">6S LiPo (18.0–26.4 V)</option>
-                                    <option value="8">8S LiPo (24.0–35.2 V)</option>
-                                    <option value="12">12S LiPo (36.0–52.8 V)</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-[#E2E8F0]">
-                            <div>
-                                <label for="set-home-name"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Home Label</label>
-                                <input id="set-home-name" type="text" placeholder="Optional"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div>
-                                <label for="set-home-lat"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Home Latitude</label>
-                                <input id="set-home-lat" type="number" step="any" placeholder="Not set"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div>
-                                <label for="set-home-lng"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Home Longitude</label>
-                                <input id="set-home-lng" type="number" step="any" placeholder="Not set"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div>
-                                <label for="set-geofence-m"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Geofence Radius
-                                    (m)</label>
-                                <input id="set-geofence-m" type="number" min="10" max="50000" placeholder="Optional"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: Cloud Backend & Device Connection Diagnostics -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Backend
-                            &amp; Hardware Connection</h2>
-                        <div id="set-live-diag" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Socket.IO State</span>
-                                <div id="diag-ws-state" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">
-                                    DISCONNECTED</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Device Connection Status</span>
-                                <div id="diag-esp32-ip" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">
-                                    Not Configured</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">ESP32 Wi-Fi RSSI</span>
-                                <div id="diag-wifi-rssi"
-                                    class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Last Telemetry</span>
-                                <div id="diag-last-rx" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">
-                                    N/A (0 pkts)</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Telemetry Source</span>
-                                <div id="diag-source" class="font-mono font-semibold text-[#1E293B] text-[13px] mt-1">
-                                    N/A</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]"><span
-                                    class="text-[12px] text-[#64748B]">Connection / DB Status</span>
-                                <div id="diag-error" class="font-mono text-[#64748B] text-[12px] mt-1 truncate">None
+                <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                    <!-- Main Settings Form -->
+                    <form id="settings-form" class="xl:col-span-8 space-y-5 min-w-0">
+                        <div class="mc-card mc-card-pad space-y-4">
+                            <h2 class="mc-section-title" data-i18n="settings.backendAircraft">Aircraft &amp; Server Connection</h2>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.droneName">Aircraft Name</label>
+                                    <input id="set-drone-name" type="text" class="w-full h-10 px-3 mc-input" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.droneId">Device ID</label>
+                                    <input id="set-drone-id" type="text" class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.apiUrl">Backend REST API URL</label>
+                                    <input id="set-api-url" type="url" placeholder="https://medicopter-backend.onrender.com"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.socketUrl">Backend Socket.IO URL</label>
+                                    <input id="set-ws-url" type="url" placeholder="https://medicopter-backend.onrender.com"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
                                 </div>
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                            <div class="sm:col-span-2">
-                                <label for="set-api-url"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Backend REST API Base
-                                    URL</label>
-                                <input id="set-api-url" type="text"
-                                    placeholder="https://your-backend.onrender.com (or http://localhost:10000)"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div class="sm:col-span-2">
-                                <label for="set-ws-url"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Backend Socket.IO
-                                    URL</label>
-                                <div class="flex gap-2">
-                                    <input id="set-ws-url" type="text"
-                                        placeholder="https://your-backend.onrender.com (defaults to API Base URL)"
-                                        class="flex-1 h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                    <button id="btn-test-ws" type="button"
-                                        class="h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Test</button>
+                        <div class="mc-card mc-card-pad space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="settings.homeGeofence">Home Point &amp; Geofence</h2>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" id="btn-use-drone-home"
+                                        class="h-8 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium disabled:opacity-50"
+                                        data-i18n="settings.useDroneGps">Use Current Drone GPS</button>
+                                    <button type="button" id="btn-clear-geofence"
+                                        class="h-8 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium"
+                                        data-i18n="settings.clearGeofence">Clear Geofence</button>
                                 </div>
-                                <div id="settings-test-result" class="text-[12px] text-[#64748B] mt-1.5"></div>
                             </div>
-                            <div class="sm:col-span-2 pt-2 border-t border-[#E2E8F0]">
-                                <div class="flex items-center justify-between gap-2 mb-1.5">
-                                    <label for="set-operator-token"
-                                        class="block text-[13px] font-medium text-[#64748B]">Operator Access
-                                        Token</label>
-                                    <span id="operator-auth-status" class="text-[12px] font-medium text-[#64748B]">Not
-                                        signed in</span>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.homeName">Home Location Name</label>
+                                    <input id="set-home-name" type="text" placeholder="Operator Base"
+                                        class="w-full h-10 px-3 mc-input" />
                                 </div>
-                                <div class="flex flex-wrap gap-2">
-                                    <input id="set-operator-token" type="password" autocomplete="off"
-                                        placeholder="Enter backend OPERATOR_TOKEN to authenticate session (never saved to source or localStorage)"
-                                        class="flex-1 min-w-[220px] h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                    <button id="btn-operator-login" type="button"
-                                        class="h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-semibold transition-colors">Sign
-                                        In</button>
-                                    <button id="btn-operator-logout" type="button"
-                                        class="h-10 px-3 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold transition-colors">Sign
-                                        Out</button>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.geofenceRadius">Geofence Radius (m)</label>
+                                    <input id="set-geofence-m" type="number" min="10" max="50000" step="1" placeholder="500"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                    <p class="mc-supporting mt-1" data-i18n="settings.geofenceHelp">Range 10–50,000 m. Requires both Home coordinates.</p>
                                 </div>
-                                <div id="operator-auth-feedback" class="text-[12px] text-[#64748B] mt-1.5"></div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.homeLat">Home Latitude</label>
+                                    <input id="set-home-lat" type="number" step="0.00001" placeholder="23.18303"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.homeLng">Home Longitude</label>
+                                    <input id="set-home-lng" type="number" step="0.00001" placeholder="77.30136"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                            </div>
+                            <p id="geofence-validation-msg" class="hidden text-[12px] font-medium text-[#DC2626]"></p>
+                        </div>
+
+                        <div class="mc-card mc-card-pad space-y-4">
+                            <h2 class="mc-section-title" data-i18n="settings.displaySafety">Display, Battery Pack &amp; Notifications</h2>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.unitsLabel">Measurement Units</label>
+                                    <select id="set-units" class="w-full h-10 px-3 mc-input">
+                                        <option value="metric" data-i18n="units.metric">Metric (m, m/s)</option>
+                                        <option value="imperial" data-i18n="units.imperial">Imperial (ft, mph)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.defaultMapLayer">Default Map Layer</label>
+                                    <select id="set-map-layer" class="w-full h-10 px-3 mc-input">
+                                        <option value="satellite" data-i18n="map.satellite">Satellite</option>
+                                        <option value="standard" data-i18n="map.standard">Standard</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.refreshMs">UI Refresh Interval (ms)</label>
+                                    <input id="set-refresh-ms" type="number" min="250" max="5000" step="50"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                </div>
+                                <div>
+                                    <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.battCells">Battery Pack Cell Count</label>
+                                    <input id="set-battery-cells" type="number" min="1" max="12" step="1"
+                                        placeholder="Auto / Unset (e.g. 4 for 4S LiPo)"
+                                        class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                    <p class="mc-supporting mt-1" data-i18n="settings.battCellsHelp">Set only if pack size is verified on the aircraft.</p>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap gap-5 pt-1">
+                                <label class="inline-flex items-center gap-2 text-[13px] cursor-pointer" style="color: var(--text-primary)">
+                                    <input id="set-follow-default" type="checkbox" class="rounded border-[#CBD5E1] text-[#2563EB]" />
+                                    <span data-i18n="settings.followDefault">Follow aircraft by default</span>
+                                </label>
+                                <label class="inline-flex items-center gap-2 text-[13px] cursor-pointer" style="color: var(--text-primary)">
+                                    <input id="set-notify-batt" type="checkbox" class="rounded border-[#CBD5E1] text-[#2563EB]" />
+                                    <span data-i18n="settings.lowBattAlert">Alert on low battery (&lt;20%)</span>
+                                </label>
+                                <label class="inline-flex items-center gap-2 text-[13px] cursor-pointer" style="color: var(--text-primary)">
+                                    <input id="set-notify-stale" type="checkbox" class="rounded border-[#CBD5E1] text-[#2563EB]" />
+                                    <span data-i18n="settings.staleAlert">Alert on stale telemetry</span>
+                                </label>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2.5 pt-2 mc-border-t">
+                                <button type="button" id="btn-test-ws"
+                                    class="h-10 px-4 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                                    data-i18n="settings.testConn">Test Connection</button>
+                                <button type="button" id="btn-reset-settings"
+                                    class="h-10 px-4 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                                    data-i18n="settings.resetDefaults">Reset Defaults</button>
+                                <button type="submit" id="btn-settings-save"
+                                    class="h-10 px-5 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-medium"
+                                    data-i18n="settings.saveSettings">Save Settings</button>
+                                <span id="settings-test-result" class="text-[12px] font-medium" style="color: var(--text-muted)"></span>
+                            </div>
+                        </div>
+                    </form>
+
+                    <!-- Auth & Technical Diagnostics Panel (isolated cleanly inside Settings) -->
+                    <div class="xl:col-span-4 space-y-5 min-w-0">
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="mc-section-title" data-i18n="settings.operatorAuth">Operator Authentication</h2>
+                                <span id="operator-auth-status" class="text-[12px] font-medium" style="color: var(--text-muted)">Not Signed In</span>
+                            </div>
+                            <p class="mc-supporting" data-i18n="settings.authHelp">Enter your operator access token to unlock live telemetry streams and database actions.</p>
+                            <div class="space-y-2.5">
+                                <input id="set-operator-token" type="password" autocomplete="off"
+                                    placeholder="Paste OPERATOR_TOKEN to sign in..."
+                                    class="w-full h-10 px-3 mc-input mc-mono-num" />
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <button type="button" id="btn-operator-login"
+                                        class="h-9 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-medium flex-1 whitespace-nowrap"
+                                        data-i18n="settings.signIn">Sign In</button>
+                                    <button type="button" id="btn-operator-logout"
+                                        class="h-9 px-4 rounded-[8px] mc-btn-secondary text-[13px] font-medium whitespace-nowrap"
+                                        data-i18n="settings.signOut">Sign Out</button>
+                                </div>
+                            </div>
+                            <span id="operator-auth-feedback" class="block text-[12px] font-medium"></span>
+                        </div>
+
+                        <div class="mc-card mc-card-pad space-y-3">
+                            <h2 class="mc-section-title" data-i18n="settings.diagnostics">System Connection Diagnostics</h2>
+                            <p class="mc-supporting" data-i18n="settings.diagnosticsDesc">Backend transport, Socket.IO, ESP32 WebSocket, packet rate, and database health.</p>
+                            <div class="space-y-2.5 text-[13px]">
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="diag.socketStatus">Browser Socket.IO</span>
+                                    <strong id="diag-ws-state" class="mc-mono-num truncate text-right" style="color: var(--text-primary)">DISCONNECTED</strong>
+                                </div>
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="diag.deviceWs">Device WebSocket</span>
+                                    <strong id="diag-esp32-ip" class="mc-mono-num truncate text-right" style="color: var(--text-primary)">CLOSED</strong>
+                                </div>
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)">Wi-Fi RSSI</span>
+                                    <strong id="diag-wifi-rssi" class="mc-mono-num" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="diag.lastPacket">Last Packet</span>
+                                    <strong id="diag-last-rx" class="mc-mono-num" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)">Packet Source</span>
+                                    <strong id="diag-source" class="mc-mono-num truncate text-right" style="color: var(--text-primary)">N/A</strong>
+                                </div>
+                                <div class="p-3 mc-subtile flex items-center justify-between gap-2">
+                                    <span style="color: var(--text-muted)" data-i18n="diag.dbStatus">Database / Error</span>
+                                    <strong id="diag-error" class="mc-mono-num truncate text-right" style="color: var(--text-primary)">Unconfigured</strong>
+                                </div>
                             </div>
                         </div>
                     </div>
-
-                    <!-- Section 3: Display Preferences -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">Display
-                            Preferences</h2>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                            <div>
-                                <label for="set-units"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Units</label>
-                                <select id="set-units"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                    <option value="metric">Metric (m, m/s)</option>
-                                    <option value="imperial">Imperial (ft, mph)</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label for="set-map-layer"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">Default Map
-                                    Layer</label>
-                                <select id="set-map-layer"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                    <option value="satellite">Satellite (Esri)</option>
-                                    <option value="standard">Standard (CartoDB)</option>
-                                </select>
-                            </div>
-                            <div>
-                                <label for="set-refresh-ms"
-                                    class="block text-[13px] font-medium text-[#64748B] mb-1.5">REST Poll Interval
-                                    (ms)</label>
-                                <input id="set-refresh-ms" type="number" min="250" max="5000" step="50"
-                                    class="w-full h-10 rounded-[8px] border-[#E2E8F0] text-[14px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                        </div>
-                        <label class="flex items-center gap-2.5 text-[14px] text-[#1E293B]">
-                            <input id="set-follow-default" type="checkbox"
-                                class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span>Follow aircraft automatically when live GPS fix is active</span>
-                        </label>
-                    </div>
-
-                    <!-- Section 4: Notifications -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-3">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">
-                            Notifications</h2>
-                        <label class="flex items-center gap-2.5 text-[14px] text-[#1E293B]">
-                            <input id="set-notify-batt" type="checkbox"
-                                class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span>Critical alert on low battery (&lt;20%)</span>
-                        </label>
-                        <label class="flex items-center gap-2.5 text-[14px] text-[#1E293B]">
-                            <input id="set-notify-stale" type="checkbox"
-                                class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span>Warning alert on stale telemetry (&gt;3.5s)</span>
-                        </label>
-                    </div>
-
-                    <!-- Section 5: About & Save Controls -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 class="text-[17px] font-semibold text-[#1E293B] pb-3 border-b border-[#E2E8F0]">About</h2>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[13px] text-[#64748B]">
-                            <div><span class="block text-[12px]">Application</span><strong
-                                    class="text-[#1E293B]">MEDICOPTER GCS v2.4</strong></div>
-                            <div><span class="block text-[12px]">Flight Controller</span><strong
-                                    class="text-[#1E293B]">Pixhawk 2.4.8 (ArduCopter)</strong></div>
-                            <div><span class="block text-[12px]">Wireless Link</span><strong
-                                    class="text-[#1E293B]">ESP32 Outbound WSS · Socket.IO</strong></div>
-                        </div>
-
-                        <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#E2E8F0]">
-                            <span id="settings-feedback" class="text-[13px]"></span>
-                            <div class="flex items-center gap-2">
-                                <button id="btn-reset-settings" type="button"
-                                    class="h-10 px-4 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[13px] font-semibold transition-colors">Reset
-                                    Defaults</button>
-                                <button id="btn-save-settings" type="submit"
-                                    class="h-10 px-5 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-semibold transition-colors">Save
-                                    Settings</button>
-                            </div>
-                        </div>
-                    </div>
-                </form>
+                </div>
             </section>
         </main>
     </div>
 
-    <!-- EMERGENCY RTL INFO MODAL -->
-    <div class="fixed inset-0 bg-[#0F172A]/60 backdrop-blur-xs z-50 hidden flex items-center justify-center p-4"
-        id="rtl-modal">
-        <div class="bg-white rounded-[8px] max-w-md w-full p-6 border border-[#E2E8F0]">
-            <div
-                class="w-11 h-11 rounded-full bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A] flex items-center justify-center mb-4">
-                <span class="material-symbols-outlined text-[24px]">lock</span>
+    <!-- EMERGENCY RTL SAFETY DIALOG -->
+    <div id="rtl-modal" class="fixed inset-0 bg-[#0F172A]/55 z-50 hidden flex items-center justify-center p-4 backdrop-blur-[1px]">
+        <div class="mc-modal-card rounded-[12px] max-w-md w-full p-5 space-y-4">
+            <div class="flex items-start gap-3">
+                <div class="w-10 h-10 rounded-[8px] bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center shrink-0">
+                    <span class="material-symbols-outlined">shield_lock</span>
+                </div>
+                <div>
+                    <h3 class="text-[16px] font-semibold" style="color: var(--text-primary)" data-i18n="rtlModal.title">Telemetry-Only Mode Active</h3>
+                    <p id="rtl-modal-text" class="text-[13px] mt-1 leading-relaxed" style="color: var(--text-secondary)" data-i18n="rtlModal.body">
+                        Browser flight commands are disabled for safety. Use the FlySky FS-i6S transmitter to trigger Return to Launch.
+                    </p>
+                </div>
             </div>
-            <h3 class="text-[18px] font-semibold text-[#1E293B]">Manual Flight Control — Use FlySky FS-i6S</h3>
-            <p class="text-[14px] text-[#64748B] mt-2">
-                Browser flight command transmission is disabled in telemetry-only ESP32 bridge v1.0. No RTL, takeoff,
-                brake,
-                or servo release commands are transmitted from this ground station. Command aircraft flight modes and
-                RTL
-                directly on the physical FlySky FS-i6S transmitter.
-            </p>
-            <div class="mt-6 flex items-center justify-end gap-3">
-                <button
-                    class="h-10 px-4 rounded-[8px] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold hover:bg-[#F8FAFC]"
-                    id="close-modal-btn" type="button">Close</button>
-                <button
-                    class="h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-semibold"
-                    id="confirm-rtl-btn" type="button">Understood</button>
+            <div class="flex justify-end gap-2">
+                <button type="button" id="close-modal-btn"
+                    class="h-9 px-4 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                    data-i18n="common.close">Close</button>
+                <button type="button" id="confirm-rtl-btn"
+                    class="h-9 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-medium"
+                    data-i18n="rtlModal.goMissions">Open Mission Control</button>
             </div>
+        </div>
+    </div>
+
+    <!-- OPERATOR PROFILE & PREFERENCES MODAL -->
+    <div id="profile-modal" class="fixed inset-0 bg-[#0F172A]/55 z-50 hidden flex items-center justify-center p-4 backdrop-blur-[1px]">
+        <div class="mc-modal-card rounded-[12px] max-w-lg w-full max-h-[92vh] overflow-y-auto">
+            <div class="px-5 py-4 mc-border-b flex items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-[16px] font-semibold" style="color: var(--text-primary)" data-i18n="profile.title">Operator Profile &amp; Preferences</h3>
+                    <p class="mc-supporting" data-i18n="profile.deviceNote">Preferences are saved locally on this device.</p>
+                </div>
+                <button type="button" id="profile-modal-close-btn"
+                    class="h-9 w-9 rounded-[8px] mc-btn-secondary inline-flex items-center justify-center shrink-0"
+                    aria-label="Close profile preferences">
+                    <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+            </div>
+
+            <form id="profile-form" class="p-5 space-y-5">
+                <div class="p-3.5 mc-subtile flex items-center gap-3">
+                    <div id="prof-preview-avatar"
+                        class="w-11 h-11 rounded-full bg-[#2563EB] text-white text-[15px] font-semibold flex items-center justify-center shrink-0">
+                        OP
+                    </div>
+                    <div class="min-w-0">
+                        <p id="prof-preview-name" class="text-[14px] font-semibold truncate" style="color: var(--text-primary)">Operator</p>
+                        <p id="prof-preview-role" class="text-[12px] truncate" style="color: var(--text-muted)">Ground Control</p>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                    <div class="sm:col-span-2">
+                        <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.nameLabel">Display Name</label>
+                        <input id="prof-name-input" type="text" maxlength="40" placeholder="Operator"
+                            class="w-full h-10 px-3 mc-input" />
+                    </div>
+                    <div>
+                        <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.initialsLabel">Avatar Initials</label>
+                        <input id="prof-initials-input" type="text" maxlength="3" placeholder="OP"
+                            class="w-full h-10 px-3 mc-input uppercase mc-mono-num" />
+                    </div>
+                    <div class="sm:col-span-3">
+                        <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.roleLabel">Role Title</label>
+                        <input id="prof-role-input" type="text" maxlength="40" placeholder="Ground Control"
+                            class="w-full h-10 px-3 mc-input" />
+                    </div>
+                </div>
+
+                <div class="space-y-3.5 pt-2 mc-border-t">
+                    <div>
+                        <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.themeLabel">Theme</label>
+                        <div class="grid grid-cols-3 gap-2">
+                            <button type="button" id="prof-theme-light" data-theme-choice="light"
+                                class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[13px] font-medium inline-flex items-center justify-center gap-1.5">
+                                <span class="material-symbols-outlined text-[16px]">light_mode</span>
+                                <span data-i18n="profile.themeLight">Light</span>
+                            </button>
+                            <button type="button" id="prof-theme-dark" data-theme-choice="dark"
+                                class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[13px] font-medium inline-flex items-center justify-center gap-1.5">
+                                <span class="material-symbols-outlined text-[16px]">dark_mode</span>
+                                <span data-i18n="profile.themeDark">Dark</span>
+                            </button>
+                            <button type="button" id="prof-theme-system" data-theme-choice="system"
+                                class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[13px] font-medium inline-flex items-center justify-center gap-1.5">
+                                <span class="material-symbols-outlined text-[16px]">contrast</span>
+                                <span data-i18n="profile.themeSystem">System</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.languageLabel">Language</label>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" id="prof-lang-en" data-lang-choice="en"
+                                class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[13px] font-medium">English</button>
+                            <button type="button" id="prof-lang-hi" data-lang-choice="hi"
+                                class="h-9 px-3 rounded-[8px] mc-btn-secondary text-[13px] font-medium">हिन्दी (Hindi)</button>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <div>
+                            <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="profile.densityLabel">Interface Density</label>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button type="button" id="prof-density-comfortable" data-density-choice="comfortable"
+                                    class="h-9 px-2.5 rounded-[8px] mc-btn-secondary text-[12px] font-medium"
+                                    data-i18n="profile.densityComfortable">Comfortable</button>
+                                <button type="button" id="prof-density-compact" data-density-choice="compact"
+                                    class="h-9 px-2.5 rounded-[8px] mc-btn-secondary text-[12px] font-medium"
+                                    data-i18n="profile.densityCompact">Compact</button>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[12px] font-medium mb-1.5" style="color: var(--text-secondary)" data-i18n="settings.defaultMapLayer">Preferred Map Layer</label>
+                            <select id="prof-map-layer-select" class="w-full h-9 px-3 mc-input text-[13px]">
+                                <option value="satellite" data-i18n="map.satellite">Satellite</option>
+                                <option value="standard" data-i18n="map.standard">Standard</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-3 mc-border-t">
+                    <span id="profile-save-msg" class="text-[12px] font-medium text-[#16A34A]"></span>
+                    <div class="flex items-center gap-2 ml-auto">
+                        <button type="button" id="prof-cancel-btn"
+                            class="h-9 px-4 rounded-[8px] mc-btn-secondary text-[13px] font-medium"
+                            data-i18n="common.close">Close</button>
+                        <button type="submit" id="prof-save-btn"
+                            class="h-9 px-5 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[13px] font-medium"
+                            data-i18n="profile.save">Save Profile</button>
+                    </div>
+                </div>
+            </form>
         </div>
     </div>
 
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
     <script src="https://medicopter-backend.onrender.com/socket.io/socket.io.js"></script>
-    <script src="./js/config.js?v=20261203-3"></script>
-    <script src="./js/telemetry-service.js?v=20261203-3"></script>
-    <script src="./js/components/ui-helpers.js?v=20261203-3"></script>
-    <script src="./js/components/header-sidebar.js?v=20261203-3"></script>
-    <script src="./js/pages/dashboard-page.js?v=20261203-3"></script>
-    <script src="./js/pages/gps-page.js?v=20261203-3"></script>
-    <script src="./js/pages/telemetry-page.js?v=20261203-3"></script>
-    <script src="./js/pages/missions-page.js?v=20261203-3"></script>
-    <script src="./js/pages/hardware-page.js?v=20261203-3"></script>
-    <script src="./js/pages/history-page.js?v=20261203-3"></script>
-    <script src="./js/pages/alerts-page.js?v=20261203-3"></script>
-    <script src="./js/pages/settings-page.js?v=20261203-3"></script>
-    <script src="./js/app.js?v=20261203-4"></script>
+    <script src="./js/config.js?v=20261204-1"></script>
+    <script src="./js/i18n.js?v=20261204-1"></script>
+    <script src="./js/components/ui-helpers.js?v=20261204-1"></script>
+    <script src="./js/telemetry-service.js?v=20261204-1"></script>
+    <script src="./js/components/header-sidebar.js?v=20261204-1"></script>
+    <script src="./js/pages/dashboard-page.js?v=20261204-1"></script>
+    <script src="./js/pages/gps-page.js?v=20261204-1"></script>
+    <script src="./js/pages/telemetry-page.js?v=20261204-1"></script>
+    <script src="./js/pages/missions-page.js?v=20261204-1"></script>
+    <script src="./js/pages/hardware-page.js?v=20261204-1"></script>
+    <script src="./js/pages/history-page.js?v=20261204-1"></script>
+    <script src="./js/pages/alerts-page.js?v=20261204-1"></script>
+    <script src="./js/pages/settings-page.js?v=20261204-1"></script>
+    <script src="./js/app.js?v=20261204-1"></script>
     <script>
         window.addEventListener('DOMContentLoaded', function () {
-            window.MedicopterApp.init();
+            if (window.MedicopterApp && typeof window.MedicopterApp.init === 'function') {
+                window.MedicopterApp.init();
+            }
         });
     </script>
 </body>

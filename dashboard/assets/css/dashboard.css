@@ -1,106 +1,540 @@
-/* MEDICOPTER Aviation Ground Control Stylesheet */
+/* MEDICOPTER Ground Control Station — Theme Tokens, Typography & Map Marker Styles */
 
-:root {
-    --bg-canvas: #F8FAFC;
-    --bg-surface: #FFFFFF;
-    --primary-blue: #2563EB;
-    --text-primary: #1E293B;
-    --text-secondary: #64748B;
-    --border-subtle: #E2E8F0;
-    --status-success: #16A34A;
-    --status-warning: #D97706;
-    --status-critical: #DC2626;
+:root,
+[data-theme="light"] {
+    color-scheme: light;
+    --bg-canvas: #f8fafc;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f1f5f9;
+    --bg-elevated: #ffffff;
+    --bg-hover: #f1f5f9;
+    --bg-input: #ffffff;
+    --border-subtle: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-border: #bfdbfe;
+    --success-bg: #f0fdf4;
+    --success-border: #bbf7d0;
+    --success-text: #15803d;
+    --warning-bg: #fffbeb;
+    --warning-border: #fde68a;
+    --warning-text: #b45309;
+    --danger-bg: #fef2f2;
+    --danger-border: #fecaca;
+    --danger-text: #b91c1c;
+    --neutral-bg: #f8fafc;
+    --neutral-border: #e2e8f0;
+    --neutral-text: #475569;
+    --chart-grid: #e2e8f0;
+    --chart-label: #64748b;
+    --chart-surface: #ffffff;
+    --map-bg: #e2e8f0;
+    --map-overlay-bg: rgba(15, 23, 42, 0.88);
+    --map-overlay-border: rgba(255, 255, 255, 0.14);
+    --shadow-card: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+    --shadow-modal: 0 20px 25px -5px rgba(15, 23, 42, 0.15), 0 8px 10px -6px rgba(15, 23, 42, 0.1);
+    --scrollbar-track: #f1f5f9;
+    --scrollbar-thumb: #cbd5e1;
+    --scrollbar-thumb-hover: #94a3b8;
+    --card-pad: 1.125rem;
+    --card-pad-sm: 1rem;
+    --main-pad: 1.25rem;
+}
+
+[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #0b1120;
+    --bg-surface: #111827;
+    --bg-subtle: #1e293b;
+    --bg-elevated: #162033;
+    --bg-hover: #1e293b;
+    --bg-input: #0f172a;
+    --border-subtle: #1f2937;
+    --border-strong: #334155;
+    --text-primary: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-border: rgba(59, 130, 246, 0.38);
+    --success-bg: rgba(22, 163, 74, 0.15);
+    --success-border: rgba(34, 197, 94, 0.35);
+    --success-text: #4ade80;
+    --warning-bg: rgba(217, 119, 6, 0.16);
+    --warning-border: rgba(245, 158, 11, 0.36);
+    --danger-bg: rgba(220, 38, 38, 0.16);
+    --danger-border: rgba(248, 113, 113, 0.36);
+    --danger-text: #f87171;
+    --warning-text: #fbbf24;
+    --neutral-bg: #1e293b;
+    --neutral-border: #334155;
+    --neutral-text: #94a3b8;
+    --chart-grid: #1f2937;
+    --chart-label: #94a3b8;
+    --chart-surface: #0f172a;
+    --map-bg: #0f172a;
+    --map-overlay-bg: rgba(15, 23, 42, 0.92);
+    --map-overlay-border: rgba(148, 163, 184, 0.25);
+    --shadow-card: 0 1px 3px 0 rgba(0, 0, 0, 0.4);
+    --shadow-modal: 0 25px 50px -12px rgba(0, 0, 0, 0.68);
+    --scrollbar-track: #0f172a;
+    --scrollbar-thumb: #334155;
+    --scrollbar-thumb-hover: #475569;
+}
+
+[data-density="compact"] {
+    --card-pad: 0.875rem;
+    --card-pad-sm: 0.75rem;
+    --main-pad: 0.875rem;
+}
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
 }
 
 html,
 body {
-    margin: 0;
-    padding: 0;
+    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
     -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
 }
 
-.font-mono {
+.mc-mono-num {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
 }
 
-.tabular-nums {
-    font-variant-numeric: tabular-nums;
-}
-
-/* Subtle custom scrollbar */
+/* Scrollbar polish */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-    background: #F1F5F9;
+    background: var(--scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-    background: #CBD5E1;
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
 }
 
-/* Leaflet integration */
-.leaflet-container {
-    font-family: 'Inter', sans-serif;
-    z-index: 10;
-    background: #0F172A;
+::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
 }
 
+/* Semantic surface & typography helpers */
+.mc-sidebar {
+    background-color: var(--bg-surface);
+    border-color: var(--border-subtle);
+}
+
+.mc-header {
+    background-color: var(--bg-surface);
+    border-color: var(--border-subtle);
+}
+
+.mc-main {
+    padding: var(--main-pad);
+}
+
+@media (min-width: 640px) {
+    [data-density="comfortable"] .mc-main {
+        padding: 1.5rem;
+    }
+}
+
+.mc-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    box-shadow: var(--shadow-card);
+}
+
+.mc-card-pad {
+    padding: var(--card-pad);
+}
+
+.mc-card-pad-sm {
+    padding: var(--card-pad-sm);
+}
+
+.mc-subtile {
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+}
+
+.mc-border-b {
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.mc-border-t {
+    border-top: 1px solid var(--border-subtle);
+}
+
+.mc-page-title {
+    font-size: 1.375rem;
+    line-height: 1.25;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--text-primary);
+}
+
+@media (min-width: 640px) {
+    .mc-page-title {
+        font-size: 1.5rem;
+    }
+}
+
+.mc-page-subtitle {
+    font-size: 0.875rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+    margin-top: 0.25rem;
+}
+
+.mc-section-title {
+    font-size: 1rem;
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.mc-card-title {
+    font-size: 0.875rem;
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.mc-card-kicker {
+    font-size: 0.75rem;
+    line-height: 1.3;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.mc-metric-val {
+    font-size: 1.5rem;
+    line-height: 1.2;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.mc-supporting {
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.mc-input {
+    background-color: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
+    border-radius: 8px;
+    font-size: 0.875rem;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mc-input::placeholder {
+    color: var(--text-muted);
+    opacity: 0.85;
+}
+
+.mc-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+/* Status pills */
+.mc-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+
+.mc-pill-success {
+    background-color: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success-text);
+}
+
+.mc-pill-warning {
+    background-color: var(--warning-bg);
+    border-color: var(--warning-border);
+    color: var(--warning-text);
+}
+
+.mc-pill-danger {
+    background-color: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger-text);
+}
+
+.mc-pill-neutral {
+    background-color: var(--neutral-bg);
+    border-color: var(--neutral-border);
+    color: var(--neutral-text);
+}
+
+.mc-pill-info {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+}
+
+.mc-banner {
+    border-radius: 8px;
+    border: 1px solid transparent;
+    padding: 0.625rem 0.875rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.45;
+}
+
+.mc-btn-secondary {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mc-btn-secondary:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.mc-nav-item {
+    color: var(--text-secondary);
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mc-nav-item:hover {
+    background-color: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.mc-nav-item.is-active {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* Dark theme automatic bridge for legacy utility classes in markup/charts */
+[data-theme="dark"] .bg-white {
+    background-color: var(--bg-surface) !important;
+}
+
+[data-theme="dark"] .bg-\[\#F8FAFC\] {
+    background-color: var(--bg-subtle) !important;
+}
+
+[data-theme="dark"] .bg-\[\#F1F5F9\] {
+    background-color: var(--bg-subtle) !important;
+}
+
+[data-theme="dark"] .hover\:bg-\[\#F8FAFC\]:hover {
+    background-color: var(--bg-hover) !important;
+}
+
+[data-theme="dark"] .border-\[\#E2E8F0\] {
+    border-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .border-\[\#CBD5E1\] {
+    border-color: var(--border-strong) !important;
+}
+
+[data-theme="dark"] .divide-\[\#E2E8F0\] > :not([hidden]) ~ :not([hidden]) {
+    border-color: var(--border-subtle) !important;
+}
+
+[data-theme="dark"] .text-\[\#1E293B\],
+[data-theme="dark"] .text-\[\#0F172A\] {
+    color: var(--text-primary) !important;
+}
+
+[data-theme="dark"] .text-\[\#475569\] {
+    color: var(--text-secondary) !important;
+}
+
+[data-theme="dark"] .text-\[\#64748B\] {
+    color: var(--text-muted) !important;
+}
+
+[data-theme="dark"] .bg-\[\#EFF6FF\] {
+    background-color: var(--accent-soft) !important;
+}
+
+[data-theme="dark"] .border-\[\#BFDBFE\] {
+    border-color: var(--accent-border) !important;
+}
+
+[data-theme="dark"] .text-\[\#2563EB\] {
+    color: #60a5fa !important;
+}
+
+[data-theme="dark"] .bg-\[\#F0FDF4\] {
+    background-color: var(--success-bg) !important;
+}
+
+[data-theme="dark"] .border-\[\#BBF7D0\] {
+    border-color: var(--success-border) !important;
+}
+
+[data-theme="dark"] .text-\[\#16A34A\] {
+    color: var(--success-text) !important;
+}
+
+[data-theme="dark"] .bg-\[\#FFFBEB\] {
+    background-color: var(--warning-bg) !important;
+}
+
+[data-theme="dark"] .border-\[\#FDE68A\] {
+    border-color: var(--warning-border) !important;
+}
+
+[data-theme="dark"] .text-\[\#D97706\] {
+    color: var(--warning-text) !important;
+}
+
+[data-theme="dark"] .bg-\[\#FEF2F2\] {
+    background-color: var(--danger-bg) !important;
+}
+
+[data-theme="dark"] .border-\[\#FECACA\] {
+    border-color: var(--danger-border) !important;
+}
+
+[data-theme="dark"] .text-\[\#DC2626\] {
+    color: var(--danger-text) !important;
+}
+
+[data-theme="dark"] select,
+[data-theme="dark"] input,
+[data-theme="dark"] textarea {
+    color-scheme: dark;
+}
+
+/* Modal shadow */
+.mc-modal-card {
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-modal);
+}
+
+/* Leaflet map container and crisp tile controls */
+#medicopter-map.leaflet-container {
+    background: var(--map-bg);
+    font-family: 'Inter', 'Noto Sans Devanagari', sans-serif;
+}
+
+#medicopter-map .leaflet-control-attribution {
+    background: var(--map-overlay-bg);
+    color: #cbd5e1;
+    border-top-left-radius: 6px;
+    padding: 2px 7px;
+    font-size: 10px;
+    line-height: 1.35;
+    backdrop-filter: blur(4px);
+}
+
+#medicopter-map .leaflet-control-attribution a {
+    color: #93c5fd;
+    text-decoration: none;
+}
+
+#medicopter-map .leaflet-control-attribution a:hover {
+    text-decoration: underline;
+}
+
+#medicopter-map .leaflet-popup-content-wrapper,
+#medicopter-map .leaflet-popup-tip {
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+}
+
+#medicopter-map .leaflet-tooltip.mc-drone-tooltip {
+    background: rgba(15, 23, 42, 0.92);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-family: 'Inter', 'Noto Sans Devanagari', sans-serif;
+    font-size: 11px;
+    font-weight: 500;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.3);
+    white-space: nowrap;
+}
+
+#medicopter-map .leaflet-tooltip-top.mc-drone-tooltip::before {
+    border-top-color: rgba(15, 23, 42, 0.92);
+}
+
+/* Transparent Quadcopter PNG Map Marker (no circular ring/box/shadow/badge) */
 .drone-marker-icon {
     background: transparent;
     border: none;
     box-shadow: none;
+    padding: 0;
+    overflow: visible;
 }
 
 .medicopter-drone-img {
-    position: absolute;
-    left: 0;
-    top: 0;
+    display: block;
     width: 56px;
     height: 56px;
     max-width: none;
     object-fit: contain;
     background: transparent;
     border: none;
+    border-radius: 0;
     box-shadow: none;
-    display: block;
     transform-origin: center center;
-    cursor: pointer;
+    transition: transform 0.28s linear, opacity 0.2s ease;
+    pointer-events: none;
     user-select: none;
-    -webkit-user-drag: none;
 }
 
+.medicopter-drone-img[data-telemetry-status="stale"] {
+    opacity: 0.78;
+}
+
+/* Emergency fallback arrow only if PNG asset fails to load */
 .medicopter-drone-fallback-arrow {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     display: flex;
     align-items: center;
     justify-content: center;
+    color: #2563eb;
     background: transparent;
-    border: none;
-    box-shadow: none;
     transform-origin: center center;
-    cursor: pointer;
-}
-
-.medicopter-drone-fallback-arrow--live {
-    color: var(--primary-blue);
+    transition: transform 0.28s linear;
 }
 
 .medicopter-drone-fallback-arrow--stale {
-    color: var(--status-warning);
+    color: #d97706;
+    opacity: 0.82;
 }
 
 @media (max-width: 640px) {
@@ -108,29 +542,9 @@ body {
         width: 44px;
         height: 44px;
     }
-}
 
-/* Consistent focus outline for accessibility */
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible {
-    outline: 2px solid var(--primary-blue);
-    outline-offset: 2px;
-}
-
-/* Smooth page enter transition */
-.page-section:not(.hidden) {
-    animation: pageFadeIn 140ms ease-out;
-}
-
-@keyframes pageFadeIn {
-    from {
-        opacity: 0;
-        transform: translateY(2px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
+    .medicopter-drone-fallback-arrow {
+        width: 28px;
+        height: 28px;
     }
 }

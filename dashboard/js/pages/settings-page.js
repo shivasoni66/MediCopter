@@ -1,5 +1,5 @@
 /**
- * Page 8: Settings Form Sync & Backend/Device Connection Diagnostics
+ * Page 8: Settings Form Sync, Geofence Controls & System Connection Diagnostics
  */
 (function (global) {
     'use strict';
@@ -21,9 +21,13 @@
         document.getElementById('set-notify-batt').checked = Boolean(s.notifyLowBattery);
         document.getElementById('set-notify-stale').checked = Boolean(s.notifyStale);
         document.getElementById('set-refresh-ms').value = s.refreshMs;
+
+        const profLayerSel = document.getElementById('prof-map-layer-select');
+        if (profLayerSel) profLayerSel.value = s.mapDefaultLayer || 'satellite';
     }
 
     function renderSettingsDiagnostics(snap) {
+        const { t } = global.MedicopterUIHelpers;
         const wsEl = document.getElementById('diag-ws-state');
         if (!wsEl) return;
         const sioLabel = snap.socketStatusLabel || 'DISCONNECTED';
@@ -42,7 +46,7 @@
         let errTxt = snap.connectionError;
         if (!errTxt) {
             errTxt = db.connected
-                ? 'None · MongoDB: connected'
+                ? 'MongoDB: connected'
                 : `DB: ${db.status || 'unavailable'}${db.error ? ' (' + db.error + ')' : ''}`;
         }
         document.getElementById('diag-error').textContent = errTxt;
@@ -50,15 +54,20 @@
         const opStatusEl = document.getElementById('operator-auth-status');
         if (opStatusEl) {
             if (snap.operatorAuthenticated) {
-                opStatusEl.textContent = 'Authenticated (Session active)';
+                opStatusEl.textContent = t('settings.signedInBadge', {}, 'Session Active');
                 opStatusEl.className = 'text-[12px] font-semibold text-[#16A34A]';
             } else if (snap.operatorAuthRequired) {
-                opStatusEl.textContent = 'Sign-in required (401)';
+                opStatusEl.textContent = `${t('settings.signedOutBadge', {}, 'Sign-in required')} (401)`;
                 opStatusEl.className = 'text-[12px] font-semibold text-[#D97706]';
             } else {
-                opStatusEl.textContent = 'Not signed in';
+                opStatusEl.textContent = t('settings.signedOutBadge', {}, 'Not Signed In');
                 opStatusEl.className = 'text-[12px] font-medium text-[#64748B]';
             }
+        }
+
+        const useDroneHomeBtn = document.getElementById('btn-use-drone-home');
+        if (useDroneHomeBtn) {
+            useDroneHomeBtn.disabled = !Boolean(snap.isLiveGps || snap.lastKnownCoord);
         }
     }
 

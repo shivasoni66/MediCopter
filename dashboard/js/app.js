@@ -1,5 +1,5 @@
 /**
- * MEDICOPTER Main Application Controller, Hash Router & Shared Map Coordinator
+ * MEDICOPTER Main Application Controller, Hash Router, Profile/Theme/Language Coordinator & Shared Map
  * Consumes solely validated live telemetry & operator configuration from TelemetryService.
  */
 (function (global) {
@@ -9,9 +9,19 @@
 
     function initApp() {
         const telemetry = new global.MedicopterTelemetryService();
-        const { escapeHtml, downloadFile } = global.MedicopterUIHelpers;
+        const helpers = global.MedicopterUIHelpers || {};
+        const escapeHtml = helpers.escapeHtml || ((v) => String(v ?? ''));
+        const downloadFile = helpers.downloadFile || (() => { });
+        const fmtDistance = helpers.fmtDistance || ((m) => (typeof m === 'number' && Number.isFinite(m) ? (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`) : 'N/A'));
+        const t = helpers.t || ((k, _v, fb) => fb || k);
+        const translateStatus = helpers.translateStatus || ((s) => String(s || ''));
         const { toggleSidebar, renderHeaderAndChrome } = global.MedicopterChrome;
         const Pages = global.MedicopterPages;
+        const i18n = global.MedicopterI18n;
+
+        if (i18n && typeof i18n.applyProfilePreferences === 'function') {
+            i18n.applyProfilePreferences();
+        }
 
         let currentRoute = 'dashboard';
         let latestSnap = telemetry.getLatestTelemetry();
@@ -28,6 +38,11 @@
         let map = null;
         let esriLayer = null;
         let stdLayer = null;
+        let stdFallbackLayer = null;
+        let activeBaseLayer = 'satellite';
+        let stdUsingOsmFallback = false;
+        let stdTileErrorCount = 0;
+
         let geofenceCircle = null;
         let plannedLine = null;
         let trailLine = null;
@@ -43,6 +58,8 @@
         let hasCenteredOnHardwareGps = false;
         const mapOverlays = { route: true, trail: true, geofence: true };
         const DRONE_MARKER_IMAGE_PATH = './assets/images/aeron-actual-quadcopter-map-marker.png';
+
+        let resizeTimer = null;
 
         function isFreshLiveHardwareTelemetry(snap) {
             const wsOpen = Boolean(
@@ -77,6 +94,11 @@
             activeDroneImgEl = null;
         }
 
+        function onWindowUnload() {
+            cleanupDroneMarkerHandlers();
+            if (resizeTimer) clearTimeout(resizeTimer);
+        }
+
         function getDroneTransformStyle(headingDeg) {
             const deg = typeof headingDeg === 'number' && Number.isFinite(headingDeg) ? Math.round(headingDeg) : 0;
             return `translate(-50%, -50%) rotate(${deg}deg)`;
@@ -108,11 +130,11 @@
         function buildDronePopupHtml(snap, isLastKnownOrStale) {
             const idTxt = escapeHtml((snap && snap.settings && snap.settings.droneId) || 'MEDICOPTER-01');
             const statusText = !isLastKnownOrStale
-                ? 'Live Telemetry'
+                ? translateStatus('Live Hardware')
                 : snap && snap.connectionState === 'disconnected'
-                    ? 'Disconnected · Last Known'
+                    ? `${translateStatus('Offline')} · Last Known`
                     : snap && snap.isStale
-                        ? 'Stale · Last Known'
+                        ? `${translateStatus('Stale')} · Last Known`
                         : 'Last Known Position';
             const statusColor = isLastKnownOrStale ? '#D97706' : '#16A34A';
             const hdgTxt = escapeHtml(formatHeadingDisplay(snap));
@@ -122,16 +144,16 @@
                 ? `${Number(coordArr[0]).toFixed(6)}, ${Number(coordArr[1]).toFixed(6)}`
                 : 'N/A';
 
-            return `<div class="text-[12px] text-[#1E293B] space-y-1 min-w-[180px]">
-                <div class="flex items-center justify-between gap-2 pb-1 border-b border-[#E2E8F0]">
+            return `<div class="text-[12px] space-y-1 min-w-[180px]" style="color: var(--text-primary)">
+                <div class="flex items-center justify-between gap-2 pb-1 mc-border-b">
                     <span class="font-semibold">${idTxt}</span>
                     <span class="inline-flex items-center gap-1 font-medium text-[11px]" style="color:${statusColor}">
                         <span class="inline-block w-2 h-2 rounded-full" style="background:${statusColor}"></span>${escapeHtml(statusText)}
                     </span>
                 </div>
-                <div class="flex justify-between gap-3"><span class="text-[#64748B]">Heading</span><strong class="font-mono">${hdgTxt}</strong></div>
-                <div class="flex justify-between gap-3"><span class="text-[#64748B]">GNSS</span><strong class="font-mono">${fixLabel}</strong></div>
-                <div class="flex justify-between gap-3"><span class="text-[#64748B]">Position</span><span class="font-mono">${escapeHtml(coordTxt)}</span></div>
+                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)">${escapeHtml(t('map.heading', {}, 'Heading'))}</span><strong class="mc-mono-num">${hdgTxt}</strong></div>
+                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)">GNSS</span><strong class="mc-mono-num">${fixLabel}</strong></div>
+                <div class="flex justify-between gap-3"><span style="color: var(--text-muted)">${escapeHtml(t('common.coordinates', {}, 'Position'))}</span><span class="mc-mono-num">${escapeHtml(coordTxt)}</span></div>
             </div>`;
         }
 
@@ -139,7 +161,7 @@
             const idTxt = (snap && snap.settings && snap.settings.droneId) || 'MEDICOPTER-01';
             const hdgTxt = formatHeadingDisplay(snap);
             const stateTxt = isLastKnownOrStale ? 'LAST KNOWN POSITION' : 'LIVE';
-            return `${idTxt} · Heading ${hdgTxt} · ${stateTxt}`;
+            return `${idTxt} · ${hdgTxt} · ${stateTxt}`;
         }
 
         function attachDroneMarkerImageListeners(marker) {
@@ -181,7 +203,7 @@
             return L.divIcon({
                 className: 'drone-marker-icon',
                 html: `<div class="flex flex-col items-center -translate-x-1/2 -translate-y-1/2">
-                    <div class="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center font-bold text-xs ring-2 ring-white">H</div>
+                    <div class="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center font-bold text-xs ring-2 ring-white shadow-sm">H</div>
                     <span class="mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white font-medium text-[11px] whitespace-nowrap">${escapeHtml(label)}</span>
                 </div>`,
                 iconSize: [0, 0]
@@ -192,7 +214,7 @@
             return L.divIcon({
                 className: 'drone-marker-icon',
                 html: `<div class="flex flex-col items-center -translate-x-1/2 -translate-y-1/2">
-                    <div class="relative w-8 h-8 rounded-full bg-[#DC2626] text-white flex items-center justify-center ring-2 ring-white">
+                    <div class="relative w-8 h-8 rounded-full bg-[#DC2626] text-white flex items-center justify-center ring-2 ring-white shadow-sm">
                         <span class="material-symbols-outlined text-[18px]">local_hospital</span>
                     </div>
                     <span class="mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white font-medium text-[11px] whitespace-nowrap border-l-2 border-[#DC2626]">${escapeHtml(label)}</span>
@@ -202,16 +224,43 @@
         }
 
         function setMapLayerButtons(layer) {
+            activeBaseLayer = layer === 'standard' ? 'standard' : 'satellite';
             const btnSat = document.getElementById('toggle-sat');
             const btnStd = document.getElementById('toggle-std');
-            if (!btnSat || !btnStd) return;
-            if (layer === 'satellite') {
-                btnSat.className = 'h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] transition-colors';
-                btnStd.className = 'h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] transition-colors';
-            } else {
-                btnStd.className = 'h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] transition-colors';
-                btnSat.className = 'h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] transition-colors';
+            const titleEl = document.getElementById('map-card-title');
+            if (titleEl) {
+                titleEl.textContent = activeBaseLayer === 'satellite'
+                    ? t('map.satelliteTitle', {}, 'Satellite Map')
+                    : t('map.standardTitle', {}, 'Standard Map');
             }
+            if (!btnSat || !btnStd) return;
+            if (activeBaseLayer === 'satellite') {
+                btnSat.className = 'h-8 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] whitespace-nowrap transition-colors';
+                btnStd.className = 'h-8 px-2.5 rounded-[6px] text-[#64748B] font-medium whitespace-nowrap transition-colors';
+            } else {
+                btnStd.className = 'h-8 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] whitespace-nowrap transition-colors';
+                btnSat.className = 'h-8 px-2.5 rounded-[6px] text-[#64748B] font-medium whitespace-nowrap transition-colors';
+            }
+        }
+
+        function switchBaseLayer(layer) {
+            if (!map) {
+                setMapLayerButtons(layer);
+                return;
+            }
+            const next = layer === 'standard' ? 'standard' : 'satellite';
+            if (next === 'satellite') {
+                if (map.hasLayer(stdLayer)) map.removeLayer(stdLayer);
+                if (stdFallbackLayer && map.hasLayer(stdFallbackLayer)) map.removeLayer(stdFallbackLayer);
+                if (!map.hasLayer(esriLayer)) map.addLayer(esriLayer);
+            } else {
+                if (map.hasLayer(esriLayer)) map.removeLayer(esriLayer);
+                const stdActive = stdUsingOsmFallback && stdFallbackLayer ? stdFallbackLayer : stdLayer;
+                if (!map.hasLayer(stdActive)) map.addLayer(stdActive);
+            }
+            setMapLayerButtons(next);
+            const tileErrEl = document.getElementById('map-tile-error');
+            if (tileErrEl && next === 'satellite') tileErrEl.classList.add('hidden');
         }
 
         function syncMissionSelectOptions(snap) {
@@ -219,12 +268,12 @@
             if (!sel) return;
             const activeId = snap.activeMissionId || '';
             const validMissions = snap.missions.filter((m) => m.status !== 'Cancelled');
-            const opts = ['<option value="">No Target Selected</option>'];
+            const opts = [`<option value="">${escapeHtml(t('map.noTarget', {}, 'No Target Selected'))}</option>`];
             validMissions.forEach((m) => {
                 opts.push(`<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}: ${escapeHtml(m.destinationName)}</option>`);
             });
             if (snap.target && !snap.activeMission) {
-                const lbl = snap.target.isTemporary ? `Temp Pin (Not Saved): ${snap.target.name}` : snap.target.name;
+                const lbl = snap.target.isTemporary ? `Temp Pin: ${snap.target.name}` : snap.target.name;
                 opts.push(`<option value="__custom__">${escapeHtml(lbl)}</option>`);
             }
             const nextHtml = opts.join('');
@@ -238,7 +287,6 @@
             if (!map) return;
             const cfg = telemetry.getRouteConfig();
 
-            // Operator-configured Home Base (only shown if genuinely configured)
             if (cfg.home) {
                 if (!homeMarker) {
                     homeMarker = L.marker([cfg.home.lat, cfg.home.lng], { icon: createHomeIcon(cfg.home.name) });
@@ -251,27 +299,35 @@
                 map.removeLayer(homeMarker);
             }
 
-            // Operator-configured Geofence Boundary (only shown if Home + Geofence Radius configured)
-            if (cfg.home && typeof cfg.geofenceRadiusM === 'number' && mapOverlays.geofence) {
+            const isOutsideFence = Boolean(latestSnap && latestSnap.geofence && latestSnap.geofence.status === 'outside');
+            const fenceColor = isOutsideFence ? '#DC2626' : '#2563EB';
+            if (cfg.home && typeof cfg.geofenceRadiusM === 'number' && cfg.geofenceRadiusM >= 10 && mapOverlays.geofence) {
                 if (!geofenceCircle) {
                     geofenceCircle = L.circle([cfg.home.lat, cfg.home.lng], {
                         radius: cfg.geofenceRadiusM,
-                        color: '#2563EB',
-                        weight: 1.5,
+                        color: fenceColor,
+                        weight: isOutsideFence ? 2.5 : 1.75,
                         dashArray: '6, 4',
-                        fillColor: '#2563EB',
-                        fillOpacity: 0.08
+                        fillColor: fenceColor,
+                        fillOpacity: isOutsideFence ? 0.14 : 0.08
                     });
                 } else {
                     geofenceCircle.setLatLng([cfg.home.lat, cfg.home.lng]);
                     geofenceCircle.setRadius(cfg.geofenceRadiusM);
+                    if (typeof geofenceCircle.setStyle === 'function') {
+                        geofenceCircle.setStyle({
+                            color: fenceColor,
+                            weight: isOutsideFence ? 2.5 : 1.75,
+                            fillColor: fenceColor,
+                            fillOpacity: isOutsideFence ? 0.14 : 0.08
+                        });
+                    }
                 }
                 if (!map.hasLayer(geofenceCircle)) geofenceCircle.addTo(map);
             } else if (geofenceCircle && map.hasLayer(geofenceCircle)) {
                 map.removeLayer(geofenceCircle);
             }
 
-            // Operator-created Mission / Target pin (only shown if genuinely configured)
             if (cfg.target) {
                 if (!targetMarker) {
                     targetMarker = L.marker([cfg.target.lat, cfg.target.lng], { icon: createTargetIcon(cfg.target.name) });
@@ -284,13 +340,28 @@
                 map.removeLayer(targetMarker);
             }
 
-            // Planned Route Line (only when genuine waypoints >= 2 exist: e.g. Home -> Target)
             if (cfg.waypoints.length >= 2 && mapOverlays.route) {
                 plannedLine.setLatLngs(cfg.waypoints.map((w) => [w.lat, w.lng]));
                 if (!map.hasLayer(plannedLine)) plannedLine.addTo(map);
             } else if (plannedLine && map.hasLayer(plannedLine)) {
                 map.removeLayer(plannedLine);
             }
+        }
+
+        function focusMapOnHomeOrGeofence() {
+            if (!map) return;
+            const cfg = telemetry.getRouteConfig();
+            if (!cfg.home) return;
+            if (geofenceCircle && map.hasLayer(geofenceCircle) && typeof geofenceCircle.getBounds === 'function') {
+                try {
+                    const bounds = geofenceCircle.getBounds();
+                    if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
+                        map.fitBounds(bounds.pad(0.25), { maxZoom: 17 });
+                        return;
+                    }
+                } catch (_) { }
+            }
+            map.setView([cfg.home.lat, cfg.home.lng], 15);
         }
 
         function toggleSetTargetMode(force) {
@@ -300,51 +371,81 @@
             if (banner) banner.classList.toggle('hidden', !setTargetMode);
             if (btn) {
                 btn.className = setTargetMode
-                    ? 'h-9 px-3 rounded-[8px] border border-[#DC2626] bg-[#FEF2F2] text-[#DC2626] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors'
-                    : 'h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors';
+                    ? 'h-9 px-3 rounded-[8px] border border-[#DC2626] bg-[#FEF2F2] text-[#DC2626] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors'
+                    : 'h-9 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap';
             }
         }
 
         function initMapOnce() {
             if (map || typeof L === 'undefined') return;
-            const home = telemetry.getHomeCoords();
+            const cfg = telemetry.getRouteConfig();
+            const home = cfg.home;
             map = L.map('leaflet-map', {
-                center: home ? [home.lat, home.lng] : [20, 0],
-                zoom: home ? 14 : 2,
+                center: home ? [home.lat, home.lng] : [20.5937, 78.9629],
+                zoom: home ? 15 : 4,
                 zoomControl: false,
-                attributionControl: false
+                attributionControl: true
             });
+            if (map.attributionControl && typeof map.attributionControl.setPrefix === 'function') {
+                map.attributionControl.setPrefix(false);
+            }
 
             esriLayer = L.tileLayer(
                 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-                { maxZoom: 19 }
+                {
+                    maxZoom: 19,
+                    attribution: '&copy; Esri, Maxar, Earthstar Geographics'
+                }
             );
             stdLayer = L.tileLayer(
-                'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-                { maxZoom: 19 }
+                'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+                {
+                    subdomains: 'abcd',
+                    maxZoom: 19,
+                    attribution: '&copy; OpenStreetMap contributors &copy; CARTO'
+                }
+            );
+            stdFallbackLayer = L.tileLayer(
+                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                {
+                    maxZoom: 19,
+                    attribution: '&copy; OpenStreetMap contributors'
+                }
             );
 
             const tileLoadEl = document.getElementById('map-tile-loading');
             const tileErrEl = document.getElementById('map-tile-error');
             const onTileLoading = () => { if (tileLoadEl) tileLoadEl.classList.remove('hidden'); };
-            const onTileLoad = () => {
+            const onTileLoad = (layerId) => () => {
                 if (tileLoadEl) tileLoadEl.classList.add('hidden');
-                if (tileErrEl) tileErrEl.classList.add('hidden');
+                if (layerId === 'std') stdTileErrorCount = 0;
+                if (tileErrEl && !(layerId === 'fallback' && stdUsingOsmFallback)) {
+                    tileErrEl.classList.add('hidden');
+                }
             };
-            const onTileError = () => {
+            const onStdTileError = () => {
+                if (tileLoadEl) tileLoadEl.classList.add('hidden');
+                stdTileErrorCount += 1;
+                if (activeBaseLayer === 'standard' && !stdUsingOsmFallback && stdTileErrorCount >= 3) {
+                    stdUsingOsmFallback = true;
+                    if (map.hasLayer(stdLayer)) map.removeLayer(stdLayer);
+                    if (!map.hasLayer(stdFallbackLayer)) map.addLayer(stdFallbackLayer);
+                    if (tileErrEl) {
+                        tileErrEl.textContent = t('map.stdFallbackOsm', {}, 'Standard map fallback active');
+                        tileErrEl.classList.remove('hidden');
+                    }
+                }
+            };
+            const onOtherTileError = () => {
                 if (tileLoadEl) tileLoadEl.classList.add('hidden');
                 if (tileErrEl) tileErrEl.classList.remove('hidden');
             };
-            esriLayer.on('loading', onTileLoading).on('load', onTileLoad).on('tileerror', onTileError);
-            stdLayer.on('loading', onTileLoading).on('load', onTileLoad).on('tileerror', onTileError);
 
-            if (telemetry.getSettings().mapDefaultLayer === 'standard') {
-                stdLayer.addTo(map);
-                setMapLayerButtons('standard');
-            } else {
-                esriLayer.addTo(map);
-                setMapLayerButtons('satellite');
-            }
+            esriLayer.on('loading', onTileLoading).on('load', onTileLoad('esri')).on('tileerror', onOtherTileError);
+            stdLayer.on('loading', onTileLoading).on('load', onTileLoad('std')).on('tileerror', onStdTileError);
+            stdFallbackLayer.on('loading', onTileLoading).on('load', onTileLoad('fallback')).on('tileerror', onOtherTileError);
+
+            switchBaseLayer(telemetry.getSettings().mapDefaultLayer === 'standard' ? 'standard' : 'satellite');
 
             plannedLine = L.polyline([], {
                 color: '#2563EB',
@@ -359,12 +460,14 @@
                 opacity: 0.95
             }).addTo(map);
 
-            // NOTE: droneMarker is NOT created here. It is created ONLY after genuine valid GPS coordinates + fix arrive.
             syncMapOverlaysGeometry();
+            if (home && typeof cfg.geofenceRadiusM === 'number') {
+                focusMapOnHomeOrGeofence();
+            }
 
             map.on('click', (e) => {
                 if (!setTargetMode) return;
-                telemetry.setTarget(e.latlng.lat, e.latlng.lng, `Operator Pin (${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)})`);
+                telemetry.setTarget(e.latlng.lat, e.latlng.lng, `Target (${e.latlng.lat.toFixed(4)}, ${e.latlng.lng.toFixed(4)})`);
                 syncMapOverlaysGeometry();
                 toggleSetTargetMode(false);
             });
@@ -372,41 +475,61 @@
 
         function updateMapStatusOverlay(snap) {
             const banner = document.getElementById('map-status-banner');
-            if (!banner) return;
+            const gfBanner = document.getElementById('geofence-advisory-banner');
+            const u = snap.settings.units;
 
-            let msg = null;
-            let cls = 'bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]';
+            if (banner) {
+                let msg = null;
+                let cls = 'bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]';
 
-            if (!snap.settings.socketUrl && !snap.settings.apiBaseUrl) {
-                msg = 'Backend disconnected · Configure Render Backend URL in Settings';
-                cls = 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
-            } else if (snap.connectionState === 'connecting' || snap.connectionState === 'reconnecting') {
-                msg = `Connecting to backend (${snap.backendHost})...`;
-            } else if (snap.connectionState === 'disconnected') {
-                msg = snap.lastKnownCoord
-                    ? `Device ${snap.settings.droneId} offline · LAST KNOWN POSITION (${snap.lastKnownCoordAt || 'N/A'})`
-                    : `Device ${snap.settings.droneId} offline · No GPS position received`;
-                cls = 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
-            } else if (snap.connectionState === 'stale') {
-                msg = snap.lastKnownCoord
-                    ? `GPS telemetry stale (>3.5s) · LAST KNOWN POSITION (${snap.lastKnownCoordAt || snap.lastPacketTimeStr})`
-                    : 'GPS telemetry stale (>3.5s) · No valid GPS received';
-            } else if (snap.connectionState === 'ws_connected_no_telemetry') {
-                msg = `ESP32 (${snap.settings.droneId}) connected to cloud · Waiting for GPS data...`;
-            } else if (!snap.isLiveGps) {
-                msg = snap.lastKnownCoord
-                    ? `GPS has no fix (${snap.satellites ?? 0} sats) · LAST KNOWN POSITION shown`
-                    : `GPS has no fix (${snap.satellites ?? 0} sats · ${snap.gpsFix || 'No Fix'})`;
-            } else if (snap.gpsQuality && (snap.gpsQuality.qualityLevel === 'poor' || snap.gpsQuality.qualityLevel === 'moderate')) {
-                msg = `${snap.gpsFix} · ${snap.gpsQuality.qualityLabel} (${snap.satellites ?? 'N/A'} sats, HDOP ${typeof snap.hdop === 'number' ? snap.hdop.toFixed(2) : 'N/A'}) — Autonomous Readiness Blocked`;
+                if (snap.connectionState === 'disconnected') {
+                    msg = snap.lastKnownCoord
+                        ? t('map.showingLastKnown', { status: translateStatus('Offline') })
+                        : t('map.waitingGps');
+                    cls = 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
+                } else if (snap.connectionState === 'stale') {
+                    msg = snap.lastKnownCoord
+                        ? t('map.showingLastKnown', { status: translateStatus('Stale') })
+                        : t('gps.bannerStale', { sats: snap.satellites ?? 0, fix: snap.gpsFix || 'No Fix' });
+                } else if (snap.connectionState === 'connecting' || snap.connectionState === 'reconnecting' || snap.connectionState === 'ws_connected_no_telemetry') {
+                    msg = snap.geofence && snap.geofence.configured
+                        ? t('map.waitingHomeConfigured', { radius: fmtDistance(snap.geofence.radiusM, u) })
+                        : t('map.waitingGps');
+                } else if (!snap.isLiveGps) {
+                    msg = snap.lastKnownCoord
+                        ? t('map.showingLastKnown', { status: translateStatus('No Fix') })
+                        : t('gps.bannerNoFix', { sats: snap.satellites ?? 0 });
+                } else if (snap.gpsQuality && (snap.gpsQuality.qualityLevel === 'poor' || snap.gpsQuality.qualityLevel === 'moderate')) {
+                    msg = `${snap.gpsFix} · ${translateStatus(snap.gpsQuality.qualityLabel)} (${snap.satellites ?? 0} sats)`;
+                }
+
+                if (msg) {
+                    banner.className = `absolute top-3 left-3 z-[450] px-3 py-1.5 rounded-[8px] text-[12px] font-medium flex items-center gap-2 max-w-[calc(100%-24px)] ${cls}`;
+                    banner.textContent = msg;
+                } else {
+                    banner.className = 'hidden';
+                    banner.textContent = '';
+                }
             }
 
-            if (msg) {
-                banner.className = `absolute top-3 left-3 z-[450] px-3 py-1.5 rounded-[8px] text-[12px] font-semibold flex items-center gap-2 ${cls}`;
-                banner.textContent = msg;
-            } else {
-                banner.className = 'hidden';
-                banner.textContent = '';
+            if (gfBanner) {
+                const gf = snap.geofence;
+                if (!gf || !gf.configured) {
+                    gfBanner.className = 'hidden';
+                    gfBanner.innerHTML = '';
+                } else if (gf.status === 'outside') {
+                    const txt = t('geofence.outsideBanner', { dist: fmtDistance(gf.distanceM, u), limit: fmtDistance(gf.radiusM, u) });
+                    gfBanner.className = 'px-4 py-2 mc-border-b text-[12px] font-semibold flex flex-wrap items-center justify-between gap-2 bg-[#FEF2F2] text-[#DC2626]';
+                    gfBanner.innerHTML = `<span class="inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">warning</span><span>${escapeHtml(txt)}</span></span><span class="mc-mono-num">${escapeHtml(fmtDistance(gf.distanceM, u))}</span>`;
+                } else if (gf.status === 'inside') {
+                    const txt = t('geofence.insideBanner', { dist: fmtDistance(gf.distanceM, u), limit: fmtDistance(gf.radiusM, u) });
+                    gfBanner.className = 'px-4 py-2 mc-border-b text-[12px] font-medium flex flex-wrap items-center justify-between gap-2 bg-[#F0FDF4] text-[#16A34A]';
+                    gfBanner.innerHTML = `<span class="inline-flex items-center gap-1.5"><span class="material-symbols-outlined text-[16px]">verified_user</span><span>${escapeHtml(txt)}</span></span><span class="mc-mono-num">${escapeHtml(fmtDistance(gf.distanceM, u))}</span>`;
+                } else {
+                    const txt = t('geofence.gpsNotSetBanner', { home: `${gf.home.lat.toFixed(4)}, ${gf.home.lng.toFixed(4)}`, limit: fmtDistance(gf.radiusM, u) });
+                    gfBanner.className = 'px-4 py-2 mc-border-b text-[12px] font-medium flex flex-wrap items-center justify-between gap-2 bg-[#EFF6FF] text-[#2563EB]';
+                    gfBanner.textContent = txt;
+                }
             }
         }
 
@@ -435,7 +558,8 @@
                     droneMarker.bindTooltip(tooltipText, {
                         direction: 'top',
                         offset: [0, -30],
-                        opacity: 0.96
+                        opacity: 0.96,
+                        className: 'mc-drone-tooltip'
                     });
                 }
                 lastDroneIconKey = nextIconKey;
@@ -486,7 +610,6 @@
                         map.panTo(coords, { animate: true, duration: 0.35 });
                     }
                 } else if (snap.lastKnownCoord) {
-                    // Retain last known position ONLY with unmistakable LAST KNOWN POSITION label
                     upsertDroneMarker(snap.lastKnownCoord, snap, true);
                 } else if (droneMarker && map.hasLayer(droneMarker)) {
                     cleanupDroneMarkerHandlers();
@@ -520,26 +643,24 @@
 
             document.querySelectorAll('.nav-item').forEach((btn) => {
                 const active = btn.dataset.route === route;
-                btn.className = active
-                    ? 'nav-item flex items-center justify-between px-3 h-10 rounded-[8px] bg-[#EFF6FF] text-[#2563EB] font-semibold transition-colors text-left w-full'
-                    : 'nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full';
-                const icon = btn.querySelector('.material-symbols-outlined');
-                if (icon) {
-                    icon.className = active
-                        ? 'material-symbols-outlined text-[20px] text-[#2563EB]'
-                        : 'material-symbols-outlined text-[20px] text-[#64748B]';
-                }
+                btn.classList.toggle('is-active', active);
+                btn.classList.toggle('font-semibold', active);
+                btn.classList.toggle('font-medium', !active);
             });
 
             const viewport = document.getElementById('map-viewport');
             if (route === 'dashboard' && dashboardMapSlot && mapCardEl) {
+                mapCardEl.classList.remove('hidden');
                 dashboardMapSlot.appendChild(mapCardEl);
-                if (viewport) viewport.style.height = '420px';
+                if (viewport) viewport.style.height = global.innerWidth < 640 ? '340px' : '420px';
                 if (map) setTimeout(() => map.invalidateSize(), 60);
             } else if (route === 'gps' && gpsMapSlot && mapCardEl) {
+                mapCardEl.classList.remove('hidden');
                 gpsMapSlot.appendChild(mapCardEl);
-                if (viewport) viewport.style.height = '540px';
+                if (viewport) viewport.style.height = global.innerWidth < 640 ? '380px' : '540px';
                 if (map) setTimeout(() => map.invalidateSize(), 60);
+            } else if (mapCardEl) {
+                mapCardEl.classList.add('hidden');
             }
 
             if (global.innerWidth < 768) toggleSidebar(false);
@@ -569,6 +690,125 @@
             }
         }
 
+        function bindProfileModal() {
+            const modal = document.getElementById('profile-modal');
+            const openBtn = document.getElementById('profile-trigger-btn');
+            const closeBtn = document.getElementById('profile-modal-close-btn');
+            const cancelBtn = document.getElementById('prof-cancel-btn');
+            const form = document.getElementById('profile-form');
+            const nameInput = document.getElementById('prof-name-input');
+            const initialsInput = document.getElementById('prof-initials-input');
+            const roleInput = document.getElementById('prof-role-input');
+            const prevAvatar = document.getElementById('prof-preview-avatar');
+            const prevName = document.getElementById('prof-preview-name');
+            const prevRole = document.getElementById('prof-preview-role');
+            const mapLayerSelect = document.getElementById('prof-map-layer-select');
+            const saveMsgEl = document.getElementById('profile-save-msg');
+            if (!modal || !form || !i18n) return;
+
+            let draft = i18n.getProfilePrefs();
+
+            function updateChoiceButtonGroup(selector, attr, activeValue) {
+                document.querySelectorAll(selector).forEach((btn) => {
+                    const isMatch = btn.getAttribute(attr) === activeValue;
+                    btn.classList.toggle('border-[#2563EB]', isMatch);
+                    btn.classList.toggle('bg-[#EFF6FF]', isMatch);
+                    btn.classList.toggle('text-[#2563EB]', isMatch);
+                    btn.classList.toggle('font-semibold', isMatch);
+                });
+            }
+
+            function syncModalPreview() {
+                const name = String(nameInput.value || '').trim() || 'Operator';
+                const role = String(roleInput.value || '').trim() || 'Ground Control';
+                const init = i18n.deriveInitials(name, initialsInput.value);
+                if (prevAvatar) prevAvatar.textContent = init;
+                if (prevName) prevName.textContent = name;
+                if (prevRole) prevRole.textContent = role;
+            }
+
+            function openProfileModal() {
+                draft = i18n.getProfilePrefs();
+                nameInput.value = draft.displayName;
+                initialsInput.value = draft.initials;
+                roleInput.value = draft.roleTitle;
+                if (mapLayerSelect) mapLayerSelect.value = telemetry.getSettings().mapDefaultLayer || 'satellite';
+                if (saveMsgEl) saveMsgEl.textContent = '';
+                updateChoiceButtonGroup('[data-theme-choice]', 'data-theme-choice', draft.theme);
+                updateChoiceButtonGroup('[data-lang-choice]', 'data-lang-choice', draft.language);
+                updateChoiceButtonGroup('[data-density-choice]', 'data-density-choice', draft.density);
+                syncModalPreview();
+                modal.classList.remove('hidden');
+            }
+
+            function closeProfileModal() {
+                modal.classList.add('hidden');
+            }
+
+            if (openBtn) openBtn.addEventListener('click', openProfileModal);
+            if (closeBtn) closeBtn.addEventListener('click', closeProfileModal);
+            if (cancelBtn) cancelBtn.addEventListener('click', closeProfileModal);
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) closeProfileModal();
+            });
+
+            [nameInput, initialsInput, roleInput].forEach((el) => {
+                if (el) el.addEventListener('input', syncModalPreview);
+            });
+
+            document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    draft.theme = btn.getAttribute('data-theme-choice') || 'light';
+                    updateChoiceButtonGroup('[data-theme-choice]', 'data-theme-choice', draft.theme);
+                    i18n.saveProfilePrefs({ theme: draft.theme });
+                });
+            });
+
+            document.querySelectorAll('[data-lang-choice]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    draft.language = btn.getAttribute('data-lang-choice') || 'en';
+                    updateChoiceButtonGroup('[data-lang-choice]', 'data-lang-choice', draft.language);
+                    i18n.saveProfilePrefs({ language: draft.language });
+                    setMapLayerButtons(activeBaseLayer);
+                    renderCurrentPage(latestSnap);
+                });
+            });
+
+            document.querySelectorAll('[data-density-choice]').forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    draft.density = btn.getAttribute('data-density-choice') || 'comfortable';
+                    updateChoiceButtonGroup('[data-density-choice]', 'data-density-choice', draft.density);
+                    i18n.saveProfilePrefs({ density: draft.density });
+                    if (map) setTimeout(() => map.invalidateSize(), 60);
+                });
+            });
+
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const saved = i18n.saveProfilePrefs({
+                    displayName: nameInput.value,
+                    initials: initialsInput.value,
+                    roleTitle: roleInput.value,
+                    theme: draft.theme,
+                    language: draft.language,
+                    density: draft.density
+                });
+                const chosenLayer = mapLayerSelect && mapLayerSelect.value === 'standard' ? 'standard' : 'satellite';
+                if (telemetry.getSettings().mapDefaultLayer !== chosenLayer) {
+                    telemetry.saveSettings({ mapDefaultLayer: chosenLayer });
+                    Pages.syncSettingsForm(telemetry.getSettings());
+                }
+                switchBaseLayer(chosenLayer);
+                syncModalPreview();
+                renderCurrentPage(latestSnap);
+                if (saveMsgEl) {
+                    saveMsgEl.textContent = t('profile.saved', {}, 'Profile saved on this device.');
+                    setTimeout(() => { saveMsgEl.textContent = ''; }, 3000);
+                }
+                draft = saved;
+            });
+        }
+
         function bindAllHandlers() {
             document.querySelectorAll('.nav-item').forEach((btn) => {
                 btn.addEventListener('click', () => navigateTo(btn.dataset.route));
@@ -590,31 +830,45 @@
             document.getElementById('close-modal-btn').addEventListener('click', () => rtlModal.classList.add('hidden'));
             document.getElementById('confirm-rtl-btn').addEventListener('click', () => {
                 rtlModal.classList.add('hidden');
+                navigateTo('missions');
+            });
+            rtlModal.addEventListener('click', (e) => {
+                if (e.target === rtlModal) rtlModal.classList.add('hidden');
             });
 
+            bindProfileModal();
+
+            // Telemetry quick metric/imperial switcher
+            const btnMetric = document.getElementById('btn-tel-metric');
+            const btnImp = document.getElementById('btn-tel-imperial');
+            if (btnMetric) {
+                btnMetric.addEventListener('click', () => {
+                    telemetry.saveSettings({ units: 'metric' });
+                    Pages.syncSettingsForm(telemetry.getSettings());
+                    renderCurrentPage(telemetry.getLatestTelemetry());
+                });
+            }
+            if (btnImp) {
+                btnImp.addEventListener('click', () => {
+                    telemetry.saveSettings({ units: 'imperial' });
+                    Pages.syncSettingsForm(telemetry.getSettings());
+                    renderCurrentPage(telemetry.getLatestTelemetry());
+                });
+            }
+
             // Map toolbar controls
-            document.getElementById('toggle-sat').addEventListener('click', () => {
-                if (!map) return;
-                if (!map.hasLayer(esriLayer)) map.addLayer(esriLayer);
-                if (map.hasLayer(stdLayer)) map.removeLayer(stdLayer);
-                setMapLayerButtons('satellite');
-            });
-            document.getElementById('toggle-std').addEventListener('click', () => {
-                if (!map) return;
-                if (!map.hasLayer(stdLayer)) map.addLayer(stdLayer);
-                if (map.hasLayer(esriLayer)) map.removeLayer(esriLayer);
-                setMapLayerButtons('standard');
-            });
+            document.getElementById('toggle-sat').addEventListener('click', () => switchBaseLayer('satellite'));
+            document.getElementById('toggle-std').addEventListener('click', () => switchBaseLayer('standard'));
             document.getElementById('btn-center-drone').addEventListener('click', () => {
                 const home = telemetry.getHomeCoords();
                 const focusCoord =
                     latestSnap.isLiveGps
                         ? [latestSnap.lat, latestSnap.lng]
                         : latestSnap.lastKnownCoord
-                        ? latestSnap.lastKnownCoord
-                        : home
-                        ? [home.lat, home.lng]
-                        : null;
+                            ? latestSnap.lastKnownCoord
+                            : home
+                                ? [home.lat, home.lng]
+                                : null;
                 if (map && focusCoord) {
                     map.flyTo(focusCoord, 16, { duration: 0.5 });
                 }
@@ -622,8 +876,8 @@
             const followBtn = document.getElementById('btn-follow-drone');
             const updateFollowBtnClass = () => {
                 followBtn.className = followDrone
-                    ? 'h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors'
-                    : 'h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors';
+                    ? 'h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors'
+                    : 'h-9 px-3 rounded-[8px] mc-btn-secondary text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors';
             };
             updateFollowBtnClass();
             followBtn.addEventListener('click', () => {
@@ -654,8 +908,8 @@
                 mapOverlays.route = !mapOverlays.route;
                 syncMapOverlaysGeometry();
                 e.currentTarget.className = mapOverlays.route
-                    ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors'
-                    : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                    ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium whitespace-nowrap transition-colors'
+                    : 'h-8 px-2.5 rounded-[6px] mc-btn-secondary text-[12px] font-medium whitespace-nowrap transition-colors';
             });
             document.getElementById('toggle-layer-trail').addEventListener('click', (e) => {
                 mapOverlays.trail = !mapOverlays.trail;
@@ -664,26 +918,33 @@
                 }
                 if (map) mapOverlays.trail ? map.addLayer(trailLine) : map.removeLayer(trailLine);
                 e.currentTarget.className = mapOverlays.trail
-                    ? 'h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium transition-colors'
-                    : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                    ? 'h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium whitespace-nowrap transition-colors'
+                    : 'h-8 px-2.5 rounded-[6px] mc-btn-secondary text-[12px] font-medium whitespace-nowrap transition-colors';
             });
             document.getElementById('toggle-layer-corridor').addEventListener('click', (e) => {
                 mapOverlays.geofence = !mapOverlays.geofence;
                 syncMapOverlaysGeometry();
                 e.currentTarget.className = mapOverlays.geofence
-                    ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors'
-                    : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                    ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium whitespace-nowrap transition-colors'
+                    : 'h-8 px-2.5 rounded-[6px] mc-btn-secondary text-[12px] font-medium whitespace-nowrap transition-colors';
             });
 
-            // Safety-locked flight command buttons (dispatch rejection in telemetry-only mode)
-            document.getElementById('btn-start-mission').addEventListener('click', () => telemetry.sendCommand('START_MISSION'));
-            document.getElementById('btn-pause-hold').addEventListener('click', () => telemetry.sendCommand('PAUSE_HOLD'));
-            document.getElementById('btn-rth').addEventListener('click', () => telemetry.sendCommand('RTH'));
-            document.getElementById('btn-estop').addEventListener('click', () => telemetry.sendCommand('EMERGENCY_STOP'));
-            document.getElementById('btn-reset-mission').addEventListener('click', () => telemetry.sendCommand('RESET'));
-            document.getElementById('btn-toggle-payload').addEventListener('click', () => telemetry.sendCommand('TOGGLE_PAYLOAD'));
+            // Safety-locked flight command buttons
+            ['btn-start-mission', 'btn-pause-hold', 'btn-rth', 'btn-estop', 'btn-reset-mission', 'btn-toggle-payload'].forEach((id) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                const cmdMap = {
+                    'btn-start-mission': 'START_MISSION',
+                    'btn-pause-hold': 'PAUSE_HOLD',
+                    'btn-rth': 'RTH',
+                    'btn-estop': 'EMERGENCY_STOP',
+                    'btn-reset-mission': 'RESET',
+                    'btn-toggle-payload': 'TOGGLE_PAYLOAD'
+                };
+                el.addEventListener('click', () => telemetry.sendCommand(cmdMap[id]));
+            });
 
-            // Operator Mission Configuration CRUD (persisted to MongoDB via REST API when backend configured)
+            // Mission CRUD
             const missionForm = document.getElementById('mission-form');
             const misFeedback = document.getElementById('mis-form-feedback');
             missionForm.addEventListener('submit', async (e) => {
@@ -698,7 +959,7 @@
                 if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
                     if (misFeedback) {
                         misFeedback.textContent = 'Enter valid latitude (-90 to 90) and longitude (-180 to 180).';
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626]';
                     }
                     return;
                 }
@@ -707,18 +968,18 @@
                 if (editingMissionId) {
                     const updatedOk = await telemetry.editMission(editingMissionId, { title, destinationName, lat, lng, payloadName, priority });
                     if (!updatedOk && misFeedback) {
-                        misFeedback.textContent = 'Failed to update mission (check backend & MongoDB status).';
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.textContent = 'Failed to update mission.';
+                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626]';
                         return;
                     }
                     editingMissionId = null;
-                    document.getElementById('mis-form-submit-btn').textContent = 'Save Mission Config';
+                    document.getElementById('mis-form-submit-btn').textContent = t('missions.savePlan', {}, 'Save Mission Plan');
                     document.getElementById('mis-form-cancel-edit').classList.add('hidden');
                 } else {
                     const res = await telemetry.createMission({ title, destinationName, lat, lng, payloadName, priority });
                     if (res && !res.ok && misFeedback) {
                         misFeedback.textContent = res.error || 'Failed to save mission.';
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626]';
                         return;
                     }
                 }
@@ -742,7 +1003,7 @@
             document.getElementById('mis-form-cancel-edit').addEventListener('click', () => {
                 editingMissionId = null;
                 missionForm.reset();
-                document.getElementById('mis-form-submit-btn').textContent = 'Save Mission Config';
+                document.getElementById('mis-form-submit-btn').textContent = t('missions.savePlan', {}, 'Save Mission Plan');
                 document.getElementById('mis-form-cancel-edit').classList.add('hidden');
                 if (misFeedback) misFeedback.textContent = '';
             });
@@ -764,16 +1025,16 @@
                         document.getElementById('mis-input-lng').value = m.lng;
                         document.getElementById('mis-input-payload').value = m.payloadName;
                         document.getElementById('mis-input-priority').value = m.priority;
-                        document.getElementById('mis-form-submit-btn').textContent = `Save ${m.id}`;
+                        document.getElementById('mis-form-submit-btn').textContent = t('missions.updatePlan', {}, 'Update Mission Plan');
                         document.getElementById('mis-form-cancel-edit').classList.remove('hidden');
                     }
                 } else if (cancelId) {
-                    if (global.confirm(`Delete/cancel mission configuration ${cancelId}?`)) {
+                    if (global.confirm(`Delete mission plan ${cancelId}?`)) {
                         const deletedOk = await telemetry.cancelMission(cancelId);
                         if (deletedOk && editingMissionId === cancelId) {
                             editingMissionId = null;
                             missionForm.reset();
-                            document.getElementById('mis-form-submit-btn').textContent = 'Save Mission Config';
+                            document.getElementById('mis-form-submit-btn').textContent = t('missions.savePlan', {}, 'Save Mission Plan');
                             document.getElementById('mis-form-cancel-edit').classList.add('hidden');
                             if (misFeedback) misFeedback.textContent = '';
                         }
@@ -807,6 +1068,13 @@
                     Pages.renderHistoryPage(latestSnap, historyState);
                 }
             });
+            const closeHistBtn = document.getElementById('btn-hist-det-close');
+            if (closeHistBtn) {
+                closeHistBtn.addEventListener('click', () => {
+                    historyState.selectedFlightId = null;
+                    Pages.renderHistoryPage(latestSnap, historyState);
+                });
+            }
             document.getElementById('btn-export-history-csv').addEventListener('click', () => {
                 const { formatLocalTime } = global.MedicopterUIHelpers;
                 const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
@@ -814,7 +1082,7 @@
                     ? Pages.getFilteredFlights(latestSnap.flightHistory, historyState)
                     : latestSnap.flightHistory;
                 const rows = [
-                    ['Flight ID', 'Mission', 'Start Time', 'End Time', 'Duration(s)', 'MaxAlt(m)', 'MaxSpeed(m/s)', 'Outcome', 'Storage'],
+                    ['Flight ID', 'Mission', 'Start Time', 'End Time', 'Duration(s)', 'MaxAlt(m)', 'MaxSpeed(m/s)', 'Outcome'],
                     ...filtered.map((f) => [
                         csvCell(f.flightId),
                         csvCell(f.missionCode),
@@ -823,14 +1091,13 @@
                         f.durationSec,
                         f.maxAltitude,
                         f.maxSpeed,
-                        csvCell(f.outcome),
-                        csvCell(f.storageType || 'Local Browser Storage')
+                        csvCell(f.outcome)
                     ])
                 ];
                 downloadFile(`medicopter-flight-history-${Date.now()}.csv`, rows.map((r) => r.join(',')).join('\n'), 'text/csv');
             });
 
-            // Alerts page controls
+            // Alerts controls
             document.querySelectorAll('.alert-filter-btn').forEach((btn) => {
                 btn.addEventListener('click', () => {
                     alertState.alertFilter = btn.dataset.filter;
@@ -850,6 +1117,13 @@
                     Pages.renderAlertsPage(latestSnap, alertState);
                 }
             });
+            const closeAlertBtn = document.getElementById('btn-alert-det-close');
+            if (closeAlertBtn) {
+                closeAlertBtn.addEventListener('click', () => {
+                    alertState.selectedAlertId = null;
+                    Pages.renderAlertsPage(latestSnap, alertState);
+                });
+            }
 
             const bannerSettingsBtn = document.getElementById('btn-banner-goto-settings');
             if (bannerSettingsBtn) {
@@ -862,10 +1136,70 @@
                 });
             }
 
-            // Settings page controls
+            // Home & Geofence helper buttons
+            const gfValidationEl = document.getElementById('geofence-validation-msg');
+            const showGeofenceError = (msg) => {
+                if (!gfValidationEl) return;
+                if (msg) {
+                    gfValidationEl.textContent = msg;
+                    gfValidationEl.className = 'text-[12px] font-medium text-[#DC2626]';
+                } else {
+                    gfValidationEl.textContent = '';
+                    gfValidationEl.className = 'hidden';
+                }
+            };
+
+            const useDroneHomeBtn = document.getElementById('btn-use-drone-home');
+            if (useDroneHomeBtn) {
+                useDroneHomeBtn.addEventListener('click', () => {
+                    const coord = latestSnap.isLiveGps
+                        ? [latestSnap.lat, latestSnap.lng]
+                        : latestSnap.lastKnownCoord;
+                    if (!coord) return;
+                    document.getElementById('set-home-lat').value = Number(coord[0]).toFixed(6);
+                    document.getElementById('set-home-lng').value = Number(coord[1]).toFixed(6);
+                    if (!document.getElementById('set-home-name').value.trim()) {
+                        document.getElementById('set-home-name').value = 'Operator Base';
+                    }
+                    if (!document.getElementById('set-geofence-m').value.trim()) {
+                        document.getElementById('set-geofence-m').value = '500';
+                    }
+                    showGeofenceError('');
+                });
+            }
+
+            const clearGeofenceBtn = document.getElementById('btn-clear-geofence');
+            if (clearGeofenceBtn) {
+                clearGeofenceBtn.addEventListener('click', () => {
+                    document.getElementById('set-home-name').value = '';
+                    document.getElementById('set-home-lat').value = '';
+                    document.getElementById('set-home-lng').value = '';
+                    document.getElementById('set-geofence-m').value = '';
+                    telemetry.saveSettings({
+                        homeName: '',
+                        homeLat: null,
+                        homeLng: null,
+                        geofenceRadiusM: null
+                    });
+                    Pages.syncSettingsForm(telemetry.getSettings());
+                    syncMapOverlaysGeometry();
+                    renderMapUpdates(telemetry.getLatestTelemetry());
+                    renderCurrentPage(telemetry.getLatestTelemetry());
+                    showGeofenceError('');
+                    const fb = document.getElementById('settings-feedback');
+                    if (fb) {
+                        fb.textContent = t('geofence.clearedMsg', {}, 'Home geofence cleared.');
+                        fb.className = 'text-[13px] font-medium text-[#2563EB]';
+                        setTimeout(() => { fb.textContent = ''; }, 3000);
+                    }
+                });
+            }
+
+            // Settings page form & diagnostics
             Pages.syncSettingsForm(telemetry.getSettings());
             document.getElementById('settings-form').addEventListener('submit', async (e) => {
                 e.preventDefault();
+                showGeofenceError('');
                 const apiUrl = document.getElementById('set-api-url').value.trim().replace(/\/+$/, '');
                 const socketUrl = document.getElementById('set-ws-url').value.trim().replace(/\/+$/, '');
                 const fb = document.getElementById('settings-feedback');
@@ -888,16 +1222,49 @@
                 const homeLng = hLngRaw === '' ? null : Number(hLngRaw);
                 const geofenceRadiusM = geoRaw === '' ? null : Number(geoRaw);
 
-                if ((hLatRaw !== '' || hLngRaw !== '') && (!Number.isFinite(homeLat) || homeLat < -90 || homeLat > 90 || !Number.isFinite(homeLng) || homeLng < -180 || homeLng > 180)) {
-                    fb.textContent = 'Invalid Home coordinates (Latitude -90..90, Longitude -180..180).';
+                if ((hLatRaw === '') !== (hLngRaw === '')) {
+                    const err = t('geofence.validNeedBothCoords');
+                    showGeofenceError(err);
+                    fb.textContent = err;
                     fb.className = 'text-[13px] font-semibold text-[#DC2626]';
                     return;
+                }
+                if (hLatRaw !== '' && (!Number.isFinite(homeLat) || homeLat < -90 || homeLat > 90)) {
+                    const err = t('geofence.validInvalidLat');
+                    showGeofenceError(err);
+                    fb.textContent = err;
+                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    return;
+                }
+                if (hLngRaw !== '' && (!Number.isFinite(homeLng) || homeLng < -180 || homeLng > 180)) {
+                    const err = t('geofence.validInvalidLng');
+                    showGeofenceError(err);
+                    fb.textContent = err;
+                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    return;
+                }
+                if (geoRaw !== '') {
+                    if (!Number.isFinite(geofenceRadiusM) || geofenceRadiusM < 10 || geofenceRadiusM > 50000) {
+                        const err = t('geofence.validInvalidRadius');
+                        showGeofenceError(err);
+                        fb.textContent = err;
+                        fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                        return;
+                    }
+                    if (homeLat === null || homeLng === null) {
+                        const err = t('geofence.validNeedHomeForFence');
+                        showGeofenceError(err);
+                        fb.textContent = err;
+                        fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                        return;
+                    }
                 }
 
                 const battCellsRaw = document.getElementById('set-battery-cells')?.value || '';
                 const batteryCellCount = battCellsRaw ? Number(battCellsRaw) : null;
                 const opTokenEl = document.getElementById('set-operator-token');
                 const pendingOpToken = opTokenEl ? opTokenEl.value.trim() : '';
+                const selectedLayer = document.getElementById('set-map-layer').value === 'standard' ? 'standard' : 'satellite';
 
                 hasCenteredOnHardwareGps = false;
                 telemetry.saveSettings({
@@ -910,54 +1277,63 @@
                     homeName: document.getElementById('set-home-name').value.trim(),
                     homeLat,
                     homeLng,
-                    geofenceRadiusM: Number.isFinite(geofenceRadiusM) ? geofenceRadiusM : null,
+                    geofenceRadiusM,
                     units: document.getElementById('set-units').value,
-                    mapDefaultLayer: document.getElementById('set-map-layer').value,
+                    mapDefaultLayer: selectedLayer,
                     followDroneDefault: document.getElementById('set-follow-default').checked,
                     notifyLowBattery: document.getElementById('set-notify-batt').checked,
                     notifyStale: document.getElementById('set-notify-stale').checked,
                     refreshMs: Number(document.getElementById('set-refresh-ms').value) || 500
                 });
+
                 Pages.syncSettingsForm(telemetry.getSettings());
                 followDrone = telemetry.getSettings().followDroneDefault;
                 updateFollowBtnClass();
+                switchBaseLayer(selectedLayer);
                 syncMapOverlaysGeometry();
+                renderMapUpdates(telemetry.getLatestTelemetry());
+                if (!latestSnap.isLiveGps && homeLat !== null && homeLng !== null) {
+                    focusMapOnHomeOrGeofence();
+                }
+
                 if (pendingOpToken) {
                     const authRes = await telemetry.loginOperator(pendingOpToken, apiUrl || socketUrl);
                     const authFb = document.getElementById('operator-auth-feedback');
                     if (authRes.ok) {
                         if (opTokenEl) opTokenEl.value = '';
                         if (authFb) {
-                            authFb.textContent = `Session active${authRes.expiresAt ? ' (expires ' + new Date(authRes.expiresAt).toLocaleTimeString() + ')' : ''}.`;
-                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                            authFb.textContent = t('settings.signedInBadge', {}, 'Session Active');
+                            authFb.className = 'block text-[12px] font-semibold text-[#16A34A]';
                         }
-                        fb.textContent = 'Settings saved and operator session authenticated.';
+                        fb.textContent = t('settings.savedMsg', {}, 'Settings saved.');
                         fb.className = 'text-[13px] font-semibold text-[#16A34A]';
                     } else {
                         if (authFb) {
                             authFb.textContent = authRes.error || 'Operator authentication failed.';
-                            authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                            authFb.className = 'block text-[12px] font-semibold text-[#DC2626]';
                         }
-                        fb.textContent = `Settings saved, but sign-in failed: ${authRes.error || 'Unauthorized'}`;
+                        fb.textContent = `Settings saved, sign-in failed: ${authRes.error || 'Unauthorized'}`;
                         fb.className = 'text-[13px] font-semibold text-[#DC2626]';
                     }
                 } else {
-                    fb.textContent = 'Settings saved and applied.';
+                    fb.textContent = t('settings.savedMsg', {}, 'Settings saved.');
                     fb.className = 'text-[13px] font-semibold text-[#16A34A]';
                 }
                 setTimeout(() => { fb.textContent = ''; }, 4000);
             });
 
             document.getElementById('btn-reset-settings').addEventListener('click', () => {
-                if (!global.confirm('Reset all operator settings to production defaults?')) return;
+                if (!global.confirm('Reset all operator settings to defaults?')) return;
                 hasCenteredOnHardwareGps = false;
+                showGeofenceError('');
                 telemetry.resetSettings();
                 followDrone = telemetry.getSettings().followDroneDefault;
                 updateFollowBtnClass();
                 Pages.syncSettingsForm(telemetry.getSettings());
+                switchBaseLayer(telemetry.getSettings().mapDefaultLayer);
                 syncMapOverlaysGeometry();
                 const fb = document.getElementById('settings-feedback');
-                fb.textContent = 'Settings reset to defaults.';
+                fb.textContent = t('settings.resetMsg', {}, 'Default configuration restored.');
                 fb.className = 'text-[13px] font-semibold text-[#2563EB]';
             });
 
@@ -965,19 +1341,17 @@
             testBtn.addEventListener('click', async () => {
                 const fb = document.getElementById('settings-test-result');
                 testBtn.disabled = true;
-                testBtn.textContent = 'Testing...';
-                fb.textContent = 'Testing backend REST & Socket.IO connectivity...';
-                fb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
+                fb.textContent = 'Testing connectivity...';
+                fb.className = 'text-[12px] font-medium text-[#2563EB]';
                 const res = await telemetry.testConnection(
                     document.getElementById('set-ws-url').value,
                     document.getElementById('set-api-url').value
                 );
                 testBtn.disabled = false;
-                testBtn.textContent = 'Test';
                 fb.textContent = res.ok ? `Connected: ${res.message}` : `Failed: ${res.message}`;
                 fb.className = res.ok
-                    ? 'text-[12px] font-semibold text-[#16A34A] mt-1.5'
-                    : 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                    ? 'text-[12px] font-semibold text-[#16A34A]'
+                    : 'text-[12px] font-semibold text-[#DC2626]';
             });
 
             const loginBtn = document.getElementById('btn-operator-login');
@@ -988,23 +1362,21 @@
                     const authFb = document.getElementById('operator-auth-feedback');
                     const apiInput = document.getElementById('set-api-url').value.trim() || document.getElementById('set-ws-url').value.trim();
                     loginBtn.disabled = true;
-                    loginBtn.textContent = 'Signing in...';
                     if (authFb) {
-                        authFb.textContent = 'Verifying operator credentials...';
-                        authFb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
+                        authFb.textContent = 'Verifying...';
+                        authFb.className = 'block text-[12px] font-medium text-[#2563EB]';
                     }
                     const res = await telemetry.loginOperator(tokenInput ? tokenInput.value : '', apiInput);
                     loginBtn.disabled = false;
-                    loginBtn.textContent = 'Sign In';
                     if (res.ok) {
                         if (tokenInput) tokenInput.value = '';
                         if (authFb) {
-                            authFb.textContent = `Session active${res.expiresAt ? ' (expires ' + new Date(res.expiresAt).toLocaleTimeString() + ')' : ''}.`;
-                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                            authFb.textContent = t('settings.signedInBadge', {}, 'Session Active');
+                            authFb.className = 'block text-[12px] font-semibold text-[#16A34A]';
                         }
                     } else if (authFb) {
-                        authFb.textContent = res.error || 'Operator authentication failed.';
-                        authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                        authFb.textContent = res.error || 'Authentication failed.';
+                        authFb.className = 'block text-[12px] font-semibold text-[#DC2626]';
                     }
                 });
             }
@@ -1015,8 +1387,8 @@
                     const authFb = document.getElementById('operator-auth-feedback');
                     if (tokenInput) tokenInput.value = '';
                     if (authFb) {
-                        authFb.textContent = 'Signed out. Operator session cleared.';
-                        authFb.className = 'text-[12px] font-medium text-[#64748B] mt-1.5';
+                        authFb.textContent = t('settings.signedOutBadge', {}, 'Signed out.');
+                        authFb.className = 'block text-[12px] font-medium text-[#64748B]';
                     }
                 });
             }
@@ -1024,13 +1396,21 @@
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {
                     rtlModal.classList.add('hidden');
+                    const profModal = document.getElementById('profile-modal');
+                    if (profModal) profModal.classList.add('hidden');
                     if (setTargetMode) toggleSetTargetMode(false);
                 }
             });
         }
 
+        global.addEventListener('resize', () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (map) map.invalidateSize();
+            }, 120);
+        });
         global.addEventListener('hashchange', () => activateRoute(parseRouteFromHash()));
-        global.addEventListener('beforeunload', cleanupDroneMarkerHandlers);
+        global.addEventListener('beforeunload', onWindowUnload);
         initMapOnce();
         bindAllHandlers();
         telemetry.subscribe((snap) => {

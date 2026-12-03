@@ -717,6 +717,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                         relatedHardware: 'ESP32 DevKit V1 Telemetry Bridge'
                     });
                 }
+                if (!rec.wsConnected || rec.connectionState === 'disconnected') continue;
                 const status = buildDeviceStatus(rec, nowMs);
                 emitter.emit('telemetry:stale', {
                     deviceId: rec.deviceId,

@@ -44,10 +44,12 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             lastGlobalPosAt: null,
             lastVfrHudAt: null,
             lastBaroAt: null,
+            lastServoAt: null,
             lastSampleSavedAt: 0,
             state: {
                 stageIndex: null,
                 stageTimestamps: {},
+                stageTimestampsMs: {},
                 source: 'N/A',
                 timestampMs: null,
                 wifiRssiDbm: null,
@@ -59,6 +61,8 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 globalPosAltMsl: null,
                 globalPosAgl: null,
                 vfrHudAltMsl: null,
+                gpsRawAltMsl: null,
+                gpsVelMs: null,
                 baroAlt: null,
                 verticalSpeed: null,
                 groundSpeed: null,
@@ -67,6 +71,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 pitch: null,
                 yaw: null,
                 batteryPct: null,
+                batteryPctSource: 'N/A',
                 voltage: null,
                 voltageStatus: 'unavailable',
                 voltageRawRejected: null,
@@ -76,6 +81,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 voltageSource: 'N/A',
                 validCellsMv: [],
                 currentAmps: null,
+                currentSource: 'N/A',
                 remainingCapacityMah: null,
                 estMinutes: null,
                 rssiDbm: null,
@@ -83,11 +89,13 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
+                servoOutputsUs: null,
                 rpm: null,
                 lat: null,
                 lng: null,
                 lastKnownCoord: null,
                 lastKnownCoordAt: null,
+                lastKnownCoordAtMs: null,
                 trail: [],
                 altHistory: [],
                 speedHistory: [],
@@ -106,6 +114,15 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             devices.set(id, createEmptyDeviceRecord(id));
         }
         return devices.get(id);
+    }
+
+    function resolveKnownDevice(deviceId = config.defaultDeviceId) {
+        const id = (typeof deviceId === 'string' && deviceId.trim()) ? deviceId.trim() : config.defaultDeviceId;
+        if (devices.has(id)) return devices.get(id);
+        if (id === config.defaultDeviceId || (Array.isArray(config.allowedDeviceIds) && config.allowedDeviceIds.includes(id))) {
+            return ensureDevice(id);
+        }
+        return null;
     }
 
     // Register configured default aircraft immediately so status API reports disconnected until online
@@ -149,16 +166,19 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         if (isStale && effectiveConn === 'connected_valid') effectiveConn = 'stale';
 
         const stage = s.stageIndex !== null && STAGES[s.stageIndex] ? STAGES[s.stageIndex] : null;
+        const isGpsStale = rec.lastGpsAt !== null && nowMs - rec.lastGpsAt > SUBSYSTEM_STALE_MS;
         const isLiveGps =
             s.lat !== null &&
             s.lng !== null &&
             s.gpsFix !== 'No Fix' &&
             !isStale &&
+            !isGpsStale &&
             effectiveConn === 'connected_valid';
 
         const gpsQuality = evaluateGpsQuality({
             wsOpen: rec.wsConnected,
             isStale,
+            isGpsStale,
             hasGpsData: rec.lastGpsAt !== null,
             isLiveGps,
             gpsFix: s.gpsFix,
@@ -186,6 +206,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             telemetryValid: rec.telemetryValid && !isStale && rec.wsConnected,
             hasHeartbeat,
             isStale,
+            isGpsStale,
             isLiveGps,
             gpsQuality,
             flightStageLabel,
@@ -200,6 +221,14 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             globalPosAgeServerMs: rec.lastGlobalPosAt !== null ? Math.max(0, nowMs - rec.lastGlobalPosAt) : null,
             vfrHudAgeServerMs: rec.lastVfrHudAt !== null ? Math.max(0, nowMs - rec.lastVfrHudAt) : null,
             baroAgeServerMs: rec.lastBaroAt !== null ? Math.max(0, nowMs - rec.lastBaroAt) : null,
+            lastGpsAt: rec.lastGpsAt,
+            lastRcAt: rec.lastRcAt,
+            lastBattVoltAt: rec.lastBattVoltAt,
+            lastBattPctAt: rec.lastBattPctAt,
+            lastGlobalPosAt: rec.lastGlobalPosAt,
+            lastVfrHudAt: rec.lastVfrHudAt,
+            lastBaroAt: rec.lastBaroAt,
+            lastServoAt: rec.lastServoAt,
             lastPacketTimeStr: rec.lastPacketAt ? formatTime(new Date(rec.lastPacketAt)) : 'N/A',
             lastTelemetryAt: rec.lastPacketAt ? new Date(rec.lastPacketAt).toISOString() : null,
             lastHeartbeatAt: rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt).toISOString() : null,
@@ -220,6 +249,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             lng: isLiveGps ? s.lng : null,
             lastKnownCoord: s.lastKnownCoord ? [...s.lastKnownCoord] : null,
             lastKnownCoordAt: s.lastKnownCoordAt,
+            lastKnownCoordAtMs: s.lastKnownCoordAtMs,
             heading: !isStale && s.heading !== null ? s.heading : null,
             headingCompass: !isStale ? bearingToCompass(s.heading) : 'N/A',
             roll: !isStale ? s.roll : null,
@@ -232,16 +262,23 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 globalPosMsl: !isStale ? s.globalPosAltMsl : null,
                 globalPosRelAgl: !isStale ? s.globalPosAgl : null,
                 globalPosTimeStr: rec.lastGlobalPosAt ? formatTime(new Date(rec.lastGlobalPosAt)) : 'N/A',
+                globalPosAtMs: rec.lastGlobalPosAt,
+                gpsRawMsl: !isStale && !isGpsStale ? s.gpsRawAltMsl : null,
+                gpsAtMs: rec.lastGpsAt,
                 vfrHudMsl: !isStale ? s.vfrHudAltMsl : null,
                 vfrHudTimeStr: rec.lastVfrHudAt ? formatTime(new Date(rec.lastVfrHudAt)) : 'N/A',
+                vfrHudAtMs: rec.lastVfrHudAt,
                 baroMsl: !isStale ? s.baroAlt : null,
-                baroTimeStr: rec.lastBaroAt ? formatTime(new Date(rec.lastBaroAt)) : 'N/A'
+                baroTimeStr: rec.lastBaroAt ? formatTime(new Date(rec.lastBaroAt)) : 'N/A',
+                baroAtMs: rec.lastBaroAt
             },
+            gpsVelMs: !isStale && !isGpsStale ? s.gpsVelMs : null,
             verticalSpeed: !isStale ? s.verticalSpeed : null,
             groundSpeed: !isStale ? s.groundSpeed : null,
             groundSpeedKmh: !isStale && s.groundSpeed !== null ? +(s.groundSpeed * 3.6).toFixed(1) : null,
             batteryPct: !isStale ? s.batteryPct : null,
-            voltage: !isStale && s.voltageStatus === 'valid' ? s.voltage : null,
+            batteryPctSource: !isStale ? s.batteryPctSource : 'N/A',
+            voltage: !isStale && (s.voltageStatus === 'valid' || s.voltageStatus === 'unverified') ? s.voltage : null,
             voltageStatus: isStale ? 'unavailable' : s.voltageStatus,
             voltageRawRejected: !isStale ? s.voltageRawRejected : null,
             voltageValidationReason: !isStale ? s.voltageValidationReason : null,
@@ -250,19 +287,22 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             voltageSource: !isStale ? s.voltageSource : 'N/A',
             validCellsMv: !isStale ? [...s.validCellsMv] : [],
             currentAmps: !isStale ? s.currentAmps : null,
+            currentSource: !isStale ? s.currentSource : 'N/A',
             remainingCapacityMah: !isStale ? s.remainingCapacityMah : null,
             estMinutes: !isStale ? s.estMinutes : null,
             rssiDbm: !isStale ? s.rssiDbm : null,
-            satellites: !isStale ? s.satellites : null,
-            gpsFix: isStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
-            hdop: !isStale ? s.hdop : null,
+            satellites: !isStale && !isGpsStale ? s.satellites : null,
+            gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
+            hdop: !isStale && !isGpsStale ? s.hdop : null,
             payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
+            servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
             rpm: !isStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
             trail: [...s.trail],
             altHistory: [...s.altHistory],
             speedHistory: [...s.speedHistory],
             voltageHistory: [...s.voltageHistory],
             stageTimestamps: { ...s.stageTimestamps },
+            stageTimestampsMs: { ...s.stageTimestampsMs },
             health: {
                 connection: {
                     status: effectiveConn,
@@ -344,7 +384,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             agl: rec.state.agl,
             groundSpeed: rec.state.groundSpeed,
             heading: rec.state.heading,
-            voltage: rec.state.voltageStatus === 'valid' ? rec.state.voltage : null,
+            voltage: rec.state.voltageStatus === 'valid' || rec.state.voltageStatus === 'unverified' ? rec.state.voltage : null,
             batteryPct: rec.state.batteryPct,
             gpsFix: rec.state.gpsFix,
             satellites: rec.state.satellites,
@@ -432,6 +472,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         }
         if (n.baroAlt !== null) rec.lastBaroAt = nowMs;
         if (n.rssiDbm !== null) rec.lastRcAt = nowMs;
+        if (Array.isArray(n.servoOutputsUs)) rec.lastServoAt = nowMs;
 
         const s = rec.state;
         s.source = n.source;
@@ -444,10 +485,13 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         s.hdop = n.hdop;
         s.lat = n.lat;
         s.lng = n.lng;
+        if (n.gpsRawAltMsl !== null) s.gpsRawAltMsl = n.gpsRawAltMsl;
+        s.gpsVelMs = n.gpsVelMs;
 
         if (n.hasValidGpsFix) {
             s.lastKnownCoord = [n.lat, n.lng];
             s.lastKnownCoordAt = formatTime(new Date(nowMs));
+            s.lastKnownCoordAtMs = nowMs;
             if (alertService) await alertService.resolveConditionAlert(rec.deviceId, 'gps_fix_lost');
             const lastPt = s.trail[s.trail.length - 1];
             if (!lastPt || haversineMeters(lastPt[0], lastPt[1], n.lat, n.lng) > 2) {
@@ -489,7 +533,29 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             s.voltageSource = n.candidateVSource || 'MAVLink';
             s.validCellsMv = n.validCellsMv;
             rec.lastBattVoltAt = n.battVoltAgeMs !== null ? nowMs - n.battVoltAgeMs : nowMs;
-            if (alertService) await alertService.resolveConditionAlert(rec.deviceId, 'invalid_battery_voltage');
+            if (alertService) {
+                await alertService.resolveConditionAlert(rec.deviceId, 'invalid_battery_voltage');
+                await alertService.resolveConditionAlert(rec.deviceId, 'unverified_battery');
+            }
+        } else if (n.isUnverifiedBattery) {
+            s.voltage = n.candidateV;
+            s.voltageStatus = 'unverified';
+            s.voltageRawRejected = null;
+            s.voltageValidationReason = n.voltageValidationReason;
+            s.voltageSource = n.candidateVSource || 'MAVLink';
+            s.validCellsMv = n.validCellsMv;
+            rec.lastBattVoltAt = n.battVoltAgeMs !== null ? nowMs - n.battVoltAgeMs : nowMs;
+            if (alertService) {
+                await alertService.resolveConditionAlert(rec.deviceId, 'invalid_battery_voltage');
+                await alertService.raiseConditionAlert({
+                    deviceId: rec.deviceId,
+                    condKey: 'unverified_battery',
+                    level: 'warning',
+                    title: 'Battery State Unverified',
+                    message: n.voltageValidationReason || `Reported ${n.candidateV.toFixed(2)} V without verified pack configuration.`,
+                    relatedHardware: 'Battery & Power Module'
+                });
+            }
         } else if (n.isImplausibleLowVoltage) {
             if (!hasFreshValidVolt) {
                 s.voltage = null;
@@ -500,6 +566,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 s.validCellsMv = [];
                 rec.lastBattVoltAt = n.battVoltAgeMs !== null ? nowMs - n.battVoltAgeMs : nowMs;
                 if (alertService) {
+                    await alertService.resolveConditionAlert(rec.deviceId, 'unverified_battery');
                     const detail = n.voltageValidationReason || `Pixhawk reported implausible voltage (${n.candidateV.toFixed(2)} V).`;
                     await alertService.raiseConditionAlert({
                         deviceId: rec.deviceId,
@@ -524,35 +591,42 @@ function createTelemetryService({ config, dbManager, alertService, flightService
 
         if (n.batteryPct !== null) {
             s.batteryPct = n.batteryPct;
+            s.batteryPctSource = n.batteryPctSource || 'SYS_STATUS.battery_remaining';
             rec.lastBattPctAt = n.battPctAgeMs !== null ? nowMs - n.battPctAgeMs : nowMs;
         } else if (n.hasBatteryPctField) {
             s.batteryPct = null;
+            s.batteryPctSource = 'N/A';
         }
 
         s.currentAmps = n.currentAmps;
+        if (n.currentAmps !== null) s.currentSource = n.currentSource || 'SYS_STATUS.current_battery';
         s.remainingCapacityMah = n.remainingCapacityMah;
         s.estMinutes = n.estMinutes;
         s.rssiDbm = n.rssiDbm;
+        s.servoOutputsUs = n.servoOutputsUs;
         s.rpm = n.rpm;
         s.payloadStatus = n.payloadStatus;
 
         if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
         if (s.groundSpeed !== null) s.speedHistory = [...s.speedHistory.slice(-39), s.groundSpeed];
-        if (n.isValidVoltage) s.voltageHistory = [...s.voltageHistory.slice(-39), n.candidateV];
+        if (n.isValidVoltage || n.isUnverifiedBattery) s.voltageHistory = [...s.voltageHistory.slice(-39), n.candidateV];
 
         if (hasHeartbeatData) {
             const effectiveStageIdx = s.armed === false ? 0 : n.stageIndex !== null ? n.stageIndex : 0;
             if (effectiveStageIdx !== s.stageIndex) {
                 s.stageIndex = effectiveStageIdx;
                 s.stageTimestamps[STAGES[effectiveStageIdx].id] = formatTime(new Date(nowMs));
+                s.stageTimestampsMs[STAGES[effectiveStageIdx].id] = nowMs;
             }
         }
 
+        const isGpsStaleNow = rec.lastGpsAt !== null && nowMs - rec.lastGpsAt > SUBSYSTEM_STALE_MS;
         const gpsEval = evaluateGpsQuality({
             wsOpen: true,
             isStale: false,
+            isGpsStale: isGpsStaleNow,
             hasGpsData: rec.lastGpsAt !== null,
-            isLiveGps: n.hasValidGpsFix,
+            isLiveGps: n.hasValidGpsFix && !isGpsStaleNow,
             gpsFix: s.gpsFix,
             satellites: s.satellites,
             hdop: s.hdop
@@ -667,8 +741,8 @@ function createTelemetryService({ config, dbManager, alertService, flightService
     }
 
     function getLatestSnapshot(deviceId = config.defaultDeviceId) {
-        const rec = ensureDevice(deviceId);
-        return buildSnapshot(rec);
+        const rec = resolveKnownDevice(deviceId);
+        return buildSnapshot(rec || createEmptyDeviceRecord(deviceId || config.defaultDeviceId));
     }
 
     function getDeviceStatus(deviceId = config.defaultDeviceId) {
@@ -699,8 +773,8 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 log.warn('MongoDB telemetry history query failed, falling back to memory buffer', { error: err.message });
             }
         }
-        const rec = ensureDevice(deviceId);
-        const samples = rec.historyBuffer.slice(0, safeLimit);
+        const rec = resolveKnownDevice(deviceId);
+        const samples = rec ? rec.historyBuffer.slice(0, safeLimit) : [];
         return {
             source: 'Memory Ring Buffer (Sampled >=5s)',
             count: samples.length,

@@ -26,6 +26,7 @@ This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/e
   "globalPosAgeMs": "<uint32_ms | null>",
   "vfrHudAltMsl": "<float_msl_m | null>",
   "vfrHudAgeMs": "<uint32_ms | null>",
+  "gpsRawAltMsl": "<float_msl_m | null>",
   "baroAlt": "<float_baro_m | null>",
   "groundSpeed": "<float_mps | null>",
   "verticalSpeed": "<float_mps | null>",
@@ -34,6 +35,7 @@ This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/e
   "pitch": "<float_deg | null>",
   "yaw": "<int_deg_0_360 | null>",
   "batteryPct": "<int_0_100 | null>",
+  "batteryPctSource": "BATTERY_STATUS.battery_remaining | SYS_STATUS.battery_remaining | null",
   "battPctAgeMs": "<uint32_ms | null>",
   "voltage": "<float_volts | null>",
   "voltageValid": "<boolean>",
@@ -41,14 +43,16 @@ This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/e
   "voltages": "<[cell_mv...] | null>",
   "battVoltAgeMs": "<uint32_ms | null>",
   "currentAmps": "<float_amps | null>",
+  "currentSource": "BATTERY_STATUS.current_battery | SYS_STATUS.current_battery | null",
   "remainingCapacityMah": "<int_mah | null>",
   "estMinutes": "<int_minutes | null>",
   "rssiDbm": "<int_dbm | null>",
   "satellites": "<int_count | null>",
-  "gpsFix": "No Fix | 2D Fix | 3D Fix | DGPS | RTK Float | 3D RTK Fix",
+  "gpsFix": "No Fix | 2D Fix | 3D Fix | DGPS | RTK Float | 3D RTK Fix | Unknown",
   "gpsAgeMs": "<uint32_ms | null>",
   "hdop": "<float | null>",
-  "payloadStatus": "<string | Not Reported>",
+  "gpsVelMs": "<float_mps | null>",
+  "servoOutputsUs": "<[ch1_us..ch8_us] | null>",
   "rpm": "<[m1, m2, m3, m4] | null>",
   "armed": "<boolean | null>",
   "flightMode": "<string | null>",
@@ -58,12 +62,14 @@ This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/e
 
 ## 2. Dashboard Real-Time Socket.IO Events (`/socket.io`)
 
-- `device:status` — `{ deviceId, connectionState, wsConnected, wsStatusLabel, telemetryValid, stale, packetCount, lastTelemetryAt, lastHeartbeatAt, wifiRssiDbm }`
-- `telemetry:update` — Validated telemetry snapshot for all 8 dashboard pages
+- **Authentication**: Operator session token or `OPERATOR_TOKEN` required in `handshake.auth.token`, `x-operator-token`, or `Authorization: Bearer` (reuses `io.use(...)`; `DEVICE_TOKEN` is rejected).
+- `device:status` — `{ deviceId, connectionState, wsConnected, wsStatusLabel, telemetryValid, stale, packetCount, source, wifiRssiDbm, serverTimeMs, lastConnectedAt, lastDisconnectedAt, lastTelemetryAt, lastTelemetryMs, packetAgeMs, lastHeartbeatAt, lastHeartbeatMs, heartbeatAgeMs, lastPacketTimeStr }`
+- `telemetry:update` — Validated telemetry snapshot for all 8 dashboard pages (includes `serverTimeMs`, `packetAgeMs`, `heartbeatAgeMs`, `*AgeServerMs`, and independent `last*At` timestamps)
 - `telemetry:stale` — Emitted when `> 3500 ms` elapse without a valid telemetry frame
 - `mission:update` — `{ action: "created" | "updated" | "deleted", mission }`
 - `flight:completed` — `{ flight }` persisted to MongoDB Atlas after confirmed armed airborne flight + disarm
 - `alert:new` / `alert:resolved` — `{ alert }` deduplicated hardware, battery, GPS, or link status alerts
+- `command:ack` — `{ command, accepted: false, status: "REJECTED", mode: "telemetry_only", code: "TELEMETRY_ONLY_LOCK", message }`
 
 ## 3. Command Safety Lock
 

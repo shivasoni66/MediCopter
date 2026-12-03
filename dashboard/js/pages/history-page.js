@@ -4,23 +4,30 @@
 (function (global) {
     'use strict';
 
-    function renderHistoryPage(snap, filterState) {
-        const { escapeHtml } = global.MedicopterUIHelpers;
-        const { historyFilter, historySearch, selectedFlightId } = filterState;
-
-        const list = snap.flightHistory.filter((f) => {
+    function getFilteredFlights(flightHistory, filterState = {}) {
+        const historyFilter = filterState.historyFilter || 'all';
+        const q = String(filterState.historySearch || '').trim().toLowerCase();
+        return (Array.isArray(flightHistory) ? flightHistory : []).filter((f) => {
+            const outcome = String(f.outcome || '');
             const matchFilter =
                 historyFilter === 'all' ||
                 f.storageType === historyFilter ||
-                f.outcome.toLowerCase().includes(historyFilter.toLowerCase());
-            const q = historySearch.trim().toLowerCase();
+                outcome.toLowerCase().includes(historyFilter.toLowerCase());
             const matchSearch =
                 !q ||
-                f.flightId.toLowerCase().includes(q) ||
-                f.missionCode.toLowerCase().includes(q) ||
-                f.destination.toLowerCase().includes(q);
+                String(f.flightId || '').toLowerCase().includes(q) ||
+                String(f.missionCode || '').toLowerCase().includes(q) ||
+                String(f.destination || '').toLowerCase().includes(q);
             return matchFilter && matchSearch;
         });
+    }
+
+    function renderHistoryPage(snap, filterState) {
+        const { escapeHtml, formatLocalTime, fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
+        const { selectedFlightId } = filterState;
+        const u = snap.settings.units;
+
+        const list = getFilteredFlights(snap.flightHistory, filterState);
 
         const tbody = document.getElementById('history-table-body');
         if (!list.length) {
@@ -28,15 +35,19 @@
         } else {
             tbody.innerHTML = list
                 .map(
-                    (f) => `<tr class="hover:bg-[#F8FAFC] transition-colors">
+                    (f) => {
+                        const startLocal = formatLocalTime(f.startedAt, f.startTime || f.dateTime);
+                        const endLocal = formatLocalTime(f.endedAt, f.endTime || '');
+                        return `<tr class="hover:bg-[#F8FAFC] transition-colors">
                         <td class="px-4 py-3.5 font-mono font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(f.flightId)}</td>
-                        <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap">${escapeHtml(f.startTime || f.dateTime)} → ${escapeHtml(f.endTime || '')}</td>
+                        <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap">${escapeHtml(startLocal)} → ${escapeHtml(endLocal)}</td>
                         <td class="px-4 py-3.5 font-mono text-[#1E293B] whitespace-nowrap">${f.durationSec}s</td>
-                        <td class="px-4 py-3.5 font-mono text-[#1E293B] whitespace-nowrap">${f.maxAltitude} m</td>
-                        <td class="px-4 py-3.5 font-mono text-[#1E293B] whitespace-nowrap">${f.maxSpeed} m/s</td>
+                        <td class="px-4 py-3.5 font-mono text-[#1E293B] whitespace-nowrap">${escapeHtml(fmtAlt(f.maxAltitude, u))}</td>
+                        <td class="px-4 py-3.5 font-mono text-[#1E293B] whitespace-nowrap">${escapeHtml(fmtSpeed(f.maxSpeed, u))}</td>
                         <td class="px-4 py-3.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium">${escapeHtml(f.outcome)}</span> <span class="text-[12px] text-[#64748B]">(${escapeHtml(f.storageType || 'Local Browser Storage')})</span></td>
-                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-flight-id="${f.flightId}" class="h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">Details</button></td>
-                    </tr>`
+                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-flight-id="${escapeHtml(f.flightId)}" class="h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">Details</button></td>
+                    </tr>`;
+                    }
                 )
                 .join('');
         }
@@ -51,13 +62,16 @@
                 selected.waypoints && selected.waypoints.length
                     ? selected.waypoints.map((w) => w.label).join(' → ')
                     : 'No route waypoints associated';
+            const selStart = formatLocalTime(selected.startedAt, selected.startTime || selected.dateTime);
+            const selEnd = formatLocalTime(selected.endedAt, selected.endTime || 'N/A');
             document.getElementById('hist-det-summary').textContent =
-                `Window: ${selected.startTime || selected.dateTime} – ${selected.endTime || 'N/A'} · Max Alt: ${selected.maxAltitude} m · Max Speed: ${selected.maxSpeed} m/s · Min Volt: ${selected.minVoltage ?? 'N/A'} V · Trail Pts: ${selected.trailPointsCount}`;
+                `Window: ${selStart} – ${selEnd} · Max Alt: ${fmtAlt(selected.maxAltitude, u)} · Max Speed: ${fmtSpeed(selected.maxSpeed, u)} · Min Volt: ${selected.minVoltage ?? 'N/A'} V · Trail Pts: ${selected.trailPointsCount}`;
         } else {
             detailBox.classList.add('hidden');
         }
     }
 
     global.MedicopterPages = global.MedicopterPages || {};
+    global.MedicopterPages.getFilteredFlights = getFilteredFlights;
     global.MedicopterPages.renderHistoryPage = renderHistoryPage;
 })(window);

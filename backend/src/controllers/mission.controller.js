@@ -11,6 +11,15 @@ function buildMissionFilter(id) {
     return mongoose.Types.ObjectId.isValid(id) ? { $or: [{ _id: id }, { missionId: id }] } : { missionId: id };
 }
 
+function parseStrictFinite(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string' && v.trim() !== '') {
+        const n = Number(v.trim());
+        return Number.isFinite(n) ? n : NaN;
+    }
+    return NaN;
+}
+
 function validateMissionPayload(body, isUpdate = false) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return { ok: false, error: 'Request body must be a JSON object.' };
@@ -31,13 +40,13 @@ function validateMissionPayload(body, isUpdate = false) {
     }
 
     if (!isUpdate || body.lat !== undefined) {
-        const lat = Number(body.lat);
+        const lat = parseStrictFinite(body.lat);
         if (!Number.isFinite(lat) || lat < -90 || lat > 90) errors.push('lat must be a finite number between -90 and 90');
         else data.lat = lat;
     }
 
     if (!isUpdate || body.lng !== undefined) {
-        const lng = Number(body.lng);
+        const lng = parseStrictFinite(body.lng);
         if (!Number.isFinite(lng) || lng < -180 || lng > 180) errors.push('lng must be a finite number between -180 and 180');
         else data.lng = lng;
     }
@@ -70,12 +79,12 @@ function validateMissionPayload(body, isUpdate = false) {
         } else {
             const cleanWps = [];
             for (const wp of body.waypoints) {
-                if (!wp || typeof wp !== 'object' || !Number.isFinite(Number(wp.lat)) || !Number.isFinite(Number(wp.lng))) {
+                const wLat = wp ? parseStrictFinite(wp.lat) : NaN;
+                const wLng = wp ? parseStrictFinite(wp.lng) : NaN;
+                if (!wp || typeof wp !== 'object' || !Number.isFinite(wLat) || !Number.isFinite(wLng)) {
                     errors.push('each waypoint must include finite numeric lat and lng');
                     break;
                 }
-                const wLat = Number(wp.lat);
-                const wLng = Number(wp.lng);
                 if (wLat < -90 || wLat > 90 || wLng < -180 || wLng > 180) {
                     errors.push('waypoint coordinates out of range');
                     break;
@@ -137,7 +146,8 @@ function createMissionController({ config, emitter }) {
 
             const d = validation.data;
             const missionId = await nextMissionId();
-            const nowStr = formatTime(new Date());
+            const now = new Date();
+            const nowStr = formatTime(now);
             const doc = await Mission.create({
                 missionId,
                 deviceId: d.deviceId || config.defaultDeviceId,
@@ -150,7 +160,7 @@ function createMissionController({ config, emitter }) {
                 status: d.status || 'Saved Config',
                 storageType: 'MongoDB Atlas',
                 waypoints: d.waypoints && d.waypoints.length ? d.waypoints : [{ lat: d.lat, lng: d.lng, label: d.destinationName }],
-                events: [{ time: nowStr, stage: 'Config', message: `Mission ${missionId} created (${d.destinationName}).` }]
+                events: [{ time: nowStr, timestamp: now.toISOString(), stage: 'Config', message: `Mission ${missionId} created (${d.destinationName}).` }]
             });
 
             const json = doc.toApiJson();
@@ -173,6 +183,7 @@ function createMissionController({ config, emitter }) {
             }
 
             const d = validation.data;
+            if (d.deviceId !== undefined) existing.deviceId = d.deviceId;
             if (d.title !== undefined) existing.title = d.title;
             if (d.destinationName !== undefined) existing.destinationName = d.destinationName;
             if (d.lat !== undefined) existing.lat = d.lat;
@@ -186,8 +197,10 @@ function createMissionController({ config, emitter }) {
                 existing.waypoints = [{ lat: existing.lat, lng: existing.lng, label: existing.destinationName }];
             }
 
+            const updNow = new Date();
             existing.events.unshift({
-                time: formatTime(new Date()),
+                time: formatTime(updNow),
+                timestamp: updNow.toISOString(),
                 stage: 'Config',
                 message: `Mission ${existing.missionId} updated (status: ${existing.status}).`
             });

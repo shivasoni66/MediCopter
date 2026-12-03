@@ -98,14 +98,14 @@ function createHarness() {
             },
             contains(c) { return this._set.has(c); }
         },
-        addEventListener() {},
+        addEventListener() { },
         setAttribute(k, v) { this['attr_' + k] = v; },
         getAttribute(k) { return this['attr_' + k]; },
         querySelectorAll() { return []; },
         querySelector() {
             return {
-                setAttribute() {},
-                classList: { add() {}, remove() {} },
+                setAttribute() { },
+                classList: { add() { }, remove() { } },
                 textContent: ''
             };
         }
@@ -135,14 +135,14 @@ function createHarness() {
 
     global.window = {
         location: { hash: '#/dashboard' },
-        addEventListener() {}
+        addEventListener() { }
     };
     global.document = {
         getElementById(id) { return elems[id] || null; },
         querySelectorAll() { return []; },
         querySelector() { return null; },
         createElement() { return makeEl('tmp'); },
-        addEventListener() {}
+        addEventListener() { }
     };
     global.localStorage = {
         getItem(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
@@ -328,6 +328,10 @@ function createHarness() {
     assert.strictEqual(skewSnap.deviceConnectionStatus, 'Connected');
     assert.strictEqual(skewSnap.hasHeartbeat, true);
     assert.strictEqual(skewSnap.telemetryValid, true);
+    // Regression 1b: Invalid battery status must render in RED (#DC2626), not Amber
+    renderAllPages(skewSnap);
+    assert.ok(elems['dash-hw-list'].innerHTML.includes('Invalid') && elems['dash-hw-list'].innerHTML.includes('text-[#DC2626]'), 'Invalid battery must render red on Dashboard');
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('text-[#DC2626] border-[#FECACA]'), 'Invalid battery badge must render red on Hardware Status');
 
     // Regression 2: wsStatusLabel === CLOSED must NOT force deviceWsOpen = true
     svc.applyBackendSnapshot({
@@ -354,8 +358,100 @@ function createHarness() {
     renderAllPages(authErrSnap);
     assert.ok(!elems['auth-required-banner'].classList.contains('hidden'), 'Auth required banner must show on Unauthorized');
 
+    // Regression 4: logoutOperator immediately flips connectionState to disconnected (no stale LIVE badge)
+    svc.deviceWsOpen = true;
+    svc.connectionState = 'connected_valid';
+    svc.logoutOperator();
+    assert.strictEqual(svc.getLatestTelemetry().connectionState, 'disconnected');
+    assert.strictEqual(svc.getLatestTelemetry().wsStatusLabel, 'CLOSED');
+
     svc.stop();
-    console.log('[PASS] BATTERY_STATUS, 3.01V rejection, clock-skew immunity, CLOSED state, auth banner & lock verified');
+    console.log('[PASS] BATTERY_STATUS, 3.01V rejection, clock-skew immunity, CLOSED state, auth banner, red invalid badge, logout & lock verified');
+
+    // 2b. Full Audit Checks: 7.3V+99% unverified battery, DGPS 8 sats HDOP 2.19 Moderate,
+    //     all 8 hardware unavailable strings, temp map pin vs saved mission, UTC ISO -> local formatting
+    const auditSvc = new global.window.MedicopterTelemetryService({
+        settings: { apiBaseUrl: '', socketUrl: '' }
+    });
+    auditSvc.ingestTelemetryPacket({
+        timestampMs: 55000,
+        wifiRssiDbm: -33,
+        armed: false,
+        flightMode: 'ALT_HOLD',
+        stageIndex: 0,
+        gpsFix: 'DGPS',
+        satellites: 8,
+        hdop: 2.19,
+        lat: 23.18300,
+        lng: 77.30143,
+        altitude: 544.3,
+        agl: 2.0,
+        globalPosAltMsl: 544.3,
+        globalPosAgl: 2.0,
+        gpsRawAltMsl: 544.5,
+        vfrHudAltMsl: 543.8,
+        groundSpeed: 0.0,
+        verticalSpeed: 0.0,
+        heading: 193,
+        voltage: 7.3,
+        voltageValid: true,
+        voltageSource: 'SYS_STATUS.voltage_battery',
+        batteryPct: 99,
+        batteryPctSource: 'SYS_STATUS.battery_remaining',
+        currentAmps: 0.0,
+        currentSource: 'SYS_STATUS.current_battery',
+        servoOutputsUs: [1000, 1000, 1000, 1000, 1500, 1500, 1500, 1500]
+    });
+    // Also inject an old resolved UTC alert alongside active unverified_battery alert
+    auditSvc._upsertRemoteAlert({
+        id: 'ALT-OLD-01',
+        condKey: 'pixhawk_heartbeat_lost',
+        level: 'warning',
+        title: 'Pixhawk Heartbeat Lost',
+        message: 'Recovered',
+        relatedHardware: 'Pixhawk 2.4.8 Flight Controller',
+        relatedMission: 'None',
+        createdAt: '2026-12-03T10:45:00.000Z',
+        time: '10:45:00',
+        resolved: true,
+        resolvedDate: '2026-12-03T10:46:00.000Z',
+        resolvedAt: '10:46:00',
+        read: true
+    });
+    // Drop a temporary map pin and confirm it never turns into saved mission waypoints
+    auditSvc.setTarget(23.19, 77.31, 'Temp Clinic Pin');
+    const auditSnap = auditSvc.getLatestTelemetry();
+    renderAllPages(auditSnap, auditSvc);
+
+    assert.strictEqual(auditSnap.voltageStatus, 'unverified');
+    assert.strictEqual(auditSnap.voltage, 7.3);
+    assert.strictEqual(auditSnap.health.telemetry.batteryReady, false);
+    assert.strictEqual(auditSnap.gpsQuality.qualityLevel, 'moderate');
+    assert.strictEqual(auditSnap.health.telemetry.autonomousReady, false);
+    assert.ok(elems['dash-batt-volt'].textContent.includes('Battery State Unverified'));
+    assert.ok(elems['tel-batt-volt'].textContent.includes('Battery State Unverified'));
+    assert.strictEqual(elems['tel-batt-amps'].textContent, '0.0 A (SYS_STATUS.current_battery)');
+    assert.ok(elems['tel-alt-sources'].textContent.includes('GPS_RAW_INT.alt'));
+    assert.ok(elems['tel-motors-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Camera Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Physical position: Not Reported'));
+    const rcCard = auditSnap.hardwareComponents.find((c) => c.id === 'rc');
+    assert.strictEqual(rcCard.status, 'Unavailable');
+    assert.ok(!rcCard.diagnostic.includes('-33') && !rcCard.telemetryAvailability.includes('-33'), 'FlySky must never substitute ESP32 Wi-Fi RSSI');
+    const camCard = auditSnap.hardwareComponents.find((c) => c.id === 'camera');
+    assert.strictEqual(camCard.status, 'Camera Not Connected');
+    const battCard = auditSnap.hardwareComponents.find((c) => c.id === 'battery');
+    assert.strictEqual(battCard.status, 'Unverified');
+    assert.strictEqual(auditSnap.waypoints.length, 0, 'Temporary pin must NOT create saved mission waypoints');
+    assert.ok(elems['mis-detail-dest'].textContent.includes('Temp Map Pin'));
+    assert.ok(!elems['dash-alerts-list'].innerHTML.includes('Pixhawk Heartbeat Lost'), 'Resolved alert must not show as active fault on Dashboard');
+    // Verify browser local time formatting helper converts ISO UTC into local HH:MM:SS cleanly
+    const isoUtcSample = '2026-12-03T10:45:00.000Z';
+    const expectedLocal = new Date(isoUtcSample).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    assert.strictEqual(global.window.MedicopterUIHelpers.formatLocalTime(isoUtcSample), expectedLocal);
+    auditSvc.stop();
+    console.log('[PASS] Audit Checks 2b: 7.3V unverified, DGPS moderate, 8 hardware statuses, temp pin & local timezone verified');
 
     // 3. End-to-End Frontend TelemetryService <-> Real Backend (Express + /device WS + Socket.IO + Operator Auth)
     process.env.LOG_LEVEL = 'silent';
@@ -372,6 +468,8 @@ function createHarness() {
         dbConnectTimeoutMs: 250,
         deviceToken: testToken,
         operatorToken: testOpToken,
+        operatorSessionSecret: 'frontend-e2e-session-secret-0123456789abcdef',
+        batteryCellCount: null,
         defaultDeviceId: 'MEDICOPTER-01',
         allowedOrigins: ['http://localhost:8787'],
         staleThresholdMs: 3500

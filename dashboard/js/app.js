@@ -34,33 +34,154 @@
         let homeMarker = null;
         let targetMarker = null;
         let droneMarker = null;
+        let droneImageFailed = false;
+        let activeDroneImgEl = null;
+        let activeDroneImgCleanup = null;
+        let lastDroneIconKey = '';
         let followDrone = telemetry.getSettings().followDroneDefault;
         let setTargetMode = false;
         let hasCenteredOnHardwareGps = false;
         const mapOverlays = { route: true, trail: true, geofence: true };
+        const DRONE_MARKER_IMAGE_PATH = './assets/images/aeron-actual-quadcopter-map-marker.png';
 
-        function createDroneIcon(headingDeg, isLastKnownOrStale) {
-            const bg = isLastKnownOrStale ? 'bg-[#D97706]' : 'bg-[#2563EB]';
-            const ring = isLastKnownOrStale ? 'border-[#D97706]/60' : 'border-[#2563EB]/60';
-            const deg = typeof headingDeg === 'number' ? headingDeg : 0;
-            const idTxt = escapeHtml(telemetry.getSettings().droneId);
+        function isFreshLiveHardwareTelemetry(snap) {
+            const wsOpen = Boolean(
+                snap && (
+                    snap.wsStatusLabel === 'OPEN' ||
+                    (snap.health && snap.health.connection && snap.health.connection.wsOpen) ||
+                    snap.deviceWsOpen
+                )
+            );
+            return Boolean(
+                snap &&
+                snap.isLiveGps &&
+                !snap.isStale &&
+                wsOpen &&
+                snap.connectionState !== 'disconnected'
+            );
+        }
+
+        function formatHeadingDisplay(snap) {
+            if (!snap || typeof snap.heading !== 'number' || !Number.isFinite(snap.heading)) {
+                return 'N/A';
+            }
+            const deg = Math.round(snap.heading);
+            return snap.headingCompass ? `${deg}° (${snap.headingCompass})` : `${deg}°`;
+        }
+
+        function cleanupDroneMarkerHandlers() {
+            if (typeof activeDroneImgCleanup === 'function') {
+                activeDroneImgCleanup();
+            }
+            activeDroneImgCleanup = null;
+            activeDroneImgEl = null;
+        }
+
+        function createDroneIcon(headingDeg, isLastKnownOrStale, options = {}) {
+            const droneIdRaw = options.droneId || telemetry.getSettings().droneId || 'MEDICOPTER-01';
+            const idTxt = escapeHtml(droneIdRaw);
             const badgeText = isLastKnownOrStale ? `${idTxt} (LAST KNOWN POSITION)` : idTxt;
+            const useFallback = Boolean(options.forceFallback || droneImageFailed);
+            const dotCls = isLastKnownOrStale ? 'medicopter-drone-status-dot--stale' : 'medicopter-drone-status-dot--live';
+            const dotTitle = isLastKnownOrStale ? 'Stale / Last Known Position' : 'Live Telemetry';
+
+            let innerVisualHtml;
+            if (useFallback) {
+                const deg = typeof headingDeg === 'number' && Number.isFinite(headingDeg) ? headingDeg : 0;
+                const arrowCls = isLastKnownOrStale ? 'medicopter-drone-fallback-arrow--stale' : 'medicopter-drone-fallback-arrow--live';
+                innerVisualHtml = `<div class="medicopter-drone-fallback-arrow ${arrowCls}" style="transform: rotate(${deg}deg)">
+                    <span class="material-symbols-outlined text-[20px]">navigation</span>
+                </div>`;
+            } else {
+                innerVisualHtml = `<img src="${DRONE_MARKER_IMAGE_PATH}" alt="${idTxt}" class="medicopter-drone-img" draggable="false" />`;
+            }
+
             return L.divIcon({
                 className: 'drone-marker-icon',
-                html: `<div class="flex flex-col items-center -translate-x-1/2 -translate-y-1/2">
-                    <div class="relative flex items-center justify-center">
-                        <div class="absolute w-12 h-12 rounded-full border-2 ${ring}"></div>
-                        <div class="relative w-9 h-9 rounded-full ${bg} text-white flex items-center justify-center ring-2 ring-white transition-transform duration-200" style="transform: rotate(${deg}deg)">
-                            <span class="material-symbols-outlined text-[19px]">navigation</span>
-                        </div>
+                html: `<div class="medicopter-drone-anchor" data-marker-mode="${useFallback ? 'fallback-arrow' : 'image'}" data-telemetry-status="${isLastKnownOrStale ? 'stale' : 'live'}">
+                    <div class="medicopter-drone-badge">
+                        ${innerVisualHtml}
+                        <span class="medicopter-drone-status-dot ${dotCls}" title="${dotTitle}"></span>
                     </div>
-                    <div class="mt-1.5 bg-[#0F172A]/90 text-white px-2 py-0.5 rounded-[6px] text-[11px] font-semibold whitespace-nowrap flex items-center gap-1.5 border border-white/15">
-                        <span class="w-1.5 h-1.5 rounded-full ${isLastKnownOrStale ? 'bg-[#D97706]' : 'bg-[#16A34A]'}"></span>
+                    <div class="medicopter-drone-label">
                         <span>${badgeText}</span>
                     </div>
                 </div>`,
-                iconSize: [0, 0]
+                iconSize: [0, 0],
+                iconAnchor: [0, 0]
             });
+        }
+
+        function buildDronePopupHtml(snap, isLastKnownOrStale) {
+            const idTxt = escapeHtml((snap && snap.settings && snap.settings.droneId) || 'MEDICOPTER-01');
+            const statusText = !isLastKnownOrStale
+                ? 'Live Telemetry'
+                : snap && snap.connectionState === 'disconnected'
+                    ? 'Disconnected · Last Known'
+                    : snap && snap.isStale
+                        ? 'Stale · Last Known'
+                        : 'Last Known Position';
+            const statusColor = isLastKnownOrStale ? '#D97706' : '#16A34A';
+            const hdgTxt = escapeHtml(formatHeadingDisplay(snap));
+            const fixLabel = escapeHtml(`${(snap && snap.gpsFix) || 'No Fix'}${snap && typeof snap.satellites === 'number' ? ` · ${snap.satellites} sats` : ''}`);
+            const coordArr = snap && snap.isLiveGps ? [snap.lat, snap.lng] : snap && snap.lastKnownCoord;
+            const coordTxt = Array.isArray(coordArr) && coordArr.length === 2
+                ? `${Number(coordArr[0]).toFixed(6)}, ${Number(coordArr[1]).toFixed(6)}`
+                : 'N/A';
+
+            return `<div class="text-[12px] text-[#1E293B] space-y-1 min-w-[180px]">
+                <div class="flex items-center justify-between gap-2 pb-1 border-b border-[#E2E8F0]">
+                    <span class="font-semibold">${idTxt}</span>
+                    <span class="inline-flex items-center gap-1 font-medium text-[11px]" style="color:${statusColor}">
+                        <span class="inline-block w-2 h-2 rounded-full" style="background:${statusColor}"></span>${escapeHtml(statusText)}
+                    </span>
+                </div>
+                <div class="flex justify-between gap-3"><span class="text-[#64748B]">Heading</span><strong class="font-mono">${hdgTxt}</strong></div>
+                <div class="flex justify-between gap-3"><span class="text-[#64748B]">GNSS</span><strong class="font-mono">${fixLabel}</strong></div>
+                <div class="flex justify-between gap-3"><span class="text-[#64748B]">Position</span><span class="font-mono">${escapeHtml(coordTxt)}</span></div>
+            </div>`;
+        }
+
+        function buildDroneTooltipText(snap, isLastKnownOrStale) {
+            const idTxt = (snap && snap.settings && snap.settings.droneId) || 'MEDICOPTER-01';
+            const hdgTxt = formatHeadingDisplay(snap);
+            const stateTxt = isLastKnownOrStale ? 'LAST KNOWN POSITION' : 'LIVE';
+            return `${idTxt} · Heading ${hdgTxt} · ${stateTxt}`;
+        }
+
+        function attachDroneMarkerImageListeners(marker) {
+            cleanupDroneMarkerHandlers();
+            if (!marker || droneImageFailed || typeof marker.getElement !== 'function') return;
+            const el = marker.getElement();
+            const imgEl = el && typeof el.querySelector === 'function' ? el.querySelector('.medicopter-drone-img') : null;
+            if (!imgEl) return;
+
+            const switchToFallback = () => {
+                if (droneImageFailed) return;
+                droneImageFailed = true;
+                cleanupDroneMarkerHandlers();
+                lastDroneIconKey = '';
+                if (droneMarker && map && map.hasLayer(droneMarker)) {
+                    const isStale = !isFreshLiveHardwareTelemetry(latestSnap);
+                    const droneId = (latestSnap && latestSnap.settings && latestSnap.settings.droneId) || telemetry.getSettings().droneId || 'MEDICOPTER-01';
+                    droneMarker.setIcon(createDroneIcon(latestSnap && latestSnap.heading, isStale, { forceFallback: true, droneId }));
+                }
+            };
+
+            if (imgEl.complete && imgEl.naturalWidth === 0) {
+                switchToFallback();
+                return;
+            }
+
+            const onLoad = () => { cleanupDroneMarkerHandlers(); };
+            const onError = () => { switchToFallback(); };
+            imgEl.addEventListener('load', onLoad);
+            imgEl.addEventListener('error', onError);
+            activeDroneImgEl = imgEl;
+            activeDroneImgCleanup = () => {
+                imgEl.removeEventListener('load', onLoad);
+                imgEl.removeEventListener('error', onError);
+            };
         }
 
         function createHomeIcon(label) {
@@ -110,7 +231,8 @@
                 opts.push(`<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}: ${escapeHtml(m.destinationName)}</option>`);
             });
             if (snap.target && !snap.activeMission) {
-                opts.push(`<option value="__custom__">${escapeHtml(snap.target.name)}</option>`);
+                const lbl = snap.target.isTemporary ? `Temp Pin (Not Saved): ${snap.target.name}` : snap.target.name;
+                opts.push(`<option value="__custom__">${escapeHtml(lbl)}</option>`);
             }
             const nextHtml = opts.join('');
             if (sel.innerHTML !== nextHtml) {
@@ -295,6 +417,58 @@
             }
         }
 
+        function upsertDroneMarker(coords, snap, isLastKnownOrStale) {
+            const droneId = (snap && snap.settings && snap.settings.droneId) || 'MEDICOPTER-01';
+            const modeKey = droneImageFailed
+                ? `fallback:${Math.round(typeof snap.heading === 'number' && Number.isFinite(snap.heading) ? snap.heading : 0)}`
+                : 'image';
+            const nextIconKey = `${droneId}|${isLastKnownOrStale ? 'stale' : 'live'}|${modeKey}`;
+            const popupHtml = buildDronePopupHtml(snap, isLastKnownOrStale);
+            const tooltipText = buildDroneTooltipText(snap, isLastKnownOrStale);
+
+            if (!droneMarker) {
+                droneMarker = L.marker(coords, {
+                    icon: createDroneIcon(snap.heading, isLastKnownOrStale, { droneId }),
+                    zIndexOffset: 500,
+                    alt: droneId
+                }).addTo(map);
+                if (typeof droneMarker.on === 'function') {
+                    droneMarker.on('remove', cleanupDroneMarkerHandlers);
+                }
+                if (typeof droneMarker.bindPopup === 'function') {
+                    droneMarker.bindPopup(popupHtml);
+                }
+                if (typeof droneMarker.bindTooltip === 'function') {
+                    droneMarker.bindTooltip(tooltipText, {
+                        direction: 'top',
+                        offset: [0, -30],
+                        opacity: 0.96
+                    });
+                }
+                lastDroneIconKey = nextIconKey;
+                attachDroneMarkerImageListeners(droneMarker);
+                return;
+            }
+
+            if (!map.hasLayer(droneMarker)) {
+                droneMarker.addTo(map);
+                lastDroneIconKey = '';
+            }
+            droneMarker.setLatLng(coords);
+            if (nextIconKey !== lastDroneIconKey) {
+                cleanupDroneMarkerHandlers();
+                droneMarker.setIcon(createDroneIcon(snap.heading, isLastKnownOrStale, { droneId }));
+                lastDroneIconKey = nextIconKey;
+                attachDroneMarkerImageListeners(droneMarker);
+            }
+            if (typeof droneMarker.setPopupContent === 'function') {
+                droneMarker.setPopupContent(popupHtml);
+            }
+            if (typeof droneMarker.setTooltipContent === 'function') {
+                droneMarker.setTooltipContent(tooltipText);
+            }
+        }
+
         function renderMapUpdates(snap) {
             updateMapStatusOverlay(snap);
             syncMissionSelectOptions(snap);
@@ -303,16 +477,7 @@
                 syncMapOverlaysGeometry();
                 if (snap.isLiveGps) {
                     const coords = [snap.lat, snap.lng];
-                    if (!droneMarker) {
-                        droneMarker = L.marker(coords, {
-                            icon: createDroneIcon(snap.heading, false),
-                            zIndexOffset: 500
-                        }).addTo(map);
-                    } else {
-                        if (!map.hasLayer(droneMarker)) droneMarker.addTo(map);
-                        droneMarker.setLatLng(coords);
-                        droneMarker.setIcon(createDroneIcon(snap.heading, false));
-                    }
+                    upsertDroneMarker(coords, snap, !isFreshLiveHardwareTelemetry(snap));
                     if (mapOverlays.trail) trailLine.setLatLngs(snap.trail);
 
                     if (!hasCenteredOnHardwareGps) {
@@ -323,17 +488,10 @@
                     }
                 } else if (snap.lastKnownCoord) {
                     // Retain last known position ONLY with unmistakable LAST KNOWN POSITION label
-                    if (!droneMarker) {
-                        droneMarker = L.marker(snap.lastKnownCoord, {
-                            icon: createDroneIcon(snap.heading, true),
-                            zIndexOffset: 500
-                        }).addTo(map);
-                    } else {
-                        if (!map.hasLayer(droneMarker)) droneMarker.addTo(map);
-                        droneMarker.setLatLng(snap.lastKnownCoord);
-                        droneMarker.setIcon(createDroneIcon(snap.heading, true));
-                    }
+                    upsertDroneMarker(snap.lastKnownCoord, snap, true);
                 } else if (droneMarker && map.hasLayer(droneMarker)) {
+                    cleanupDroneMarkerHandlers();
+                    lastDroneIconKey = '';
                     map.removeLayer(droneMarker);
                 }
             }
@@ -432,7 +590,6 @@
             });
             document.getElementById('close-modal-btn').addEventListener('click', () => rtlModal.classList.add('hidden'));
             document.getElementById('confirm-rtl-btn').addEventListener('click', () => {
-                telemetry.sendCommand('RTH');
                 rtlModal.classList.add('hidden');
             });
 
@@ -503,6 +660,9 @@
             });
             document.getElementById('toggle-layer-trail').addEventListener('click', (e) => {
                 mapOverlays.trail = !mapOverlays.trail;
+                if (mapOverlays.trail && latestSnap && Array.isArray(latestSnap.trail)) {
+                    trailLine.setLatLngs(latestSnap.trail);
+                }
                 if (map) mapOverlays.trail ? map.addLayer(trailLine) : map.removeLayer(trailLine);
                 e.currentTarget.className = mapOverlays.trail
                     ? 'h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium transition-colors'
@@ -567,6 +727,19 @@
                 missionForm.reset();
             });
 
+            const usePinBtn = document.getElementById('btn-use-map-pin');
+            if (usePinBtn) {
+                usePinBtn.addEventListener('click', () => {
+                    const tgt = latestSnap && latestSnap.target;
+                    if (!tgt) return;
+                    document.getElementById('mis-input-dest-name').value = tgt.name || '';
+                    document.getElementById('mis-input-lat').value = typeof tgt.lat === 'number' ? tgt.lat.toFixed(6) : '';
+                    document.getElementById('mis-input-lng').value = typeof tgt.lng === 'number' ? tgt.lng.toFixed(6) : '';
+                    const titleEl = document.getElementById('mis-input-title');
+                    if (titleEl && !titleEl.value.trim()) titleEl.focus();
+                });
+            }
+
             document.getElementById('mis-form-cancel-edit').addEventListener('click', () => {
                 editingMissionId = null;
                 missionForm.reset();
@@ -597,7 +770,14 @@
                     }
                 } else if (cancelId) {
                     if (global.confirm(`Delete/cancel mission configuration ${cancelId}?`)) {
-                        await telemetry.cancelMission(cancelId);
+                        const deletedOk = await telemetry.cancelMission(cancelId);
+                        if (deletedOk && editingMissionId === cancelId) {
+                            editingMissionId = null;
+                            missionForm.reset();
+                            document.getElementById('mis-form-submit-btn').textContent = 'Save Mission Config';
+                            document.getElementById('mis-form-cancel-edit').classList.add('hidden');
+                            if (misFeedback) misFeedback.textContent = '';
+                        }
                         syncMapOverlaysGeometry();
                     }
                 }
@@ -629,18 +809,23 @@
                 }
             });
             document.getElementById('btn-export-history-csv').addEventListener('click', () => {
+                const { formatLocalTime } = global.MedicopterUIHelpers;
+                const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+                const filtered = typeof Pages.getFilteredFlights === 'function'
+                    ? Pages.getFilteredFlights(latestSnap.flightHistory, historyState)
+                    : latestSnap.flightHistory;
                 const rows = [
                     ['Flight ID', 'Mission', 'Start Time', 'End Time', 'Duration(s)', 'MaxAlt(m)', 'MaxSpeed(m/s)', 'Outcome', 'Storage'],
-                    ...latestSnap.flightHistory.map((f) => [
-                        f.flightId,
-                        f.missionCode,
-                        `"${f.startTime || f.dateTime}"`,
-                        `"${f.endTime || ''}"`,
+                    ...filtered.map((f) => [
+                        csvCell(f.flightId),
+                        csvCell(f.missionCode),
+                        csvCell(formatLocalTime(f.startedAt, f.startTime || f.dateTime)),
+                        csvCell(formatLocalTime(f.endedAt, f.endTime || '')),
                         f.durationSec,
                         f.maxAltitude,
                         f.maxSpeed,
-                        `"${f.outcome}"`,
-                        `"${f.storageType || 'Local Browser Storage'}"`
+                        csvCell(f.outcome),
+                        csvCell(f.storageType || 'Local Browser Storage')
                     ])
                 ];
                 downloadFile(`medicopter-flight-history-${Date.now()}.csv`, rows.map((r) => r.join(',')).join('\n'), 'text/csv');
@@ -655,8 +840,10 @@
             });
             document.getElementById('btn-alerts-mark-all').addEventListener('click', () => telemetry.markAllAlertsRead());
             document.getElementById('alerts-page-list').addEventListener('click', (e) => {
-                const readId = e.target.getAttribute('data-read-alert');
-                const detId = e.target.getAttribute('data-detail-alert');
+                const readBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-read-alert]') : e.target;
+                const detBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-detail-alert]') : e.target;
+                const readId = readBtn && readBtn.getAttribute ? readBtn.getAttribute('data-read-alert') : null;
+                const detId = detBtn && detBtn.getAttribute ? detBtn.getAttribute('data-detail-alert') : null;
                 if (readId) telemetry.markAlertRead(readId);
                 if (detId) {
                     alertState.selectedAlertId = detId;
@@ -766,6 +953,8 @@
                 if (!global.confirm('Reset all operator settings to production defaults?')) return;
                 hasCenteredOnHardwareGps = false;
                 telemetry.resetSettings();
+                followDrone = telemetry.getSettings().followDroneDefault;
+                updateFollowBtnClass();
                 Pages.syncSettingsForm(telemetry.getSettings());
                 syncMapOverlaysGeometry();
                 const fb = document.getElementById('settings-feedback');
@@ -842,6 +1031,7 @@
         }
 
         global.addEventListener('hashchange', () => activateRoute(parseRouteFromHash()));
+        global.addEventListener('beforeunload', cleanupDroneMarkerHandlers);
         initMapOnce();
         bindAllHandlers();
         telemetry.subscribe((snap) => {

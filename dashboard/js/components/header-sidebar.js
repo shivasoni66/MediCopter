@@ -13,10 +13,12 @@
     }
 
     function renderHeaderAndChrome(snap) {
+        const { formatLocalTime } = global.MedicopterUIHelpers;
+        const pktLocalTime = formatLocalTime(snap.lastPacketAt, snap.lastPacketTimeStr || 'N/A');
         document.getElementById('hdr-drone-title').textContent = snap.settings.droneName || 'MEDICOPTER';
         document.getElementById('hdr-drone-id').textContent = snap.settings.droneId || 'MEDICOPTER-01';
         document.getElementById('sidebar-rate').textContent =
-            `Packets Rx: ${snap.packetCount ?? 0} · ${snap.lastPacketTimeStr || 'N/A'}`;
+            `Packets Rx: ${snap.packetCount ?? 0} · ${pktLocalTime}`;
 
         // Connection Badges: LIVE HARDWARE (#16A34A), STALE DATA (#D97706), CONNECTING (#D97706), DISCONNECTED (#DC2626)
         const connBadge = document.getElementById('hdr-conn-badge');
@@ -44,8 +46,7 @@
             const sioTxt = snap.socketStatusLabel || 'DISCONNECTED';
             const devTxt = snap.deviceConnectionStatus || 'Disconnected';
             const rssiTxt = typeof snap.wifiRssiDbm === 'number' ? `${snap.wifiRssiDbm} dBm` : 'N/A';
-            const lastTxt = snap.lastPacketTimeStr || 'N/A';
-            hwMeta.textContent = `SIO:${sioTxt} · Dev:${devTxt} · RSSI:${rssiTxt} · ${lastTxt}`;
+            hwMeta.textContent = `SIO:${sioTxt} · Dev:${devTxt} · RSSI:${rssiTxt} · ${pktLocalTime}`;
         }
 
         document.getElementById('hdr-gps-text').textContent =

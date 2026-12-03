@@ -5,11 +5,13 @@
     'use strict';
 
     function renderGpsStrip(snap) {
-        const { fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
+        const { formatLocalTime, fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
         const u = snap.settings.units;
         const isLiveGps = Boolean(snap.isLiveGps && typeof snap.lat === 'number' && typeof snap.lng === 'number');
         const lastCoord = snap.lastKnownCoord;
         const q = snap.gpsQuality;
+        const pktLocalStr = formatLocalTime(snap.lastPacketAt, snap.lastPacketTimeStr || 'N/A');
+        const lastCoordLocalStr = formatLocalTime(snap.lastKnownCoordAtMs || snap.lastPacketAt, snap.lastKnownCoordAt || pktLocalStr);
 
         // Bottom Map Information Overlay:
         // Never present old coordinates as current live position. Explicitly label LAST KNOWN POSITION.
@@ -34,15 +36,15 @@
             typeof snap.heading === 'number' ? `${String(snap.heading).padStart(3, '0')}° ${snap.headingCompass}` : 'N/A';
         document.getElementById('map-last-update').textContent =
             !isLiveGps && lastCoord
-                ? `${snap.lastKnownCoordAt || snap.lastPacketTimeStr || 'N/A'} (${snap.isStale ? 'Stale' : 'Offline'})`
-                : (snap.lastPacketTimeStr || 'N/A');
+                ? `${lastCoordLocalStr} (${snap.isStale || snap.isGpsStale ? 'Stale' : 'Offline'})`
+                : pktLocalStr;
 
         // GPS Position Quality & Readiness Banner (never equate 3D Fix alone with healthy nav readiness)
         const qBanner = document.getElementById('gps-quality-banner');
         if (qBanner) {
             if (q.qualityLevel === 'poor' || q.qualityLevel === 'moderate') {
                 qBanner.className = 'p-3.5 rounded-[8px] border text-[13px] bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] font-medium flex flex-wrap items-center justify-between gap-2';
-                qBanner.textContent = `${q.warning} · Module: ${q.moduleStatus} · Fix: ${q.fixStatus} · Freshness: ${q.freshness} (${snap.lastPacketTimeStr})`;
+                qBanner.textContent = `${q.warning} · Module: ${q.moduleStatus} · Fix: ${q.fixStatus} · Freshness: ${q.freshness} (${pktLocalStr})`;
             } else {
                 qBanner.className = 'hidden';
                 qBanner.textContent = '';
@@ -81,7 +83,8 @@
                 typeof snap.hdop === 'number' ? `HDOP ${snap.hdop.toFixed(2)} · ${q.freshness}` : 'HDOP N/A';
 
             document.getElementById('gps-val-alt').textContent = fmtAlt(snap.altitude, u);
-            document.getElementById('gps-val-agl').textContent = `AGL ${fmtAlt(snap.agl, u)} (${snap.altitudeSource})`;
+            document.getElementById('gps-val-agl').textContent =
+                `AGL ${fmtAlt(snap.agl, u)} (relative_alt) · MSL: ${snap.altitudeSource || 'N/A'}`;
 
             document.getElementById('gps-val-hdg').textContent =
                 typeof snap.heading === 'number' ? `${snap.heading}°` : 'N/A';

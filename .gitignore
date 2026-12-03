@@ -1,8 +1,13 @@
 # Secrets & local credentials
 secrets.h
 **/secrets.h
+secrets.local.h
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.p12
 
 # Build & IDE artifacts
 .pio/
@@ -15,3 +20,4 @@ build/
 .DS_Store
 Thumbs.db
 node_modules/
+npm-debug.log*

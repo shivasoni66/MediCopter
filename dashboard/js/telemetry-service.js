@@ -26,6 +26,13 @@
     const MAX_PLAUSIBLE_BATT_V = 60.0;
     const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
+    const PROD_CFG = global.MEDICOPTER_CONFIG || {
+        PRODUCTION_API_URL: 'https://medicopter-backend.onrender.com',
+        PRODUCTION_SOCKET_URL: 'https://medicopter-backend.onrender.com',
+        DEFAULT_DEVICE_ID: 'MEDICOPTER-01',
+        SETTINGS_SCHEMA_VERSION: 2
+    };
+
     const STAGES = [
         { id: 'standby', label: 'Standby', mode: 'STANDBY' },
         { id: 'takeoff', label: 'Takeoff', mode: 'GUIDED / TAKEOFF' },
@@ -37,11 +44,12 @@
     ];
 
     const DEFAULT_SETTINGS = {
+        configVersion: PROD_CFG.SETTINGS_SCHEMA_VERSION || 2,
         droneName: 'MEDICOPTER',
-        droneId: 'MEDICOPTER-01',
-        apiBaseUrl: '',
-        socketUrl: '',
-        wsEndpoint: '',
+        droneId: PROD_CFG.DEFAULT_DEVICE_ID || 'MEDICOPTER-01',
+        apiBaseUrl: PROD_CFG.PRODUCTION_API_URL,
+        socketUrl: PROD_CFG.PRODUCTION_SOCKET_URL,
+        wsEndpoint: PROD_CFG.PRODUCTION_SOCKET_URL,
         homeName: '',
         homeLat: null,
         homeLng: null,
@@ -139,14 +147,18 @@
         };
     }
 
-    function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource }) {
+    function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource, batteryPct }) {
         const validCfgCells =
             Number.isInteger(configuredCellCount) && configuredCellCount >= 1 && configuredCellCount <= 12
                 ? configuredCellCount
                 : null;
         const hasCellArray = parsedCells.cellSumV !== null && parsedCells.validCellsMv.length > 0;
-        const verifiedCellCount =
-            validCfgCells || (parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible ? parsedCells.validCellsMv.length : null);
+        const cellArrayPlausible = hasCellArray && parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible;
+        const verifiedCellCount = validCfgCells || (cellArrayPlausible ? parsedCells.validCellsMv.length : null);
+        const packVerified = Boolean(
+            (validCfgCells && (!hasCellArray || parsedCells.validCellsMv.length === validCfgCells)) ||
+            cellArrayPlausible
+        );
 
         const minPackV = verifiedCellCount
             ? +(Math.max(verifiedCellCount === 1 ? MIN_CELL_VOLTS : MIN_MULTICELL_PLAUSIBLE_BATT_V, verifiedCellCount * MIN_CELL_VOLTS)).toFixed(2)
@@ -191,52 +203,78 @@
         }
 
         let isValidVoltage = false;
+        let isUnverifiedBattery = false;
         let reason = null;
         if (candidateV !== null) {
             if (rawVoltageValid === false) {
                 reason = `Bridge flagged voltage reading (${candidateV.toFixed(2)} V) implausible`;
             } else {
                 const check = isPlausibleCandidate(candidateV, selectedFromCells);
-                isValidVoltage = check.ok;
-                reason = check.reason;
+                if (!check.ok) {
+                    reason = check.reason;
+                } else if (!packVerified) {
+                    isUnverifiedBattery = true;
+                    reason = `Battery State Unverified: ${candidateV.toFixed(2)} V reported without confirmed cell count or per-cell telemetry; verify pack with a multimeter & calibrate power module`;
+                } else if (typeof batteryPct === 'number' && Number.isFinite(batteryPct) && verifiedCellCount) {
+                    const perCellV = candidateV / verifiedCellCount;
+                    if ((batteryPct >= 85 && perCellV < 3.72) || (batteryPct <= 15 && perCellV > 4.05)) {
+                        isUnverifiedBattery = true;
+                        reason = `Battery State Unverified: ${candidateV.toFixed(2)} V (${perCellV.toFixed(2)} V/cell for ${verifiedCellCount}S) conflicts with reported ${Math.round(batteryPct)}% remaining`;
+                    } else {
+                        isValidVoltage = true;
+                    }
+                } else {
+                    isValidVoltage = true;
+                }
             }
         }
 
+        const voltageStatus = isValidVoltage
+            ? 'valid'
+            : isUnverifiedBattery
+                ? 'unverified'
+                : candidateV !== null && candidateV > 0 && candidateV <= MAX_PLAUSIBLE_BATT_V
+                    ? 'invalid'
+                    : 'unavailable';
         return {
             candidateV,
             candidateVSource,
+            voltageStatus,
             isValidVoltage,
-            isImplausibleLowVoltage: candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV <= MAX_PLAUSIBLE_BATT_V,
+            isUnverifiedBattery,
+            isImplausibleLowVoltage: voltageStatus === 'invalid',
             verifiedCellCount,
             packConfigured: Boolean(validCfgCells),
+            packVerified,
             voltageValidationReason: reason
         };
     }
 
-    function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, satellites, hdop }) {
+    function evaluateGpsQuality({ wsOpen, isStale, isGpsStale = false, hasGpsData, isLiveGps, gpsFix, satellites, hdop }) {
+        const gpsTimeout = Boolean(isStale || isGpsStale);
         const moduleStatus = !wsOpen
             ? 'Disconnected'
             : !hasGpsData
                 ? 'Waiting for Data'
-                : isStale
+                : gpsTimeout
                     ? 'Stale'
                     : 'Connected';
 
-        const freshness = !wsOpen ? 'Offline' : isStale ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
+        const freshness = !wsOpen ? 'Offline' : gpsTimeout ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
         const fixAcquired = isLiveGps && gpsFix !== 'No Fix';
 
-        if (!wsOpen || isStale || !fixAcquired) {
+        if (!wsOpen || gpsTimeout || !fixAcquired) {
             return {
                 moduleStatus,
-                fixStatus: isStale ? 'Stale' : !wsOpen ? 'No Fix' : gpsFix || 'No Fix',
+                fixStatus: gpsTimeout ? 'Stale' : !wsOpen ? 'No Fix' : gpsFix || 'No Fix',
                 qualityLevel: 'unavailable',
-                qualityLabel: !fixAcquired && hasGpsData ? 'No Valid Fix' : 'Unavailable',
+                qualityLabel: !fixAcquired && hasGpsData && !gpsTimeout ? 'No Valid Fix' : 'Unavailable',
                 freshness,
                 autonomousReady: false,
                 warning: !wsOpen
                     ? 'Hardware disconnected'
-                    : isStale
-                        ? 'GPS telemetry stale (>3.5s)'
+                    : gpsTimeout
+                        ? 'GPS telemetry stale (>5s)'
                         : 'Waiting for 2D/3D GPS fix'
             };
         }
@@ -254,7 +292,7 @@
                 qualityLabel: 'Poor Quality',
                 freshness,
                 autonomousReady: false,
-                warning: `Poor GPS position quality (${satellites ?? 'N/A'} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — autonomous flight not ready`
+                warning: `Poor GPS position quality (${satellites ?? 'N/A'} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — move outdoors with clear sky view; autonomous flight blocked`
             };
         }
 
@@ -266,7 +304,7 @@
                 qualityLabel: 'Moderate Quality',
                 freshness,
                 autonomousReady: false,
-                warning: `Marginal GPS precision (${satellites} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — recommend >=8 sats & HDOP <=1.5`
+                warning: `Marginal GPS precision (${satellites} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — improve satellite reception & lower HDOP <= 1.50`
             };
         }
 
@@ -318,6 +356,46 @@
         } catch (_) { }
     }
 
+    function isOutdatedOrEmptyUrl(url) {
+        const clean = String(url || '').trim();
+        if (!clean) return true;
+        return /^(https?:\/\/|wss?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|your-backend\.onrender\.com|example-backend\.onrender\.com)/i.test(clean);
+    }
+
+    function migrateSavedSettings(raw) {
+        if (!raw || typeof raw !== 'object') {
+            return { migrated: { ...DEFAULT_SETTINGS }, changed: false };
+        }
+        const out = { ...raw };
+        let changed = false;
+        const schemaOld = !out.configVersion || Number(out.configVersion) < (PROD_CFG.SETTINGS_SCHEMA_VERSION || 2);
+        const curApi = String(out.apiBaseUrl || '').trim();
+        const curSock = String(out.socketUrl || out.wsEndpoint || '').trim();
+
+        if (schemaOld || isOutdatedOrEmptyUrl(curApi)) {
+            if (curApi !== PROD_CFG.PRODUCTION_API_URL) {
+                out.apiBaseUrl = PROD_CFG.PRODUCTION_API_URL;
+                changed = true;
+            }
+        }
+        if (schemaOld || isOutdatedOrEmptyUrl(curSock)) {
+            if (curSock !== PROD_CFG.PRODUCTION_SOCKET_URL || out.wsEndpoint !== PROD_CFG.PRODUCTION_SOCKET_URL) {
+                out.socketUrl = PROD_CFG.PRODUCTION_SOCKET_URL;
+                out.wsEndpoint = PROD_CFG.PRODUCTION_SOCKET_URL;
+                changed = true;
+            }
+        }
+        if (!String(out.droneId || '').trim()) {
+            out.droneId = PROD_CFG.DEFAULT_DEVICE_ID || 'MEDICOPTER-01';
+            changed = true;
+        }
+        if (schemaOld) {
+            out.configVersion = PROD_CFG.SETTINGS_SCHEMA_VERSION || 2;
+            changed = true;
+        }
+        return { migrated: out, changed };
+    }
+
     function sanitizeSettings(raw) {
         const input = raw || {};
         const merged = { ...DEFAULT_SETTINGS, ...input };
@@ -342,7 +420,6 @@
             socketUrl = apiBaseUrl === PROD_CFG.PRODUCTION_API_URL ? PROD_CFG.PRODUCTION_SOCKET_URL : apiBaseUrl;
         }
 
-        // Keep REST and Socket.IO synchronized when either resolves to the default backend
         if (apiBaseUrl === PROD_CFG.PRODUCTION_API_URL && isOutdatedOrEmptyUrl(socketUrl)) {
             socketUrl = PROD_CFG.PRODUCTION_SOCKET_URL;
         } else if (socketUrl === PROD_CFG.PRODUCTION_SOCKET_URL && isOutdatedOrEmptyUrl(apiBaseUrl)) {
@@ -356,8 +433,9 @@
             ? rawBattCells
             : null;
         return {
+            configVersion: PROD_CFG.SETTINGS_SCHEMA_VERSION || 2,
             droneName: String(merged.droneName || 'MEDICOPTER').trim() || 'MEDICOPTER',
-            droneId: String(merged.droneId || 'MEDICOPTER-01').trim() || 'MEDICOPTER-01',
+            droneId: String(merged.droneId || PROD_CFG.DEFAULT_DEVICE_ID || 'MEDICOPTER-01').trim() || 'MEDICOPTER-01',
             apiBaseUrl,
             socketUrl,
             wsEndpoint: socketUrl || apiBaseUrl,
@@ -377,10 +455,16 @@
 
     class TelemetryService {
         constructor(options = {}) {
-            const savedSettings = safeStorageGet(SETTINGS_KEY, {});
+            const rawSaved = safeStorageGet(SETTINGS_KEY, null);
+            const { migrated: savedSettings, changed: didMigrate } = migrateSavedSettings(rawSaved);
             this.settings = sanitizeSettings({ ...savedSettings, ...(options.settings || {}) });
-            this._socketFactory = options.socketFactory || (typeof global.io === 'function' ? global.io : null);
+            if (didMigrate && !options.settings) {
+                safeStorageSet(SETTINGS_KEY, sanitizeSettings(savedSettings));
+            }
+            this._customSocketFactory = typeof options.socketFactory === 'function' ? options.socketFactory : null;
             this._fetch = options.fetch || (typeof global.fetch === 'function' ? global.fetch.bind(global) : null);
+            this._pendingIoScript = null;
+            this._pendingIoLoadHandler = null;
 
             this.listeners = new Set();
             this.staleTimer = null;
@@ -395,8 +479,13 @@
             this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
 
             const savedOpSession = safeSessionGet(OPERATOR_SESSION_KEY, null);
-            this._operatorToken = options.operatorToken || (savedOpSession && savedOpSession.token) || '';
-            this.operatorSessionExpiresAt = (savedOpSession && savedOpSession.expiresAt) || null;
+            const savedExpiryMs = savedOpSession && savedOpSession.expiresAt ? Date.parse(savedOpSession.expiresAt) : NaN;
+            const isSavedExpired = Number.isFinite(savedExpiryMs) && savedExpiryMs <= Date.now();
+            if (isSavedExpired) {
+                safeSessionSet(OPERATOR_SESSION_KEY, null);
+            }
+            this._operatorToken = options.operatorToken || (!isSavedExpired && savedOpSession && savedOpSession.token) || '';
+            this.operatorSessionExpiresAt = (!isSavedExpired && savedOpSession && savedOpSession.expiresAt) || null;
             this.operatorAuthenticated = Boolean(this._operatorToken);
             this.operatorAuthRequired = false;
 
@@ -431,6 +520,7 @@
             this.lastGlobalPosAt = null;
             this.lastVfrHudAt = null;
             this.lastBaroAt = null;
+            this.lastServoAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this.connectionError = this._getResolvedSocketUrl()
@@ -453,7 +543,7 @@
             const home = this.getHomeCoords();
             const activeMission = this._getActiveMission();
             const target = activeMission
-                ? { lat: activeMission.lat, lng: activeMission.lng, name: activeMission.destinationName }
+                ? { lat: activeMission.lat, lng: activeMission.lng, name: activeMission.destinationName, missionId: activeMission.id, isTemporary: false }
                 : null;
 
             this.state = {
@@ -471,6 +561,8 @@
                 globalPosAltMsl: null,
                 globalPosAgl: null,
                 vfrHudAltMsl: null,
+                gpsRawAltMsl: null,
+                gpsVelMs: null,
                 baroAlt: null,
                 verticalSpeed: null,
                 groundSpeed: null,
@@ -479,12 +571,18 @@
                 pitch: null,
                 yaw: null,
                 batteryPct: null,
+                batteryPctSource: 'N/A',
                 voltage: null,
                 voltageStatus: 'unavailable',
                 voltageRawRejected: null,
+                voltageValidationReason: null,
+                verifiedCellCount: this.settings.batteryCellCount ?? null,
+                packConfigured: Boolean(this.settings.batteryCellCount),
+                packVerified: Boolean(this.settings.batteryCellCount),
                 voltageSource: 'N/A',
                 validCellsMv: [],
                 currentAmps: null,
+                currentSource: 'N/A',
                 remainingCapacityMah: null,
                 estMinutes: null,
                 rssiDbm: null,
@@ -492,18 +590,21 @@
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
+                servoOutputsUs: null,
                 rpm: null,
                 lat: null,
                 lng: null,
                 lastKnownCoord: null,
                 lastKnownCoordAt: null,
+                lastKnownCoordAtMs: null,
                 trail: [],
                 altHistory: [],
                 speedHistory: [],
                 voltageHistory: [],
                 target,
-                waypoints: this._buildMissionWaypoints(home, target),
+                waypoints: activeMission ? (Array.isArray(activeMission.waypoints) && activeMission.waypoints.length ? activeMission.waypoints : this._buildMissionWaypoints(home, target)) : [],
                 stageTimestamps: {},
+                stageTimestampsMs: {},
                 activeAlertKeys: {},
                 prevHwArmed: null,
                 prevHwMode: null,
@@ -532,9 +633,21 @@
         _refreshRouteWaypoints() {
             const home = this.getHomeCoords();
             const active = this._getActiveMission();
-            const target = this.state.target || (active ? { lat: active.lat, lng: active.lng, name: active.destinationName } : null);
-            this.state.target = target;
-            this.state.waypoints = this._buildMissionWaypoints(home, target);
+            if (active) {
+                const missionTarget = { lat: active.lat, lng: active.lng, name: active.destinationName, missionId: active.id, isTemporary: false };
+                if (!this.state.target || !this.state.target.isTemporary) {
+                    this.state.target = missionTarget;
+                }
+                this.state.waypoints = Array.isArray(active.waypoints) && active.waypoints.length
+                    ? active.waypoints.map((w) => ({ ...w }))
+                    : this._buildMissionWaypoints(home, missionTarget);
+                return;
+            }
+            if (this.state.target && !this.state.target.isTemporary) {
+                this.state.target = null;
+            }
+            // Temporary pins are drawn as preview route on map only; saved Mission Waypoints stay empty without a mission
+            this.state.waypoints = [];
         }
 
         // Public Getters
@@ -551,11 +664,16 @@
         }
 
         getRouteConfig() {
+            const home = this.getHomeCoords();
+            const target = this.state.target ? { ...this.state.target } : null;
+            const routeLinePoints = this.state.waypoints.length >= 2
+                ? [...this.state.waypoints]
+                : (target ? this._buildMissionWaypoints(home, target) : []);
             return {
-                home: this.getHomeCoords(),
-                target: this.state.target ? { ...this.state.target } : null,
+                home,
+                target,
                 geofenceRadiusM: this.settings.geofenceRadiusM,
-                waypoints: [...this.state.waypoints]
+                waypoints: routeLinePoints
             };
         }
 
@@ -581,8 +699,10 @@
         }
 
         _addLog(stageLabel, message) {
+            const now = new Date();
             this.state.logs.unshift({
-                time: formatTime(new Date()),
+                time: formatTime(now),
+                timestampIso: now.toISOString(),
                 stage: stageLabel,
                 message
             });
@@ -591,10 +711,12 @@
 
         _raiseConditionAlert(condKey, level, title, message, relatedHardware = 'Flight System') {
             if (condKey && this.state.activeAlertKeys[condKey]) return;
+            const now = new Date();
             const alertObj = {
                 id: `LOCAL-${this._alertSeq++}`,
                 condKey: condKey || null,
-                time: formatTime(new Date()),
+                time: formatTime(now),
+                createdAt: now.toISOString(),
                 level,
                 title,
                 message,
@@ -602,6 +724,7 @@
                 relatedMission: this.activeMissionId || 'None',
                 resolved: false,
                 resolvedAt: null,
+                resolvedDate: null,
                 read: false
             };
             this.state.alerts.unshift(alertObj);
@@ -616,8 +739,10 @@
             const alertId = this.state.activeAlertKeys[condKey];
             const a = this.state.alerts.find((item) => item.id === alertId);
             if (a && !a.resolved) {
+                const now = new Date();
                 a.resolved = true;
-                a.resolvedAt = formatTime(new Date());
+                a.resolvedAt = formatTime(now);
+                a.resolvedDate = now.toISOString();
                 a.read = true;
             }
             delete this.state.activeAlertKeys[condKey];
@@ -693,6 +818,7 @@
             const prevSocket = this._getResolvedSocketUrl();
             const prevApi = this._getResolvedApiUrl();
             const prevDroneId = this.settings.droneId;
+            const prevCells = this.settings.batteryCellCount;
 
             const nextInput = { ...this.settings, ...(partial || {}) };
             if (partial && Object.prototype.hasOwnProperty.call(partial, 'socketUrl') && !Object.prototype.hasOwnProperty.call(partial, 'wsEndpoint')) {
@@ -701,6 +827,13 @@
             this.settings = sanitizeSettings(nextInput);
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
+
+            if (this.settings.batteryCellCount !== prevCells && this.lastRawPacket) {
+                // Re-evaluate battery verification status immediately under updated pack configuration
+                if (this.lastRawPacket.voltage !== undefined || this.lastRawPacket.batteryVoltagesMv !== undefined) {
+                    this.state.packConfigured = Boolean(this.settings.batteryCellCount);
+                }
+            }
 
             const nextSocket = this._getResolvedSocketUrl();
             const nextApi = this._getResolvedApiUrl();
@@ -715,7 +848,12 @@
             this.settings = sanitizeSettings(DEFAULT_SETTINGS);
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
-            this.reconnect('');
+            this.reconnect(this.settings.socketUrl);
+        }
+
+        _resolveSocketFactory() {
+            if (this._customSocketFactory) return this._customSocketFactory;
+            return typeof global.io === 'function' ? global.io : null;
         }
 
         _getOperatorAuthToken() {
@@ -774,6 +912,9 @@
             safeSessionSet(OPERATOR_SESSION_KEY, null);
             this._stopBackendConnection();
             this.backendConnected = false;
+            this.deviceWsOpen = false;
+            this.telemetryValid = false;
+            this.connectionState = 'disconnected';
             this.socketStatusLabel = 'DISCONNECTED';
             this.connectionError = 'Operator signed out. Sign in under Settings to access live telemetry and controls.';
             this._addLog('Auth', 'Operator session signed out.');
@@ -791,10 +932,19 @@
                 ...(opToken ? { Authorization: `Bearer ${opToken}` } : {}),
                 ...(options.headers || {})
             };
-            const res = await this._fetch(`${apiUrl}${path}`, {
-                ...options,
-                headers
-            });
+            let res;
+            try {
+                res = await this._fetch(`${apiUrl}${path}`, {
+                    ...options,
+                    headers
+                });
+            } catch (err) {
+                return {
+                    ok: false,
+                    error: (err && err.message) || 'Network request failed.',
+                    code: 'NETWORK_ERROR'
+                };
+            }
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 if (res.status === 401) {
@@ -823,10 +973,11 @@
             if (!apiUrl || !this._fetch) return;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
 
-            const [healthRes, devRes, latestRes, misRes, fltRes, altRes] = await Promise.allSettled([
+            const [healthRes, devRes, latestRes, histRes, misRes, fltRes, altRes] = await Promise.allSettled([
                 this._apiRequest('/api/health'),
                 this._apiRequest(`/api/devices/${droneId}/status`),
                 this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
+                this._apiRequest(`/api/telemetry/history?deviceId=${droneId}&limit=40`),
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
                 this._apiRequest(`/api/flights?deviceId=${droneId}`),
                 this._apiRequest(`/api/alerts?deviceId=${droneId}`)
@@ -844,9 +995,26 @@
                     this.applyBackendSnapshot(t, false);
                 }
             }
+            if (histRes.status === 'fulfilled' && histRes.value.ok && Array.isArray(histRes.value.data.samples)) {
+                const ordered = [...histRes.value.data.samples].reverse();
+                if (this.state.altHistory.length === 0) {
+                    const alts = ordered.map((d) => d.altitude).filter((v) => typeof v === 'number' && Number.isFinite(v));
+                    if (alts.length) this.state.altHistory = alts.slice(-40);
+                }
+                if (this.state.speedHistory.length === 0) {
+                    const spds = ordered.map((d) => d.groundSpeed).filter((v) => typeof v === 'number' && Number.isFinite(v));
+                    if (spds.length) this.state.speedHistory = spds.slice(-40);
+                }
+                if (this.state.voltageHistory.length === 0) {
+                    const volts = ordered.map((d) => d.voltage).filter((v) => typeof v === 'number' && Number.isFinite(v));
+                    if (volts.length) this.state.voltageHistory = volts.slice(-40);
+                }
+            }
             if (misRes.status === 'fulfilled' && misRes.value.ok && Array.isArray(misRes.value.data.missions)) {
                 this.missions = misRes.value.data.missions;
-                if (this.missions.length > 0 && !this.missions.some((m) => m.id === this.activeMissionId)) {
+                if (this.missions.length === 0) {
+                    this.activeMissionId = null;
+                } else if (!this.missions.some((m) => m.id === this.activeMissionId)) {
                     const active = this.missions.find((m) => m.status !== 'Cancelled') || this.missions[0];
                     this.activeMissionId = active ? active.id : null;
                 }
@@ -857,6 +1025,12 @@
             }
             if (altRes.status === 'fulfilled' && altRes.value.ok && Array.isArray(altRes.value.data.alerts)) {
                 this.state.alerts = altRes.value.data.alerts;
+                this.state.activeAlertKeys = {};
+                this.state.alerts.forEach((a) => {
+                    if (a && !a.resolved && a.condKey) {
+                        this.state.activeAlertKeys[a.condKey] = a.id;
+                    }
+                });
             }
             this._emit();
         }
@@ -1006,7 +1180,7 @@
             if (idx >= 0) this.missions[idx] = mission;
             else this.missions.unshift(mission);
             if (mission.id === this.activeMissionId) {
-                this.state.target = { lat: mission.lat, lng: mission.lng, name: mission.destinationName };
+                this.state.target = { lat: mission.lat, lng: mission.lng, name: mission.destinationName, missionId: mission.id, isTemporary: false };
                 this._refreshRouteWaypoints();
             }
         }
@@ -1016,7 +1190,7 @@
             if (this.activeMissionId === missionId) {
                 const next = this.missions.find((m) => m.status !== 'Cancelled');
                 this.activeMissionId = next ? next.id : null;
-                this.state.target = next ? { lat: next.lat, lng: next.lng, name: next.destinationName } : null;
+                this.state.target = next ? { lat: next.lat, lng: next.lng, name: next.destinationName, missionId: next.id, isTemporary: false } : null;
                 this._refreshRouteWaypoints();
             }
         }
@@ -1025,9 +1199,9 @@
             const m = this.missions.find((item) => item.id === id);
             if (!m) return false;
             this.activeMissionId = m.id;
-            this.state.target = { lat: m.lat, lng: m.lng, name: m.destinationName };
+            this.state.target = { lat: m.lat, lng: m.lng, name: m.destinationName, missionId: m.id, isTemporary: false };
             this._refreshRouteWaypoints();
-            this._addLog('Config', `Selected mission ${m.id} (${m.destinationName}).`);
+            this._addLog('Config', `Selected saved mission ${m.id} (${m.destinationName}).`);
             this._emit();
             return true;
         }
@@ -1040,19 +1214,13 @@
             const target = {
                 lat: cleanLat,
                 lng: cleanLng,
-                name: String(name || '').trim() || `Operator Pin (${cleanLat.toFixed(4)}, ${cleanLng.toFixed(4)})`
+                name: String(name || '').trim() || `Temp Pin (${cleanLat.toFixed(4)}, ${cleanLng.toFixed(4)})`,
+                isTemporary: true
             };
+            this.activeMissionId = null;
             this.state.target = target;
-            const active = this._getActiveMission();
-            if (active && (active.status === 'Saved Config' || active.status === 'Pending') && !this._getResolvedApiUrl()) {
-                active.destinationName = target.name;
-                active.lat = target.lat;
-                active.lng = target.lng;
-                active.waypoints = this._buildMissionWaypoints(this.getHomeCoords(), target);
-                safeStorageSet(MISSIONS_KEY, this.missions);
-            }
             this._refreshRouteWaypoints();
-            this._addLog('Config', `Operator delivery target set -> ${target.name}.`);
+            this._addLog('Map Pin', `Temporary map target pinned (not saved as mission): ${target.name}.`);
             this._emit();
             return true;
         }
@@ -1102,6 +1270,7 @@
             this.lastGlobalPosAt = null;
             this.lastVfrHudAt = null;
             this.lastBaroAt = null;
+            this.lastServoAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this._initTelemetryState();
@@ -1109,6 +1278,13 @@
         }
 
         _stopBackendConnection() {
+            if (this._pendingIoScript && this._pendingIoLoadHandler) {
+                try {
+                    this._pendingIoScript.removeEventListener('load', this._pendingIoLoadHandler);
+                } catch (_) { }
+            }
+            this._pendingIoScript = null;
+            this._pendingIoLoadHandler = null;
             if (this.connectTimeout) {
                 clearTimeout(this.connectTimeout);
                 this.connectTimeout = null;
@@ -1187,7 +1363,8 @@
                 }
             }
 
-            if (socketTarget && this._socketFactory) {
+            const socketFactory = this._resolveSocketFactory();
+            if (socketTarget && socketFactory) {
                 return new Promise((resolve) => {
                     let settled = false;
                     let testSock = null;
@@ -1211,7 +1388,7 @@
 
                     try {
                         const opToken = this._getOperatorAuthToken();
-                        testSock = this._socketFactory(socketTarget, {
+                        testSock = socketFactory(socketTarget, {
                             transports: ['websocket', 'polling'],
                             reconnection: false,
                             timeout: 3500,
@@ -1239,7 +1416,7 @@
                 });
             }
 
-            return { ok: Boolean(healthSummary), message: healthSummary || 'Socket.IO client unavailable.' };
+            return { ok: false, message: healthSummary ? `${healthSummary}, but Socket.IO client library (window.io) not loaded.` : 'Socket.IO client library (window.io) not loaded.' };
         }
 
         _startBackendConnection() {
@@ -1279,17 +1456,32 @@
                 this._hydrateFromBackendRest().catch(() => { });
             }
 
-            if (!this._socketFactory) {
+            const socketFactory = this._resolveSocketFactory();
+            if (!socketFactory) {
                 this.socketStatusLabel = 'DISCONNECTED';
                 this.connectionState = 'disconnected';
-                this.connectionError = 'Socket.IO client library not loaded.';
+                this.connectionError = 'Socket.IO client library (window.io) not loaded — check backend script tag or network.';
+                const sioTag = typeof global.document !== 'undefined' && global.document && typeof global.document.querySelector === 'function'
+                    ? global.document.querySelector('script[src*="socket.io"]')
+                    : null;
+                if (sioTag && typeof sioTag.addEventListener === 'function') {
+                    this._pendingIoScript = sioTag;
+                    this._pendingIoLoadHandler = () => {
+                        this._pendingIoScript = null;
+                        this._pendingIoLoadHandler = null;
+                        if (typeof global.io === 'function') {
+                            this._startBackendConnection();
+                        }
+                    };
+                    sioTag.addEventListener('load', this._pendingIoLoadHandler, { once: true });
+                }
                 this._emit();
                 return;
             }
 
             try {
                 const opToken = this._getOperatorAuthToken();
-                const sock = this._socketFactory(socketUrl, {
+                const sock = socketFactory(socketUrl, {
                     transports: ['websocket', 'polling'],
                     reconnection: true,
                     reconnectionDelay: 1500,
@@ -1329,7 +1521,17 @@
                     this.socketStatusLabel = 'DISCONNECTED';
                     if (!this.deviceWsOpen) this.connectionState = 'disconnected';
                     this.telemetryValid = false;
-                    this.connectionError = `Backend connection error: ${(err && err.message) || 'Unreachable'}`;
+                    const errMsg = (err && err.message) || 'Unreachable';
+                    if (/unauthorized|authentication required|session expired|operator auth/i.test(errMsg)) {
+                        this.operatorAuthenticated = false;
+                        this.operatorAuthRequired = true;
+                        this._operatorToken = '';
+                        this.operatorSessionExpiresAt = null;
+                        safeSessionSet(OPERATOR_SESSION_KEY, null);
+                        this.connectionError = `Operator authentication required (${errMsg}). Open Settings and sign in with your OPERATOR_TOKEN.`;
+                    } else {
+                        this.connectionError = `Backend connection error: ${errMsg}`;
+                    }
                     this._emit();
                 });
 
@@ -1425,13 +1627,28 @@
             if (snapIn.deviceId && this.settings.droneId && snapIn.deviceId !== this.settings.droneId) return false;
 
             const s = this.state;
-            this.deviceWsOpen = snapIn.wsStatusLabel === 'OPEN' || (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) || true;
-            this.connectionState = snapIn.connectionState || 'connected_valid';
-            this.telemetryValid = Boolean(snapIn.telemetryValid);
+            const recvNow = Date.now();
+            this.deviceWsOpen = typeof (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) === 'boolean'
+                ? snapIn.health.connection.wsOpen
+                : snapIn.wsStatusLabel === 'OPEN';
+            this.connectionState = snapIn.connectionState || (this.deviceWsOpen ? 'connected_valid' : 'disconnected');
+            this.telemetryValid = Boolean(snapIn.telemetryValid && this.deviceWsOpen);
             this.packetCount = typeof snapIn.packetCount === 'number' ? snapIn.packetCount : this.packetCount + 1;
             this.lastRawPacket = snapIn;
-            this.lastPacketAt = typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : Date.now();
-            if (snapIn.lastHeartbeatAt) {
+
+            const serverAge = typeof snapIn.packetAgeMs === 'number' && Number.isFinite(snapIn.packetAgeMs)
+                ? Math.max(0, snapIn.packetAgeMs)
+                : (typeof snapIn.serverTimeMs === 'number' && typeof snapIn.lastPacketAt === 'number' ? Math.max(0, snapIn.serverTimeMs - snapIn.lastPacketAt) : null);
+            this.lastPacketAt = serverAge !== null
+                ? recvNow - serverAge
+                : (typeof snapIn.lastPacketAt === 'number' ? snapIn.lastPacketAt : recvNow);
+
+            const hbAge = typeof snapIn.heartbeatAgeMs === 'number' && Number.isFinite(snapIn.heartbeatAgeMs)
+                ? Math.max(0, snapIn.heartbeatAgeMs)
+                : null;
+            if (hbAge !== null) {
+                this.lastHeartbeatAt = recvNow - hbAge;
+            } else if (snapIn.lastHeartbeatAt) {
                 const hb = typeof snapIn.lastHeartbeatAt === 'number' ? snapIn.lastHeartbeatAt : Date.parse(snapIn.lastHeartbeatAt);
                 if (Number.isFinite(hb)) this.lastHeartbeatAt = hb;
             }
@@ -1442,7 +1659,17 @@
             s.armed = typeof snapIn.armed === 'boolean' ? snapIn.armed : s.armed;
             s.flightMode = snapIn.flightMode && snapIn.flightMode !== 'N/A' ? snapIn.flightMode : s.flightMode;
             s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
-            if (snapIn.stageTimestamps) s.stageTimestamps = { ...snapIn.stageTimestamps };
+            if (snapIn.stageTimestampsMs) {
+                const localStageTs = {};
+                for (const [k, ms] of Object.entries(snapIn.stageTimestampsMs)) {
+                    if (typeof ms === 'number' && Number.isFinite(ms)) {
+                        localStageTs[k] = formatTime(new Date(ms));
+                    }
+                }
+                s.stageTimestamps = { ...s.stageTimestamps, ...localStageTs };
+            } else if (snapIn.stageTimestamps) {
+                s.stageTimestamps = { ...snapIn.stageTimestamps };
+            }
 
             s.gpsFix = snapIn.gpsFix || 'No Fix';
             s.satellites = snapIn.satellites ?? null;
@@ -1450,8 +1677,17 @@
             s.lat = typeof snapIn.lat === 'number' ? snapIn.lat : null;
             s.lng = typeof snapIn.lng === 'number' ? snapIn.lng : null;
             if (Array.isArray(snapIn.lastKnownCoord)) s.lastKnownCoord = [...snapIn.lastKnownCoord];
-            if (snapIn.lastKnownCoordAt) s.lastKnownCoordAt = snapIn.lastKnownCoordAt;
-            if (s.lat !== null || s.satellites !== null) this.lastGpsAt = this.lastPacketAt;
+            if (typeof snapIn.lastKnownCoordAtMs === 'number' && Number.isFinite(snapIn.lastKnownCoordAtMs)) {
+                s.lastKnownCoordAtMs = snapIn.lastKnownCoordAtMs;
+                s.lastKnownCoordAt = formatTime(new Date(snapIn.lastKnownCoordAtMs));
+            } else if (snapIn.lastKnownCoordAt) {
+                s.lastKnownCoordAt = snapIn.lastKnownCoordAt;
+            }
+            if (typeof snapIn.gpsAgeServerMs === 'number' && Number.isFinite(snapIn.gpsAgeServerMs)) {
+                this.lastGpsAt = recvNow - Math.max(0, snapIn.gpsAgeServerMs);
+            } else if (s.lat !== null || s.satellites !== null) {
+                this.lastGpsAt = this.lastPacketAt;
+            }
 
             s.altitude = snapIn.altitude ?? null;
             s.agl = snapIn.agl ?? null;
@@ -1460,12 +1696,17 @@
                 s.globalPosAltMsl = snapIn.altitudeSources.globalPosMsl ?? null;
                 s.globalPosAgl = snapIn.altitudeSources.globalPosRelAgl ?? null;
                 s.vfrHudAltMsl = snapIn.altitudeSources.vfrHudMsl ?? null;
+                s.gpsRawAltMsl = snapIn.altitudeSources.gpsRawMsl ?? s.gpsRawAltMsl;
                 s.baroAlt = snapIn.altitudeSources.baroMsl ?? null;
-                if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
-                if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
-                if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
+                if (typeof snapIn.globalPosAgeServerMs === 'number') this.lastGlobalPosAt = recvNow - Math.max(0, snapIn.globalPosAgeServerMs);
+                else if (s.globalPosAltMsl !== null || s.globalPosAgl !== null) this.lastGlobalPosAt = this.lastPacketAt;
+                if (typeof snapIn.vfrHudAgeServerMs === 'number') this.lastVfrHudAt = recvNow - Math.max(0, snapIn.vfrHudAgeServerMs);
+                else if (s.vfrHudAltMsl !== null) this.lastVfrHudAt = this.lastPacketAt;
+                if (typeof snapIn.baroAgeServerMs === 'number') this.lastBaroAt = recvNow - Math.max(0, snapIn.baroAgeServerMs);
+                else if (s.baroAlt !== null) this.lastBaroAt = this.lastPacketAt;
             }
 
+            s.gpsVelMs = snapIn.gpsVelMs ?? s.gpsVelMs;
             s.groundSpeed = snapIn.groundSpeed ?? null;
             s.verticalSpeed = snapIn.verticalSpeed ?? null;
             s.heading = snapIn.heading ?? null;
@@ -1478,18 +1719,27 @@
             s.voltageRawRejected = snapIn.voltageRawRejected ?? null;
             s.voltageValidationReason = snapIn.voltageValidationReason ?? null;
             s.verifiedCellCount = snapIn.verifiedCellCount ?? null;
-            s.packConfigured = Boolean(snapIn.packConfigured);
-            s.voltageSource = snapIn.voltageSource || 'N/A';
+            s.packConfigured = Boolean(snapIn.packConfigured || this.settings.batteryCellCount);
             s.validCellsMv = Array.isArray(snapIn.validCellsMv) ? [...snapIn.validCellsMv] : [];
-            if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
+            s.packVerified = Boolean(s.verifiedCellCount || s.validCellsMv.length >= 2);
+            s.voltageSource = snapIn.voltageSource || 'N/A';
+            if (typeof snapIn.battVoltAgeServerMs === 'number') this.lastBattVoltAt = recvNow - Math.max(0, snapIn.battVoltAgeServerMs);
+            else if (s.voltage !== null || s.voltageStatus === 'invalid') this.lastBattVoltAt = this.lastPacketAt;
 
             s.batteryPct = snapIn.batteryPct ?? null;
-            if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
+            s.batteryPctSource = snapIn.batteryPctSource || (s.batteryPct !== null ? 'SYS_STATUS.battery_remaining' : 'N/A');
+            if (typeof snapIn.battPctAgeServerMs === 'number') this.lastBattPctAt = recvNow - Math.max(0, snapIn.battPctAgeServerMs);
+            else if (s.batteryPct !== null) this.lastBattPctAt = this.lastPacketAt;
             s.currentAmps = snapIn.currentAmps ?? null;
+            s.currentSource = snapIn.currentSource || (s.currentAmps !== null ? 'SYS_STATUS.current_battery' : 'N/A');
             s.remainingCapacityMah = snapIn.remainingCapacityMah ?? null;
             s.estMinutes = snapIn.estMinutes ?? null;
             s.rssiDbm = snapIn.rssiDbm ?? null;
-            if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            if (typeof snapIn.rcAgeServerMs === 'number') this.lastRcAt = recvNow - Math.max(0, snapIn.rcAgeServerMs);
+            else if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            s.servoOutputsUs = Array.isArray(snapIn.servoOutputsUs) ? [...snapIn.servoOutputsUs] : null;
+            if (typeof snapIn.lastServoAt === 'number') this.lastServoAt = snapIn.lastServoAt;
+            else if (Array.isArray(s.servoOutputsUs)) this.lastServoAt = this.lastPacketAt;
             s.rpm = Array.isArray(snapIn.rpm) ? [...snapIn.rpm] : null;
             s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
 
@@ -1497,6 +1747,11 @@
             if (Array.isArray(snapIn.altHistory)) s.altHistory = [...snapIn.altHistory];
             if (Array.isArray(snapIn.speedHistory)) s.speedHistory = [...snapIn.speedHistory];
             if (Array.isArray(snapIn.voltageHistory)) s.voltageHistory = [...snapIn.voltageHistory];
+
+            if (!snapIn.isStale && this.connectionState === 'connected_valid') {
+                this._resolveConditionAlert('telemetry_stale');
+                this._resolveConnectionConnectingAlerts();
+            }
 
             if (shouldEmit) this._emit();
             return true;
@@ -1546,6 +1801,8 @@
                 30000
             );
             const baroAlt = validFiniteNumber(p.baroAlt, -500, 30000);
+            const gpsRawAltMsl = validFiniteNumber(p.gpsRawAltMsl, -500, 30000);
+            const gpsVelMs = validFiniteNumber(p.gpsVelMs, 0, 250);
             const altitude = globalPosAltMsl !== null ? globalPosAltMsl : vfrHudAltMsl !== null ? vfrHudAltMsl : validFiniteNumber(p.altitude, -500, 30000);
             const altitudeSource =
                 globalPosAltMsl !== null
@@ -1563,6 +1820,11 @@
             const pitch = validFiniteNumber(p.pitch, -180, 180);
             const yaw = validFiniteNumber(p.yaw, 0, 360);
 
+            const currentAmps = validFiniteNumber(p.currentAmps, 0, 500);
+            const batteryPct = validFiniteNumber(p.batteryPct, 0, 100);
+            const remainingCapacityMah = validFiniteNumber(p.remainingCapacityMah, 0, 200000);
+            const estMinutes = validFiniteNumber(p.estMinutes, 0.1, 1440);
+
             const parsedCells = parseCellVoltagesMv(p.voltages || p.batteryVoltagesMv);
             const scalarRawV =
                 typeof p.voltage === 'number' && Number.isFinite(p.voltage) && p.voltage !== UINT16_MAX && Math.abs(p.voltage - 65.535) > 0.002
@@ -1570,28 +1832,35 @@
                     : null;
 
             const rawSource = typeof p.voltageSource === 'string' && p.voltageSource.trim() ? p.voltageSource.trim() : null;
+            const battPctSrcIn = typeof p.batteryPctSource === 'string' && p.batteryPctSource.trim() ? p.batteryPctSource.trim() : null;
+            const currSrcIn = typeof p.currentSource === 'string' && p.currentSource.trim() ? p.currentSource.trim() : null;
             const battEval = evaluateBatteryVoltage({
                 parsedCells,
                 scalarRawV,
                 rawVoltageValid: p.voltageValid,
                 configuredCellCount: this.settings.batteryCellCount,
-                rawSource
+                rawSource,
+                batteryPct
             });
             const {
                 candidateV,
                 candidateVSource,
                 isValidVoltage,
+                isUnverifiedBattery,
                 isImplausibleLowVoltage,
                 verifiedCellCount,
                 packConfigured,
+                packVerified,
                 voltageValidationReason
             } = battEval;
-            const currentAmps = validFiniteNumber(p.currentAmps, 0, 500);
-            const batteryPct = validFiniteNumber(p.batteryPct, 0, 100);
-            const remainingCapacityMah = validFiniteNumber(p.remainingCapacityMah, 0, 200000);
-            const estMinutes = validFiniteNumber(p.estMinutes, 0.1, 1440);
 
             const rssiDbm = validFiniteNumber(p.rssiDbm, -120, 0);
+            const servoOutputsUs =
+                Array.isArray(p.servoOutputsUs) &&
+                    p.servoOutputsUs.length <= 16 &&
+                    p.servoOutputsUs.every((v) => validFiniteNumber(v, 0, 3000) !== null)
+                    ? p.servoOutputsUs.map((v) => Math.round(v))
+                    : null;
             const rpm =
                 Array.isArray(p.rpm) &&
                     p.rpm.length === 4 &&
@@ -1601,7 +1870,7 @@
 
             const hasHeartbeatData = armed !== null || flightMode !== null;
             const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;
-            const hasBatteryData = isValidVoltage || batteryPct !== null || currentAmps !== null;
+            const hasBatteryData = isValidVoltage || isUnverifiedBattery || batteryPct !== null || currentAmps !== null;
             const hasAttitudeData = roll !== null || pitch !== null || yaw !== null;
             const hasFlightKinematics = altitude !== null || agl !== null || groundSpeed !== null || heading !== null;
             const hasBridgeMeta = timestampMs !== null;
@@ -1648,6 +1917,7 @@
             }
             if (baroAlt !== null) this.lastBaroAt = now;
             if (rssiDbm !== null) this.lastRcAt = now;
+            if (Array.isArray(servoOutputsUs)) this.lastServoAt = now;
 
             const s = this.state;
             s.source = source;
@@ -1661,8 +1931,11 @@
             s.hdop = hdop;
             s.lat = lat;
             s.lng = lng;
+            if (gpsRawAltMsl !== null) s.gpsRawAltMsl = gpsRawAltMsl;
+            s.gpsVelMs = gpsVelMs;
             if (hasValidGpsFix) {
                 s.lastKnownCoord = [lat, lng];
+                s.lastKnownCoordAtMs = now;
                 s.lastKnownCoordAt = formatTime(new Date(now));
                 this._resolveConditionAlert('gps_fix_lost');
                 const lastPt = s.trail[s.trail.length - 1];
@@ -1690,6 +1963,7 @@
             const hasFreshValidVolt = s.voltage !== null && s.voltageStatus === 'valid' && this.lastBattVoltAt !== null && (now - this.lastBattVoltAt <= SUBSYSTEM_STALE_MS);
             s.verifiedCellCount = verifiedCellCount ?? this.settings.batteryCellCount ?? null;
             s.packConfigured = packConfigured || Boolean(this.settings.batteryCellCount);
+            s.packVerified = Boolean(packVerified);
             if (isValidVoltage) {
                 const voltAge = validFiniteNumber(p.battVoltAgeMs, 0, 600000);
                 s.voltage = candidateV;
@@ -1700,6 +1974,24 @@
                 s.validCellsMv = parsedCells.validCellsMv;
                 this.lastBattVoltAt = voltAge !== null ? now - voltAge : now;
                 this._resolveConditionAlert('invalid_battery_voltage');
+                this._resolveConditionAlert('unverified_battery');
+            } else if (isUnverifiedBattery) {
+                const voltAge = validFiniteNumber(p.battVoltAgeMs, 0, 600000);
+                s.voltage = candidateV;
+                s.voltageStatus = 'unverified';
+                s.voltageRawRejected = null;
+                s.voltageValidationReason = voltageValidationReason;
+                s.voltageSource = candidateVSource || 'MAVLink';
+                s.validCellsMv = parsedCells.validCellsMv;
+                this.lastBattVoltAt = voltAge !== null ? now - voltAge : now;
+                this._resolveConditionAlert('invalid_battery_voltage');
+                this._raiseConditionAlert(
+                    'unverified_battery',
+                    'warning',
+                    'Battery State Unverified',
+                    voltageValidationReason || `Reported ${candidateV.toFixed(2)} V without verified pack configuration.`,
+                    'Battery & Power Module'
+                );
             } else if (isImplausibleLowVoltage) {
                 if (!hasFreshValidVolt) {
                     const voltAge = validFiniteNumber(p.battVoltAgeMs, 0, 600000);
@@ -1710,6 +2002,7 @@
                     s.voltageSource = candidateVSource || 'MAVLink';
                     s.validCellsMv = [];
                     this.lastBattVoltAt = voltAge !== null ? now - voltAge : now;
+                    this._resolveConditionAlert('unverified_battery');
                     this._raiseConditionAlert(
                         'invalid_battery_voltage',
                         'warning',
@@ -1732,21 +2025,25 @@
             if (batteryPct !== null) {
                 const pctAge = validFiniteNumber(p.battPctAgeMs, 0, 600000);
                 s.batteryPct = Math.round(batteryPct);
+                s.batteryPctSource = battPctSrcIn || 'SYS_STATUS.battery_remaining';
                 this.lastBattPctAt = pctAge !== null ? now - pctAge : now;
             } else if ('batteryPct' in p && p.batteryPct === null) {
                 s.batteryPct = null;
+                s.batteryPctSource = 'N/A';
             }
 
             s.currentAmps = currentAmps;
+            if (currentAmps !== null) s.currentSource = currSrcIn || 'SYS_STATUS.current_battery';
             s.remainingCapacityMah = remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null;
             s.estMinutes = estMinutes !== null ? Math.round(estMinutes) : null;
             s.rssiDbm = rssiDbm !== null ? Math.round(rssiDbm) : null;
+            s.servoOutputsUs = servoOutputsUs;
             s.rpm = rpm;
             s.payloadStatus = typeof p.payloadStatus === 'string' && p.payloadStatus.trim() ? p.payloadStatus.trim() : 'Not Reported';
 
             if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
             if (s.groundSpeed !== null) s.speedHistory = [...s.speedHistory.slice(-39), s.groundSpeed];
-            if (isValidVoltage) s.voltageHistory = [...s.voltageHistory.slice(-39), candidateV];
+            if (isValidVoltage || isUnverifiedBattery) s.voltageHistory = [...s.voltageHistory.slice(-39), candidateV];
 
             const validStageIdx = validFiniteNumber(p.stageIndex, 0, STAGES.length - 1);
             if (hasHeartbeatData) {
@@ -1754,14 +2051,17 @@
                 if (effectiveStageIdx !== s.stageIndex) {
                     s.stageIndex = effectiveStageIdx;
                     s.stageTimestamps[STAGES[effectiveStageIdx].id] = formatTime(new Date(now));
+                    s.stageTimestampsMs[STAGES[effectiveStageIdx].id] = now;
                 }
             }
 
+            const isGpsStaleNow = this.lastGpsAt !== null && now - this.lastGpsAt > SUBSYSTEM_STALE_MS;
             const gpsEval = evaluateGpsQuality({
                 wsOpen: true,
                 isStale: false,
+                isGpsStale: isGpsStaleNow,
                 hasGpsData: this.lastGpsAt !== null,
-                isLiveGps: hasValidGpsFix,
+                isLiveGps: hasValidGpsFix && !isGpsStaleNow,
                 gpsFix,
                 satellites: s.satellites,
                 hdop: s.hdop
@@ -1914,7 +2214,7 @@
             return { ok: false, message: this.commandAck.message };
         }
 
-        _buildHardwareComponents(nowMs, isStale, gpsQuality) {
+        _buildHardwareComponents(nowMs, isStale, isGpsStale, gpsQuality, battDiag) {
             const s = this.state;
             const lastStr = this.lastPacketAt ? formatTime(new Date(this.lastPacketAt)) : 'N/A';
             const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
@@ -1938,115 +2238,166 @@
                 ? 'Disconnected'
                 : this.lastGpsAt === null
                     ? 'Waiting for Data'
-                    : isStale
+                    : isStale || isGpsStale
                         ? 'Stale'
                         : hasGpsFix
                             ? 'Connected'
                             : 'No Fix';
 
-            const hasValidVolt = s.voltage !== null && s.voltageStatus === 'valid';
-            const isInvalidVolt = s.voltageStatus === 'invalid';
+            const { effectiveVoltageStatus, batteryValidationMsg, hasValidVolt, isInvalidVolt, isUnverifiedVolt } = battDiag;
             const hasBattPct = s.batteryPct !== null;
             const battStatus = linkDown
                 ? waitOrLinkStatus
                 : hasValidVolt
                     ? 'Connected'
-                    : isInvalidVolt
-                        ? 'Unavailable'
-                        : hasBattPct || s.currentAmps !== null
-                            ? 'Unavailable'
-                            : 'Waiting for Data';
+                    : isUnverifiedVolt
+                        ? 'Unverified'
+                        : isInvalidVolt
+                            ? 'Invalid'
+                            : hasBattPct || s.currentAmps !== null
+                                ? 'Unavailable'
+                                : 'Waiting for Data';
 
             const hasFreshRc = this.lastRcAt !== null && s.rssiDbm !== null && nowMs - this.lastRcAt <= SUBSYSTEM_STALE_MS;
             const rcStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : hasFreshRc ? 'Connected' : 'Unavailable';
             const escStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : Array.isArray(s.rpm) ? 'Connected' : 'Unavailable';
+            const servoHasPwm = wsOpen && !isStale && Array.isArray(s.servoOutputsUs) && s.servoOutputsUs.length > 0;
+            const servoPhysicalConfirmed = wsOpen && !isStale && s.payloadStatus !== 'Not Reported';
+            const servoCardStatus = servoPhysicalConfirmed
+                ? 'Connected'
+                : s.payloadStatus !== 'Not Reported'
+                    ? (!wsOpen ? 'Disconnected' : 'Stale')
+                    : 'Not Reported';
 
             return [
                 {
                     id: 'bridge',
                     name: 'ESP32 DevKit V1 Telemetry Bridge',
                     status: wsStatusText,
+                    source: `WSS /device -> Socket.IO (${backendHost})`,
+                    connectionState: wsOpen ? 'WebSocket OPEN' : 'WebSocket CLOSED',
+                    telemetryAvailability: this.packetCount > 0 ? `${this.packetCount} packets received` : 'Awaiting frames',
                     lastUpdate: lastStr,
+                    lastUpdateMs: this.lastPacketAt,
                     diagnostic: this._getResolvedSocketUrl()
-                        ? `Cloud WSS via ${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ''}`
+                        ? `Cloud WSS via ${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ' · Wi-Fi RSSI N/A'}`
                         : 'Backend URL not configured',
                     warning: !this.backendConnected && this._getResolvedSocketUrl()
                         ? this.connectionError || 'Backend Socket.IO disconnected'
                         : !wsOpen
                             ? 'ESP32 device offline on /device WebSocket'
-                            : null
+                            : s.wifiRssiDbm !== null && s.wifiRssiDbm < -80
+                                ? `Weak ESP32 Wi-Fi RSSI (${s.wifiRssiDbm} dBm)`
+                                : null
                 },
                 {
                     id: 'pixhawk',
                     name: 'Pixhawk 2.4.8 Flight Controller',
                     status: heartbeatStatus,
+                    source: 'MAVLink HEARTBEAT (UART2 57600)',
+                    connectionState: heartbeatStatus,
+                    telemetryAvailability: hasFreshHeartbeat ? 'Heartbeat + Attitude/Mode Active' : 'No fresh HEARTBEAT',
                     lastUpdate: this.lastHeartbeatAt ? formatTime(new Date(this.lastHeartbeatAt)) : 'N/A',
+                    lastUpdateMs: this.lastHeartbeatAt,
                     diagnostic:
                         s.flightMode !== null || s.armed !== null
                             ? `ArduCopter · ${s.flightMode || 'N/A'} · ${s.armed === true ? 'ARMED' : s.armed === false ? 'DISARMED' : 'N/A'}`
                             : 'No MAVLink HEARTBEAT received',
-                    warning: heartbeatStatus === 'Stale' ? 'Pixhawk HEARTBEAT timed out' : null
+                    warning: heartbeatStatus === 'Stale' ? 'Pixhawk HEARTBEAT timed out (>5s)' : null
                 },
                 {
                     id: 'gps',
                     name: 'u-blox NEO-M8N GPS + Compass',
                     status: gpsStatus,
+                    source: 'MAVLink GPS_RAW_INT + GLOBAL_POSITION_INT',
+                    connectionState: gpsStatus,
+                    telemetryAvailability: hasGpsFix && !isGpsStale ? `${s.gpsFix} · ${gpsQuality.qualityLabel}` : gpsQuality.moduleStatus,
                     lastUpdate: this.lastGpsAt ? formatTime(new Date(this.lastGpsAt)) : 'N/A',
+                    lastUpdateMs: this.lastGpsAt,
                     diagnostic:
                         s.satellites !== null
                             ? `${s.gpsFix} · ${gpsQuality.qualityLabel} · ${s.satellites} Sats${s.hdop !== null ? ` · HDOP ${s.hdop.toFixed(2)}` : ''}`
                             : 'No GNSS telemetry received',
-                    warning: gpsQuality.qualityLevel === 'poor' ? gpsQuality.warning : gpsStatus === 'No Fix' ? 'Waiting for 2D/3D GNSS fix' : null
+                    warning: gpsQuality.qualityLevel === 'poor' || gpsQuality.qualityLevel === 'moderate'
+                        ? gpsQuality.warning
+                        : gpsStatus === 'No Fix'
+                            ? 'Waiting for 2D/3D GNSS fix'
+                            : gpsStatus === 'Stale'
+                                ? 'GNSS receiver updates timed out'
+                                : null
                 },
                 {
                     id: 'battery',
                     name: 'Battery & Power Module',
                     status: battStatus,
+                    source: `V:${s.voltageSource || 'N/A'} · %:${s.batteryPctSource || 'N/A'} · A:${s.currentSource || 'N/A'}`,
+                    connectionState: battStatus,
+                    telemetryAvailability: hasValidVolt ? 'Pack Verified' : isUnverifiedVolt ? 'Battery State Unverified' : isInvalidVolt ? 'Rejected (Implausible)' : 'Unavailable',
                     lastUpdate: this.lastBattVoltAt || this.lastBattPctAt ? formatTime(new Date(Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0))) : 'N/A',
-                    diagnostic: hasValidVolt || hasBattPct || isInvalidVolt
-                        ? `Volt: ${hasValidVolt ? s.voltage.toFixed(1) + ' V' : isInvalidVolt ? 'Invalid Reading (' + s.voltageRawRejected + ' V)' : 'N/A'} · ${hasBattPct ? s.batteryPct + '%' : 'N/A'} · ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'N/A'}`
+                    lastUpdateMs: Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0) || null,
+                    diagnostic: hasValidVolt || isUnverifiedVolt || hasBattPct || isInvalidVolt
+                        ? `Volt: ${(hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? s.voltage.toFixed(1) + ' V' + (isUnverifiedVolt ? ' (Unverified)' : '') : isInvalidVolt ? 'Invalid (' + s.voltageRawRejected + ' V)' : 'N/A'} · %: ${hasBattPct ? s.batteryPct + '%' : 'N/A'} · Curr: ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'N/A'}`
                         : 'No battery telemetry reported',
-                    warning: isInvalidVolt
-                        ? `Implausible battery voltage (${s.voltageRawRejected} V) — cannot confirm battery readiness`
-                        : s.batteryPct !== null && s.batteryPct < 20
-                            ? 'Low battery warning (<20%)'
-                            : null
+                    warning: isUnverifiedVolt
+                        ? batteryValidationMsg || 'Battery State Unverified — confirm pack cell count and check power module with a multimeter'
+                        : isInvalidVolt
+                            ? `Implausible battery voltage (${s.voltageRawRejected} V) — cannot confirm battery readiness`
+                            : s.batteryPct !== null && s.batteryPct < 20
+                                ? 'Low battery warning (<20%)'
+                                : null
                 },
                 {
                     id: 'rc',
                     name: 'FlySky FS-i6S Transmitter',
                     status: rcStatus,
+                    source: 'MAVLink RC_CHANNELS (Radio RSSI)',
+                    connectionState: rcStatus,
+                    telemetryAvailability: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable (never substituted with Wi-Fi RSSI)',
                     lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
-                    diagnostic: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable until verified RC telemetry is received',
+                    lastUpdateMs: this.lastRcAt,
+                    diagnostic: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable — RC_CHANNELS RSSI / failsafe telemetry not reported by Pixhawk',
                     warning: hasFreshRc && s.rssiDbm < -80 ? 'Weak RF signal' : null
                 },
                 {
                     id: 'esc',
                     name: 'ESC & Motors (M1–M4)',
                     status: escStatus,
+                    source: 'MAVLink ESC_TELEMETRY_1_TO_4',
+                    connectionState: escStatus,
+                    telemetryAvailability: Array.isArray(s.rpm) ? '4-Channel ESC RPM Active' : 'ESC Telemetry Not Connected',
                     lastUpdate: Array.isArray(s.rpm) ? lastStr : 'N/A',
+                    lastUpdateMs: Array.isArray(s.rpm) ? this.lastPacketAt : null,
                     diagnostic: Array.isArray(s.rpm)
                         ? `Avg ${Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4)} RPM`
-                        : 'Unavailable (no ESC RPM telemetry; never inferred from servo PWM)',
+                        : 'RPM Not Available — ESC Telemetry Not Connected',
                     warning: null
                 },
                 {
                     id: 'camera',
                     name: 'AI Thinker ESP32-CAM',
-                    status: 'Unavailable',
+                    status: 'Camera Not Connected',
+                    source: 'Standalone ESP32-CAM (None Configured)',
+                    connectionState: 'Disconnected',
+                    telemetryAvailability: 'No stream endpoint or camera heartbeat',
                     lastUpdate: 'N/A',
-                    diagnostic: 'Separate standalone camera device (not wired to MAVLink bridge)',
+                    lastUpdateMs: null,
+                    diagnostic: 'Camera Not Connected — separate standalone Wi-Fi module not integrated with MAVLink bridge',
                     warning: null
                 },
                 {
                     id: 'servo',
                     name: 'SG90 Payload Release Servo',
-                    status: s.payloadStatus !== 'Not Reported' ? 'Connected' : 'Not Reported',
-                    lastUpdate: s.payloadStatus !== 'Not Reported' ? lastStr : 'N/A',
-                    diagnostic:
-                        s.payloadStatus !== 'Not Reported'
-                            ? `Payload state: ${s.payloadStatus}`
-                            : 'Servo state not reported (telemetry-only bridge v1.0)',
+                    status: servoCardStatus,
+                    source: servoHasPwm ? 'MAVLink SERVO_OUTPUT_RAW (PWM only)' : 'Telemetry-Only Bridge v1.0',
+                    connectionState: servoPhysicalConfirmed ? 'Feedback Reported' : (servoHasPwm ? 'PWM Reported / No Physical Sensor' : 'Physical Feedback Unavailable'),
+                    telemetryAvailability: `Cmd Sent: Disabled · Physical Confirm: ${servoPhysicalConfirmed ? s.payloadStatus : 'Not Reported'}`,
+                    lastUpdate: servoPhysicalConfirmed ? lastStr : (this.lastServoAt ? formatTime(new Date(this.lastServoAt)) : 'N/A'),
+                    lastUpdateMs: servoPhysicalConfirmed ? this.lastPacketAt : this.lastServoAt,
+                    diagnostic: servoPhysicalConfirmed
+                        ? `Physical confirmation: ${s.payloadStatus}`
+                        : servoHasPwm
+                            ? `PWM reported (${s.servoOutputsUs.slice(0, 8).join('/')} us); Physical position: Not Reported`
+                            : 'Not Reported (servo commands disabled in telemetry-only v1.0; no physical feedback sensor)',
                     warning: null
                 }
             ];
@@ -2057,6 +2408,7 @@
             const s = this.state;
             const wsOpen = this.deviceWsOpen;
             const isStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
+            const isGpsStale = this.lastGpsAt !== null && nowMs - this.lastGpsAt > SUBSYSTEM_STALE_MS;
             const hasHeartbeat =
                 this.lastHeartbeatAt !== null && nowMs - this.lastHeartbeatAt <= SUBSYSTEM_STALE_MS && (s.flightMode !== null || s.armed !== null);
 
@@ -2086,10 +2438,11 @@
                     ? Math.round(haversineMeters(s.lat, s.lng, home.lat, home.lng))
                     : null;
 
-            const isLiveGps = s.lat !== null && s.lng !== null && s.gpsFix !== 'No Fix' && !isStale && effectiveConn === 'connected_valid';
+            const isLiveGps = s.lat !== null && s.lng !== null && s.gpsFix !== 'No Fix' && !isStale && !isGpsStale && effectiveConn === 'connected_valid';
             const gpsQuality = evaluateGpsQuality({
                 wsOpen,
                 isStale,
+                isGpsStale,
                 hasGpsData: this.lastGpsAt !== null,
                 isLiveGps,
                 gpsFix: s.gpsFix,
@@ -2107,17 +2460,35 @@
             }
 
             const cfgCells = this.settings.batteryCellCount;
-            const snapVoltageValid =
-                !isStale &&
-                s.voltage !== null &&
-                s.voltageStatus === 'valid' &&
-                (!cfgCells || (s.voltage >= cfgCells * MIN_CELL_VOLTS && s.voltage <= cfgCells * MAX_CELL_VOLTS));
-            const effectiveVoltageStatus = isStale
-                ? 'unavailable'
-                : s.voltageStatus === 'valid' && !snapVoltageValid
-                    ? 'invalid'
-                    : s.voltageStatus;
-            const batteryReady = !isStale && snapVoltageValid && effectiveVoltageStatus === 'valid';
+            const hasPerCellVerified = Array.isArray(s.validCellsMv) && s.validCellsMv.length >= 2 && s.packVerified;
+            const effectiveCells = cfgCells || s.verifiedCellCount || (hasPerCellVerified ? s.validCellsMv.length : null);
+            let effectiveVoltageStatus = isStale ? 'unavailable' : s.voltageStatus;
+            let voltageValidationMsg = !isStale ? s.voltageValidationReason : null;
+            if (!isStale && s.voltage !== null && (effectiveVoltageStatus === 'valid' || effectiveVoltageStatus === 'unverified')) {
+                if (cfgCells && (s.voltage < cfgCells * MIN_CELL_VOLTS || s.voltage > cfgCells * MAX_CELL_VOLTS)) {
+                    effectiveVoltageStatus = 'invalid';
+                    voltageValidationMsg = `Reading ${s.voltage.toFixed(2)} V outside configured ${cfgCells}S pack (${(cfgCells * MIN_CELL_VOLTS).toFixed(1)}-${(cfgCells * MAX_CELL_VOLTS).toFixed(1)} V)`;
+                } else if (!cfgCells && !hasPerCellVerified) {
+                    effectiveVoltageStatus = 'unverified';
+                    voltageValidationMsg = voltageValidationMsg || `Battery State Unverified: ${s.voltage.toFixed(2)} V reported without confirmed cell count or per-cell voltages`;
+                } else if (typeof s.batteryPct === 'number' && effectiveCells) {
+                    const perCellV = s.voltage / effectiveCells;
+                    if ((s.batteryPct >= 85 && perCellV < 3.72) || (s.batteryPct <= 15 && perCellV > 4.05)) {
+                        effectiveVoltageStatus = 'unverified';
+                        voltageValidationMsg = `Battery State Unverified: ${s.voltage.toFixed(2)} V (${perCellV.toFixed(2)} V/cell for ${effectiveCells}S) conflicts with ${s.batteryPct}%`;
+                    } else if (cfgCells) {
+                        effectiveVoltageStatus = 'valid';
+                        voltageValidationMsg = null;
+                    }
+                } else if (cfgCells) {
+                    effectiveVoltageStatus = 'valid';
+                    voltageValidationMsg = null;
+                }
+            }
+            const hasValidVolt = !isStale && s.voltage !== null && effectiveVoltageStatus === 'valid';
+            const isUnverifiedVolt = !isStale && s.voltage !== null && effectiveVoltageStatus === 'unverified';
+            const isInvalidVolt = !isStale && effectiveVoltageStatus === 'invalid';
+            const batteryReady = hasValidVolt;
             const autonomousReady = Boolean(hasHeartbeat && gpsQuality.autonomousReady && batteryReady);
             const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
 
@@ -2135,6 +2506,7 @@
                 telemetryValid: this.telemetryValid && !isStale && wsOpen,
                 hasHeartbeat,
                 isStale,
+                isGpsStale,
                 isLiveGps,
                 gpsQuality,
                 flightStageLabel,
@@ -2144,7 +2516,11 @@
                 battPctTimeStr: this.lastBattPctAt ? formatTime(new Date(this.lastBattPctAt)) : 'N/A',
                 globalPosTimeStr: this.lastGlobalPosAt ? formatTime(new Date(this.lastGlobalPosAt)) : 'N/A',
                 vfrHudTimeStr: this.lastVfrHudAt ? formatTime(new Date(this.lastVfrHudAt)) : 'N/A',
+                gpsTimeStr: this.lastGpsAt ? formatTime(new Date(this.lastGpsAt)) : 'N/A',
                 baroTimeStr: this.lastBaroAt ? formatTime(new Date(this.lastBaroAt)) : 'N/A',
+                lastBattVoltAt: this.lastBattVoltAt,
+                lastBattPctAt: this.lastBattPctAt,
+                lastGpsAt: this.lastGpsAt,
                 packetCount: this.packetCount,
                 lastRawPacket: this.lastRawPacket,
                 source: s.source,
@@ -2159,7 +2535,8 @@
                 lat: isLiveGps ? s.lat : null,
                 lng: isLiveGps ? s.lng : null,
                 lastKnownCoord: s.lastKnownCoord ? [...s.lastKnownCoord] : null,
-                lastKnownCoordAt: s.lastKnownCoordAt,
+                lastKnownCoordAt: s.lastKnownCoordAtMs ? formatTime(new Date(s.lastKnownCoordAtMs)) : s.lastKnownCoordAt,
+                lastKnownCoordAtMs: s.lastKnownCoordAtMs,
                 heading: !isStale && s.heading !== null ? s.heading : null,
                 headingCompass: !isStale ? bearingToCompass(s.heading) : 'N/A',
                 roll: !isStale ? s.roll : null,
@@ -2172,31 +2549,41 @@
                     globalPosMsl: !isStale ? s.globalPosAltMsl : null,
                     globalPosRelAgl: !isStale ? s.globalPosAgl : null,
                     globalPosTimeStr: this.lastGlobalPosAt ? formatTime(new Date(this.lastGlobalPosAt)) : 'N/A',
+                    globalPosAtMs: this.lastGlobalPosAt,
+                    gpsRawMsl: !isStale && !isGpsStale ? s.gpsRawAltMsl : null,
+                    gpsTimeStr: this.lastGpsAt ? formatTime(new Date(this.lastGpsAt)) : 'N/A',
+                    gpsAtMs: this.lastGpsAt,
                     vfrHudMsl: !isStale ? s.vfrHudAltMsl : null,
                     vfrHudTimeStr: this.lastVfrHudAt ? formatTime(new Date(this.lastVfrHudAt)) : 'N/A',
+                    vfrHudAtMs: this.lastVfrHudAt,
                     baroMsl: !isStale ? s.baroAlt : null,
-                    baroTimeStr: this.lastBaroAt ? formatTime(new Date(this.lastBaroAt)) : 'N/A'
+                    baroTimeStr: this.lastBaroAt ? formatTime(new Date(this.lastBaroAt)) : 'N/A',
+                    baroAtMs: this.lastBaroAt
                 },
+                gpsVelMs: !isStale && !isGpsStale ? s.gpsVelMs : null,
                 verticalSpeed: !isStale ? s.verticalSpeed : null,
                 groundSpeed: !isStale ? s.groundSpeed : null,
                 groundSpeedKmh: !isStale && s.groundSpeed !== null ? +(s.groundSpeed * 3.6).toFixed(1) : null,
                 batteryPct: !isStale ? s.batteryPct : null,
-                voltage: batteryReady ? s.voltage : null,
+                batteryPctSource: !isStale ? s.batteryPctSource : 'N/A',
+                voltage: hasValidVolt || isUnverifiedVolt ? s.voltage : null,
                 voltageStatus: effectiveVoltageStatus,
                 voltageRawRejected: !isStale ? (effectiveVoltageStatus === 'invalid' && s.voltageRawRejected === null ? s.voltage : s.voltageRawRejected) : null,
-                voltageValidationReason: !isStale ? s.voltageValidationReason : null,
-                verifiedCellCount: !isStale ? (s.verifiedCellCount ?? cfgCells ?? null) : (cfgCells ?? null),
+                voltageValidationReason: voltageValidationMsg,
+                verifiedCellCount: !isStale ? (effectiveCells ?? null) : (cfgCells ?? null),
                 packConfigured: Boolean(s.packConfigured || cfgCells),
                 voltageSource: !isStale ? s.voltageSource : 'N/A',
                 validCellsMv: !isStale ? [...s.validCellsMv] : [],
                 currentAmps: !isStale ? s.currentAmps : null,
+                currentSource: !isStale ? s.currentSource : 'N/A',
                 remainingCapacityMah: !isStale ? s.remainingCapacityMah : null,
                 estMinutes: !isStale ? s.estMinutes : null,
                 rssiDbm: !isStale ? s.rssiDbm : null,
-                satellites: !isStale ? s.satellites : null,
-                gpsFix: isStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
-                hdop: !isStale ? s.hdop : null,
+                satellites: !isStale && !isGpsStale ? s.satellites : null,
+                gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
+                hdop: !isStale && !isGpsStale ? s.hdop : null,
                 payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
+                servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
                 rpm: !isStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
                 home,
                 target: s.target ? { ...s.target } : null,
@@ -2238,7 +2625,13 @@
                 activeMissionId: this.activeMissionId,
                 activeMission: this._getActiveMission(),
                 flightHistory: [...this.flightHistory],
-                hardwareComponents: this._buildHardwareComponents(nowMs, isStale, gpsQuality)
+                hardwareComponents: this._buildHardwareComponents(nowMs, isStale, isGpsStale, gpsQuality, {
+                    effectiveVoltageStatus,
+                    batteryValidationMsg: voltageValidationMsg,
+                    hasValidVolt,
+                    isInvalidVolt,
+                    isUnverifiedVolt
+                })
             };
         }
     }

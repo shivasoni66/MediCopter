@@ -5,7 +5,8 @@
     'use strict';
 
     function renderMissionsPage(snap, stages) {
-        const { escapeHtml } = global.MedicopterUIHelpers;
+        const { escapeHtml, formatLocalTime } = global.MedicopterUIHelpers;
+        const pktLocal = formatLocalTime(snap.lastPacketAt, snap.lastPacketTimeStr || 'N/A');
 
         const armedTxt = snap.armed === true ? 'ARMED' : snap.armed === false ? 'DISARMED' : 'N/A';
         document.getElementById('stage-counter-badge').textContent = snap.hasHeartbeat
@@ -26,7 +27,7 @@
                     const labelTxt = snap.armed === false && idx === 0 ? 'Grounded / Disarmed' : snap.flightMode;
                     rowCls = 'bg-white border-[#2563EB] text-[#1E293B]';
                     iconHtml = `<span class="w-5 h-5 rounded-full bg-[#2563EB] text-white flex items-center justify-center"><span class="w-2 h-2 rounded-full bg-white"></span></span>`;
-                    badgeHtml = `<span class="px-2 py-0.5 rounded-[6px] border text-[12px] font-medium font-mono bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]">${escapeHtml(labelTxt)} · ${snap.lastPacketTimeStr || ts}</span>`;
+                    badgeHtml = `<span class="px-2 py-0.5 rounded-[6px] border text-[12px] font-medium font-mono bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]">${escapeHtml(labelTxt)} · ${pktLocal || ts}</span>`;
                 }
 
                 return `<div class="flex items-center justify-between px-3 py-2 rounded-[8px] border ${rowCls} transition-colors">
@@ -42,7 +43,13 @@
             readyIssues.push(`GPS: ${snap.gpsQuality.qualityLabel} (${snap.satellites ?? 'N/A'} sats, HDOP ${typeof snap.hdop === 'number' ? snap.hdop.toFixed(2) : 'N/A'})`);
         }
         if (!snap.health.telemetry.batteryReady) {
-            readyIssues.push(snap.voltageStatus === 'invalid' ? `Battery: Invalid Reading (${snap.voltageRawRejected} V)` : 'Battery: Voltage N/A');
+            readyIssues.push(
+                snap.voltageStatus === 'invalid'
+                    ? `Battery: Invalid Reading (${snap.voltageRawRejected} V)`
+                    : snap.voltageStatus === 'unverified'
+                    ? `Battery State Unverified (${typeof snap.voltage === 'number' ? snap.voltage.toFixed(1) + ' V' : 'Pack?'})`
+                    : 'Battery: Voltage N/A'
+            );
         }
 
         if (snap.commandAck) {
@@ -52,43 +59,54 @@
                     ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
                     : 'bg-[#FFFBEB] border-[#FDE68A] text-[#D97706]';
             ackEl.className = `p-3.5 rounded-[8px] border text-[13px] flex items-center justify-between gap-2 ${cls}`;
-            ackEl.innerHTML = `<span><strong>[${snap.commandAck.status}]</strong> ${escapeHtml(snap.commandAck.message)}</span><span class="font-mono text-[12px] shrink-0">${snap.commandAck.time}</span>`;
+            ackEl.innerHTML = `<span><strong>[${snap.commandAck.status}]</strong> ${escapeHtml(snap.commandAck.message)}</span><span class="font-mono text-[12px] shrink-0">${escapeHtml(snap.commandAck.time)}</span>`;
         } else {
             ackEl.classList.remove('hidden');
             ackEl.className = 'p-3.5 rounded-[8px] border text-[13px] bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] font-medium';
             const readyText = readyIssues.length ? ` · Autonomous Readiness Blocked (${readyIssues.join(' | ')})` : '';
-            ackEl.textContent = `Telemetry-Only Safety Lock: Flight commands disabled in v1.0 (use FlySky FS-i6S)${readyText}.`;
+            ackEl.textContent = `Manual Flight Control — Use FlySky FS-i6S (Telemetry-only mode: RTL, takeoff, brake & servo commands disabled in browser v1.0)${readyText}.`;
         }
 
         ['btn-start-mission', 'btn-pause-hold', 'btn-rth', 'btn-estop', 'btn-reset-mission', 'btn-toggle-payload'].forEach((id) => {
             const btn = document.getElementById(id);
             if (!btn) return;
             btn.disabled = true;
-            btn.title = 'Disabled in telemetry-only bridge v1.0 (use FlySky FS-i6S)';
+            btn.title = 'Manual Flight Control — Use FlySky FS-i6S (Disabled in telemetry-only bridge v1.0)';
         });
+
+        const usePinBtn = document.getElementById('btn-use-map-pin');
+        if (usePinBtn) {
+            const hasTempPin = Boolean(snap.target && snap.target.isTemporary);
+            usePinBtn.classList.toggle('hidden', !hasTempPin);
+        }
 
         const m = snap.activeMission;
         document.getElementById('mis-detail-code').textContent = m
-            ? `${m.id} · Saved Config (Not Executing)`
+            ? `${m.id} · ${m.status} (Config Only · Not Autopilot Active)`
             : snap.hasHeartbeat
-            ? `${snap.flightStageLabel} (${snap.flightMode})`
+            ? `No saved mission · Pixhawk: ${snap.flightStageLabel} (${snap.flightMode})`
             : 'No active mission';
         document.getElementById('mis-detail-dest').textContent = m
             ? m.destinationName
+            : snap.target && snap.target.isTemporary
+            ? `Temp Map Pin (Not Saved): ${snap.target.name}`
             : snap.target
             ? snap.target.name
             : 'N/A';
         document.getElementById('mis-detail-payload').textContent = m
-            ? `${snap.payloadStatus} (Config: ${m.payloadName})`
-            : snap.payloadStatus;
+            ? `Physical Servo: ${snap.payloadStatus} (Config Payload: ${m.payloadName})`
+            : `Physical Servo: ${snap.payloadStatus}`;
         document.getElementById('mis-detail-prog-text').textContent = snap.health.telemetry.autonomousReady
-            ? 'Telemetry Only (Execution Disabled)'
+            ? 'Telemetry Only (FlySky FS-i6S Manual Control)'
             : 'Autonomous Readiness Blocked';
         document.getElementById('mis-detail-prog-bar').style.width = '0%';
 
         const wpEl = document.getElementById('mis-waypoints-list');
         if (!snap.waypoints.length) {
-            wpEl.innerHTML = `<div class="py-3 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B]">No waypoints configured.</div>`;
+            const tempHint = snap.target && snap.target.isTemporary
+                ? ` Temporary map pin (${snap.target.lat.toFixed(4)}, ${snap.target.lng.toFixed(4)}) is not saved as a mission yet.`
+                : '';
+            wpEl.innerHTML = `<div class="py-3 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B]">No saved waypoints configured.${escapeHtml(tempHint)}</div>`;
         } else {
             wpEl.innerHTML = snap.waypoints
                 .map(
@@ -115,7 +133,7 @@
                     const pendingActions = isEditable
                         ? `<button type="button" data-select-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">Select</button>
                            <button type="button" data-edit-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">Edit</button>
-                           <button type="button" data-cancel-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[12px] font-semibold transition-colors">Cancel</button>`
+                           <button type="button" data-cancel-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[12px] font-semibold transition-colors">Delete</button>`
                         : '';
                     return `<div class="p-3.5 rounded-[8px] border ${isSelected ? 'border-[#2563EB] bg-[#EFF6FF]/40' : 'border-[#E2E8F0] bg-white'} flex flex-wrap items-center justify-between gap-3">
                         <div class="min-w-0">
@@ -139,7 +157,7 @@
             logEl.innerHTML = snap.logs
                 .map(
                     (l) => `<div class="flex items-start gap-2.5 px-3 py-2 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
-                        <span class="font-mono text-[12px] text-[#64748B] shrink-0">${l.time}</span>
+                        <span class="font-mono text-[12px] text-[#64748B] shrink-0">${escapeHtml(formatLocalTime(l.timestampIso || l.time))}</span>
                         <span class="font-semibold text-[#2563EB] shrink-0">[${escapeHtml(l.stage)}]</span>
                         <span class="text-[#1E293B]">${escapeHtml(l.message)}</span>
                     </div>`

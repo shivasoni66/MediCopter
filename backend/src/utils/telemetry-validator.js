@@ -81,14 +81,18 @@ function parseCellVoltagesMv(rawCells) {
     };
 }
 
-function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource }) {
+function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, configuredCellCount, rawSource, batteryPct }) {
     const validCfgCells =
         Number.isInteger(configuredCellCount) && configuredCellCount >= 1 && configuredCellCount <= 12
             ? configuredCellCount
             : null;
     const hasCellArray = parsedCells.cellSumV !== null && parsedCells.validCellsMv.length > 0;
-    const verifiedCellCount =
-        validCfgCells || (parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible ? parsedCells.validCellsMv.length : null);
+    const cellArrayPlausible = hasCellArray && parsedCells.validCellsMv.length >= 2 && parsedCells.allCellsPlausible;
+    const verifiedCellCount = validCfgCells || (cellArrayPlausible ? parsedCells.validCellsMv.length : null);
+    const packVerified = Boolean(
+        (validCfgCells && (!hasCellArray || parsedCells.validCellsMv.length === validCfgCells)) ||
+        cellArrayPlausible
+    );
 
     const minPackV = verifiedCellCount
         ? +(Math.max(verifiedCellCount === 1 ? MIN_CELL_VOLTS : MIN_MULTICELL_PLAUSIBLE_BATT_V, verifiedCellCount * MIN_CELL_VOLTS)).toFixed(2)
@@ -136,53 +140,79 @@ function evaluateBatteryVoltage({ parsedCells, scalarRawV, rawVoltageValid, conf
     }
 
     let isValidVoltage = false;
+    let isUnverifiedBattery = false;
     let reason = null;
     if (candidateV !== null) {
         if (rawVoltageValid === false) {
             reason = `Bridge flagged voltage reading (${candidateV.toFixed(2)} V) implausible`;
         } else {
             const check = isPlausibleCandidate(candidateV, selectedFromCells);
-            isValidVoltage = check.ok;
-            reason = check.reason;
+            if (!check.ok) {
+                reason = check.reason;
+            } else if (!packVerified) {
+                isUnverifiedBattery = true;
+                reason = `Battery State Unverified: ${candidateV.toFixed(2)} V reported without confirmed cell count or per-cell telemetry; verify pack with a multimeter & calibrate power module`;
+            } else if (typeof batteryPct === 'number' && Number.isFinite(batteryPct) && verifiedCellCount) {
+                const perCellV = candidateV / verifiedCellCount;
+                if ((batteryPct >= 85 && perCellV < 3.72) || (batteryPct <= 15 && perCellV > 4.05)) {
+                    isUnverifiedBattery = true;
+                    reason = `Battery State Unverified: ${candidateV.toFixed(2)} V (${perCellV.toFixed(2)} V/cell for ${verifiedCellCount}S) conflicts with reported ${Math.round(batteryPct)}% remaining`;
+                } else {
+                    isValidVoltage = true;
+                }
+            } else {
+                isValidVoltage = true;
+            }
         }
     }
 
-    const isImplausibleLowVoltage = candidateV !== null && !isValidVoltage && candidateV > 0 && candidateV <= MAX_PLAUSIBLE_BATT_V;
+    const voltageStatus = isValidVoltage
+        ? 'valid'
+        : isUnverifiedBattery
+            ? 'unverified'
+            : candidateV !== null && candidateV > 0
+                ? 'invalid'
+                : 'unavailable';
+    const isImplausibleLowVoltage = voltageStatus === 'invalid';
     return {
         candidateV,
         candidateVSource,
+        voltageStatus,
         isValidVoltage,
+        isUnverifiedBattery,
         isImplausibleLowVoltage,
         verifiedCellCount,
         packConfigured: Boolean(validCfgCells),
+        packVerified,
         voltageValidationReason: reason
     };
 }
 
-function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, satellites, hdop }) {
+function evaluateGpsQuality({ wsOpen, isStale, isGpsStale = false, hasGpsData, isLiveGps, gpsFix, satellites, hdop }) {
+    const gpsTimeout = Boolean(isStale || isGpsStale);
     const moduleStatus = !wsOpen
         ? 'Disconnected'
         : !hasGpsData
             ? 'Waiting for Data'
-            : isStale
+            : gpsTimeout
                 ? 'Stale'
                 : 'Connected';
 
-    const freshness = !wsOpen ? 'Offline' : isStale ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
+    const freshness = !wsOpen ? 'Offline' : gpsTimeout ? 'Stale' : hasGpsData ? 'Fresh' : 'Waiting';
     const fixAcquired = isLiveGps && gpsFix !== 'No Fix';
 
-    if (!wsOpen || isStale || !fixAcquired) {
+    if (!wsOpen || gpsTimeout || !fixAcquired) {
         return {
             moduleStatus,
-            fixStatus: isStale ? 'Stale' : !wsOpen ? 'No Fix' : gpsFix || 'No Fix',
+            fixStatus: gpsTimeout ? 'Stale' : !wsOpen ? 'No Fix' : gpsFix || 'No Fix',
             qualityLevel: 'unavailable',
-            qualityLabel: !fixAcquired && hasGpsData ? 'No Valid Fix' : 'Unavailable',
+            qualityLabel: !fixAcquired && hasGpsData && !gpsTimeout ? 'No Valid Fix' : 'Unavailable',
             freshness,
             autonomousReady: false,
             warning: !wsOpen
                 ? 'Hardware disconnected'
-                : isStale
-                    ? 'GPS telemetry stale (>3.5s)'
+                : gpsTimeout
+                    ? 'GPS telemetry stale (>5s)'
                     : 'Waiting for 2D/3D GPS fix'
         };
     }
@@ -200,7 +230,7 @@ function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, sa
             qualityLabel: 'Poor Quality',
             freshness,
             autonomousReady: false,
-            warning: `Poor GPS position quality (${satellites ?? 'N/A'} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — autonomous flight not ready`
+            warning: `Poor GPS position quality (${satellites ?? 'N/A'} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — move outdoors with clear sky view; autonomous flight blocked`
         };
     }
 
@@ -212,7 +242,7 @@ function evaluateGpsQuality({ wsOpen, isStale, hasGpsData, isLiveGps, gpsFix, sa
             qualityLabel: 'Moderate Quality',
             freshness,
             autonomousReady: false,
-            warning: `Marginal GPS precision (${satellites} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — recommend >=8 sats & HDOP <=1.5`
+            warning: `Marginal GPS precision (${satellites} sats${typeof hdop === 'number' ? `, HDOP ${hdop.toFixed(2)}` : ''}) — improve satellite reception & lower HDOP <= 1.50`
         };
     }
 
@@ -260,7 +290,8 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         Number.MAX_SAFE_INTEGER,
         errors
     );
-    const wifiRssiDbm = checkRangeIfPresent(rawInput.wifiRssiDbm, 'wifiRssiDbm', -120, 0, errors);
+    const rawWifiRssi = rawInput.wifiRssiDbm === 0 ? null : rawInput.wifiRssiDbm;
+    const wifiRssiDbm = checkRangeIfPresent(rawWifiRssi, 'wifiRssiDbm', -120, -1, errors);
 
     const armedRaw = rawInput.armed;
     let armed = null;
@@ -322,6 +353,8 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         errors
     );
     const baroAlt = checkRangeIfPresent(rawInput.baroAlt, 'baroAlt', -500, 30000, errors);
+    const gpsRawAltMsl = checkRangeIfPresent(rawInput.gpsRawAltMsl, 'gpsRawAltMsl', -500, 30000, errors);
+    const gpsVelMs = checkRangeIfPresent(rawInput.gpsVelMs, 'gpsVelMs', 0, 250, errors);
     const fallbackAlt = checkRangeIfPresent(altMslInput, 'altitude', -500, 30000, errors);
 
     const groundSpeed = checkRangeIfPresent(
@@ -387,6 +420,16 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         }
     }
 
+    const rawServoInput = rawInput.servoOutputsUs;
+    let servoOutputsUs = null;
+    if (rawServoInput !== undefined && rawServoInput !== null) {
+        if (!Array.isArray(rawServoInput) || rawServoInput.length > 16 || !rawServoInput.every((v) => validFiniteNumber(v, 0, 3000) !== null)) {
+            errors.push('servoOutputsUs must be null or array of finite PWM values [0..3000]');
+        } else {
+            servoOutputsUs = rawServoInput.map((v) => Math.round(v));
+        }
+    }
+
     const stageIndex = checkRangeIfPresent(rawInput.stageIndex, 'stageIndex', 0, STAGES.length - 1, errors);
 
     if (errors.length > 0) {
@@ -395,20 +438,26 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
 
     const parsedCells = parseCellVoltagesMv(rawCellsInput);
     const rawSource = typeof rawInput.voltageSource === 'string' && rawInput.voltageSource.trim() ? rawInput.voltageSource.trim() : null;
+    const batteryPctSource = typeof rawInput.batteryPctSource === 'string' && rawInput.batteryPctSource.trim() ? rawInput.batteryPctSource.trim() : null;
+    const currentSource = typeof rawInput.currentSource === 'string' && rawInput.currentSource.trim() ? rawInput.currentSource.trim() : null;
     const batteryEval = evaluateBatteryVoltage({
         parsedCells,
         scalarRawV,
         rawVoltageValid: rawInput.voltageValid,
         configuredCellCount: options.batteryCellCount ?? null,
-        rawSource
+        rawSource,
+        batteryPct
     });
     const {
         candidateV,
         candidateVSource,
+        voltageStatus,
         isValidVoltage,
+        isUnverifiedBattery,
         isImplausibleLowVoltage,
         verifiedCellCount,
         packConfigured,
+        packVerified,
         voltageValidationReason
     } = batteryEval;
 
@@ -417,19 +466,21 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     const lat = hasValidGpsFix ? rawLat : null;
     const lng = hasValidGpsFix ? rawLng : null;
 
-    const altitude = globalPosAltMsl !== null ? globalPosAltMsl : vfrHudAltMsl !== null ? vfrHudAltMsl : fallbackAlt;
+    const altitude = globalPosAltMsl !== null ? globalPosAltMsl : vfrHudAltMsl !== null ? vfrHudAltMsl : fallbackAlt !== null ? fallbackAlt : baroAlt;
     const altitudeSource =
-        globalPosAltMsl !== null
-            ? 'GLOBAL_POSITION_INT.alt'
-            : vfrHudAltMsl !== null
-                ? 'VFR_HUD.alt'
-                : baroAlt !== null
-                    ? 'Barometric'
-                    : altSourceIn || 'N/A';
+        altitude === null
+            ? 'N/A'
+            : globalPosAltMsl !== null
+                ? 'GLOBAL_POSITION_INT.alt'
+                : vfrHudAltMsl !== null
+                    ? 'VFR_HUD.alt'
+                    : fallbackAlt !== null
+                        ? altSourceIn || 'MAVLink'
+                        : 'Barometric';
 
     const hasHeartbeatData = armed !== null || flightMode !== null;
     const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;
-    const hasBatteryData = isValidVoltage || batteryPct !== null || currentAmps !== null;
+    const hasBatteryData = isValidVoltage || isUnverifiedBattery || batteryPct !== null || currentAmps !== null;
     const hasAttitudeData = roll !== null || pitch !== null || yaw !== null;
     const hasFlightKinematics = altitude !== null || agl !== null || groundSpeed !== null || heading !== null;
     const hasBridgeMeta = timestampMs !== null;
@@ -455,6 +506,8 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             satellites: satellites !== null ? Math.round(satellites) : null,
             hdop,
             gpsAgeMs: validFiniteNumber(rawInput.gpsAgeMs, 0, 600000),
+            gpsRawAltMsl,
+            gpsVelMs,
             altitude,
             agl,
             altitudeSource,
@@ -471,22 +524,28 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             yaw: yaw !== null ? Math.round(yaw) : null,
             candidateV,
             candidateVSource,
+            voltageStatus,
             isValidVoltage,
+            isUnverifiedBattery,
             isImplausibleLowVoltage,
             verifiedCellCount,
             packConfigured,
+            packVerified,
             voltageValidationReason,
             hasVoltageField: rawVoltInput !== undefined || rawCellsInput !== undefined,
             validCellsMv: parsedCells.validCellsMv,
             battVoltAgeMs: validFiniteNumber(rawInput.battVoltAgeMs, 0, 600000),
             batteryPct: batteryPct !== null ? Math.round(batteryPct) : null,
+            batteryPctSource: batteryPctSource || (batteryPct !== null ? 'SYS_STATUS.battery_remaining' : 'N/A'),
             hasBatteryPctField: rawInput.batteryPct !== undefined || battObj.pct !== undefined,
             battPctAgeMs: validFiniteNumber(rawInput.battPctAgeMs, 0, 600000),
             currentAmps,
+            currentSource: currentSource || (currentAmps !== null ? 'SYS_STATUS.current_battery' : 'N/A'),
             remainingCapacityMah: remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null,
             estMinutes: estMinutes !== null ? Math.round(estMinutes) : null,
             rssiDbm: rssiDbm !== null ? Math.round(rssiDbm) : null,
             rpm,
+            servoOutputsUs,
             payloadStatus: typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim() ? rawInput.payloadStatus.trim().slice(0, 64) : 'Not Reported',
             flags: {
                 hasHeartbeatData,

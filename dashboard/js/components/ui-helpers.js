@@ -24,6 +24,28 @@
         URL.revokeObjectURL(url);
     }
 
+    function formatLocalTime(value, fallback = 'N/A') {
+        if (value === null || value === undefined || value === '') return fallback;
+        if (typeof value === 'string' && /^\d{2}:\d{2}:\d{2}$/.test(value.trim())) {
+            return value.trim();
+        }
+        const d = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(d.getTime())) return fallback;
+        return d.toLocaleTimeString('en-US', {
+            hour12: false,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit'
+        });
+    }
+
+    function formatLocalDateTime(value, fallback = 'N/A') {
+        if (value === null || value === undefined || value === '') return fallback;
+        const d = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(d.getTime())) return String(value);
+        return d.toLocaleString();
+    }
+
     function fmtAlt(meters, units) {
         if (typeof meters !== 'number' || !Number.isFinite(meters)) return 'N/A';
         return units === 'imperial' ? `${(meters * 3.28084).toFixed(1)} ft` : `${meters.toFixed(1)} m`;
@@ -83,6 +105,8 @@
     global.MedicopterUIHelpers = {
         escapeHtml,
         downloadFile,
+        formatLocalTime,
+        formatLocalDateTime,
         fmtAlt,
         fmtSpeed,
         renderSvgChart

@@ -106,6 +106,7 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
                 time: docData.time,
                 resolved: false,
                 resolvedAt: null,
+                resolvedDate: null,
                 read: false,
                 readAt: null,
                 createdAt: now.toISOString()
@@ -170,6 +171,7 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
         cleanKeys.add(dedupKey);
         existing.resolved = true;
         existing.resolvedAt = resolvedAt;
+        existing.resolvedDate = now.toISOString();
         existing.read = true;
         pushMemoryAlert(existing);
 

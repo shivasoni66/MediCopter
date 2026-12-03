@@ -9,17 +9,18 @@ cd backend
 npm test
 ```
 
-## 2. Frontend & End-to-End Integration Suite (`tests/verify_medicopter.js`)
+## 2. Frontend & End-to-End Integration Suite (`tests/verify_medicopter.js` & `tests/verify_drone_map_marker.js`)
 
 Run the frontend verification suite across all 8 pages + live backend Socket.IO/WS/REST integration:
 
 ```powershell
 node tests/verify_medicopter.js
+node tests/verify_drone_map_marker.js
 ```
 
 ## 3. Manual Browser & Hardware Verification
 
 1. Start the backend (`cd backend; npm start`) and dashboard static server (`python -m http.server 8787 --directory dashboard`).
-2. Open `http://localhost:8787/#/settings`, enter your Backend API & Socket.IO URL (e.g., `http://localhost:10000` or your Render `https://*.onrender.com` URL), click **Test**, and click **Save Settings**.
+2. Open `http://localhost:8787/#/settings`, configure your Backend API & Socket.IO URL (defaults to `https://medicopter-backend.onrender.com`), sign in with your `OPERATOR_TOKEN`, click **Test**, and click **Save Settings**.
 3. Flash `firmware/esp32_telemetry_bridge/esp32_telemetry_bridge.ino` with `WIFI_SSID`, `WIFI_PASSWORD`, `DEVICE_TOKEN`, and `BACKEND_WS_HOST` set in gitignored `secrets.h`.
 4. Confirm live telemetry updates across all 8 pages via Render/local backend.

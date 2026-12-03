@@ -5,7 +5,7 @@
     'use strict';
 
     function renderDashboardPage(snap) {
-        const { escapeHtml, fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
+        const { escapeHtml, formatLocalTime, fmtAlt, fmtSpeed } = global.MedicopterUIHelpers;
         const u = snap.settings.units;
 
         const armedTxt = snap.armed === true ? 'ARMED' : snap.armed === false ? 'DISARMED' : 'N/A';
@@ -18,8 +18,11 @@
         document.getElementById('dash-batt-pct').textContent = typeof snap.batteryPct === 'number' ? `${snap.batteryPct}%` : 'N/A';
         const battVoltEl = document.getElementById('dash-batt-volt');
         if (snap.voltageStatus === 'valid' && typeof snap.voltage === 'number') {
-            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V`;
-            battVoltEl.className = 'text-[12px] font-mono text-[#64748B]';
+            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · Verified (${snap.voltageSource || 'MAVLink'})`;
+            battVoltEl.className = 'text-[12px] font-mono text-[#16A34A]';
+        } else if (snap.voltageStatus === 'unverified' && typeof snap.voltage === 'number') {
+            battVoltEl.textContent = `${snap.voltage.toFixed(1)} V · Battery State Unverified`;
+            battVoltEl.className = 'text-[12px] font-mono font-semibold text-[#D97706]';
         } else if (snap.voltageStatus === 'invalid') {
             battVoltEl.textContent = `Invalid Reading (${snap.voltageRawRejected ?? 'Low'} V)`;
             battVoltEl.className = 'text-[12px] font-mono font-semibold text-[#DC2626]';
@@ -62,17 +65,31 @@
             document.getElementById('dash-mission-dest').textContent = m.destinationName;
             document.getElementById('dash-mission-payload').textContent =
                 snap.payloadStatus !== 'Not Reported' ? snap.payloadStatus : m.payloadName;
+            const autoBlocker = q.qualityLevel !== 'good'
+                ? q.qualityLabel
+                : snap.voltageStatus === 'invalid'
+                    ? 'Invalid Battery'
+                    : snap.voltageStatus === 'unverified'
+                        ? 'Battery Unverified'
+                        : !snap.hasHeartbeat
+                            ? 'No Heartbeat'
+                            : 'Check Hardware';
             document.getElementById('dash-mission-progress').textContent = snap.health.telemetry.autonomousReady
                 ? 'Telemetry Only (Execution Disabled)'
-                : `Blocked (${q.qualityLevel === 'good' ? 'Battery Unverified' : q.qualityLabel})`;
+                : `Blocked (${autoBlocker})`;
             document.getElementById('dash-mission-bar').style.width = '0%';
         } else {
             document.getElementById('dash-mission-code').textContent = 'No active mission';
-            document.getElementById('dash-mission-dest').textContent = snap.target ? snap.target.name : 'N/A';
+            document.getElementById('dash-mission-dest').textContent =
+                snap.target && snap.target.isTemporary
+                    ? `Temp Pin (Not Saved): ${snap.target.name}`
+                    : snap.target
+                    ? snap.target.name
+                    : 'N/A';
             document.getElementById('dash-mission-payload').textContent = snap.payloadStatus || 'Not Reported';
             document.getElementById('dash-mission-progress').textContent = snap.health.telemetry.autonomousReady
-                ? 'Telemetry Only'
-                : `Auto Readiness Blocked`;
+                ? 'Telemetry Only (FlySky FS-i6S)'
+                : 'Auto Readiness Blocked';
             document.getElementById('dash-mission-bar').style.width = '0%';
         }
 
@@ -80,8 +97,9 @@
             .slice(0, 4)
             .map((c) => {
                 const ok = c.status === 'Connected' && !c.warning;
-                const warn = c.warning || c.status === 'Waiting for Data' || c.status === 'Stale' || c.status === 'No Fix';
-                const neutral = (c.status === 'Not Reported' || c.status === 'Unavailable') && !c.warning;
+                const neutral = (c.status === 'Not Reported' || c.status === 'Unavailable' || c.status === 'Camera Not Connected') && !c.warning;
+                const crit = c.status === 'Invalid' || c.status === 'Disconnected';
+                const warn = !crit && (Boolean(c.warning) || c.status === 'Unverified' || c.status === 'Waiting for Data' || c.status === 'Stale' || c.status === 'No Fix');
                 const dotCls = ok ? 'bg-[#16A34A]' : neutral ? 'bg-[#64748B]' : warn ? 'bg-[#D97706]' : 'bg-[#DC2626]';
                 const txtCls = ok ? 'text-[#16A34A]' : neutral ? 'text-[#64748B]' : warn ? 'text-[#D97706]' : 'text-[#DC2626]';
                 const label = c.status === 'Connected' && c.warning ? 'Warning' : c.status;
@@ -96,25 +114,28 @@
 
         const alertsEl = document.getElementById('dash-alerts-list');
         const activeAlerts = snap.alerts.filter((a) => !a.resolved);
-        const displayAlerts = activeAlerts.length ? activeAlerts.slice(0, 3) : snap.alerts.slice(0, 2);
-        if (!displayAlerts.length) {
-            alertsEl.innerHTML = `<div class="py-4 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B] text-center">No active alerts.</div>`;
+        const resolvedCount = snap.alerts.length - activeAlerts.length;
+        if (!activeAlerts.length) {
+            const histNote = resolvedCount > 0
+                ? `<div class="text-[12px] text-[#64748B] mt-1">${resolvedCount} resolved event${resolvedCount === 1 ? '' : 's'} in Alerts History</div>`
+                : '';
+            alertsEl.innerHTML = `<div class="py-4 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B] text-center">No active alerts.${histNote}</div>`;
         } else {
-            alertsEl.innerHTML = displayAlerts
+            alertsEl.innerHTML = activeAlerts
+                .slice(0, 3)
                 .map((a) => {
-                    const dot = a.resolved
-                        ? 'bg-[#16A34A]'
-                        : a.level === 'critical'
+                    const dot = a.level === 'critical'
                         ? 'bg-[#DC2626]'
                         : a.level === 'warning'
                         ? 'bg-[#D97706]'
                         : 'bg-[#2563EB]';
+                    const timeStr = formatLocalTime(a.createdAt || a.time);
                     return `<div class="flex items-start gap-2.5 py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
                         <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
                         <div class="min-w-0 flex-1">
                             <div class="flex justify-between gap-2">
-                                <span class="font-semibold text-[#1E293B] truncate">${escapeHtml(a.title)}${a.resolved ? ' (Resolved)' : ''}</span>
-                                <span class="font-mono text-[12px] text-[#64748B] shrink-0">${a.time}</span>
+                                <span class="font-semibold text-[#1E293B] truncate">${escapeHtml(a.title)}</span>
+                                <span class="font-mono text-[12px] text-[#64748B] shrink-0">${escapeHtml(timeStr)}</span>
                             </div>
                             <p class="text-[12px] text-[#64748B] truncate mt-0.5">${escapeHtml(a.message)}</p>
                         </div>

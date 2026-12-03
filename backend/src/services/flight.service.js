@@ -15,8 +15,7 @@ function createFlightService({ dbManager, alertService, onFlightCompleted }) {
         return Boolean(
             s.armed === true &&
                 ((typeof s.agl === 'number' && s.agl > 0.5) ||
-                    (typeof s.altitude === 'number' && s.altitude > 1.0 && s.flightMode !== 'STANDBY') ||
-                    (typeof s.groundSpeed === 'number' && s.groundSpeed > 1.0))
+                    (typeof s.groundSpeed === 'number' && s.groundSpeed > 1.5))
         );
     }
 
@@ -76,8 +75,9 @@ function createFlightService({ dbManager, alertService, onFlightCompleted }) {
         if (telemetryState.armed === false) {
             activeSessions.delete(deviceId);
             const durationSec = Math.max(1, Math.round((nowMs - existing.startMs) / 1000));
+            const randSuffix = Math.floor(Math.random() * 1000).toString().padStart(3, '0');
             const flightRecord = {
-                flightId: `FLT-${nowMs.toString().slice(-8)}`,
+                flightId: `FLT-${nowMs}-${randSuffix}`,
                 deviceId,
                 missionCode: existing.missionCode,
                 destination: existing.destination,

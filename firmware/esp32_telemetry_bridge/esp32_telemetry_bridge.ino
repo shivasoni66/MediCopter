@@ -86,6 +86,10 @@ struct TelemetryState {
     float globalPosAltMsl = 0.0f;
     float globalPosAgl = 0.0f;
     float vfrHudAltMsl = 0.0f;
+    float gpsRawAltMsl = 0.0f;
+    bool hasGpsRawAlt = false;
+    float gpsVelMs = 0.0f;
+    bool hasGpsVel = false;
     unsigned long lastGlobalPosMs = 0;
     unsigned long lastVfrHudMs = 0;
     unsigned long lastGpsMs = 0;
@@ -98,7 +102,7 @@ struct TelemetryState {
     float pitchDeg = 0.0f;
     float yawDeg = 0.0f;
 
-    // Battery (track voltage & percentage independently; parse SYS_STATUS & BATTERY_STATUS.voltages[])
+    // Battery (track voltage, current & percentage sources independently; parse SYS_STATUS & BATTERY_STATUS.voltages[])
     bool hasBattVoltage = false;
     bool hasBattPct = false;
     bool hasBattCurrent = false;
@@ -107,6 +111,8 @@ struct TelemetryState {
     uint16_t battCellsMv[10] = {UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX};
     uint8_t battCellCount = 0;
     const char* voltageSource = "None";
+    const char* batteryPctSource = "None";
+    const char* currentSource = "None";
     unsigned long lastBattVoltMs = 0;
     unsigned long lastBattPctMs = 0;
     float currentAmps = -1.0f;
@@ -116,7 +122,7 @@ struct TelemetryState {
     // Link & ESC
     int rssiDbm = 0;
     int rpm[4] = {0, 0, 0, 0};
-    uint16_t servoRaw[4] = {0, 0, 0, 0};
+    uint16_t servoRaw[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     bool hasServoRaw = false;
 
     // Diagnostics
@@ -222,7 +228,11 @@ static String buildTelemetryJson() {
     doc["source"] = "esp32_mavlink_bridge";
     unsigned long nowMs = millis();
     doc["timestampMs"] = nowMs;
-    doc["wifiRssiDbm"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+    if (WiFi.status() == WL_CONNECTED) {
+        doc["wifiRssiDbm"] = WiFi.RSSI();
+    } else {
+        doc["wifiRssiDbm"] = nullptr;
+    }
 
     if ((snap.hasGlobalPos || snap.hasGps) && snap.fixType >= 2) {
         doc["lat"] = snap.lat;
@@ -261,6 +271,11 @@ static String buildTelemetryJson() {
     } else {
         doc["vfrHudAltMsl"] = nullptr;
         doc["vfrHudAgeMs"] = nullptr;
+    }
+    if (snap.hasGpsRawAlt) {
+        doc["gpsRawAltMsl"] = roundf(snap.gpsRawAltMsl * 10.0f) / 10.0f;
+    } else {
+        doc["gpsRawAltMsl"] = nullptr;
     }
     doc["baroAlt"] = nullptr;
 
@@ -332,15 +347,19 @@ static String buildTelemetryJson() {
 
     if (snap.hasBattCurrent && snap.currentAmps >= 0.0f) {
         doc["currentAmps"] = roundf(snap.currentAmps * 10.0f) / 10.0f;
+        doc["currentSource"] = snap.currentSource;
     } else {
         doc["currentAmps"] = nullptr;
+        doc["currentSource"] = nullptr;
     }
 
     if (snap.hasBattPct && snap.batteryPct >= 0 && snap.batteryPct <= 100) {
         doc["batteryPct"] = snap.batteryPct;
+        doc["batteryPctSource"] = snap.batteryPctSource;
         doc["battPctAgeMs"] = nowMs - snap.lastBattPctMs;
     } else {
         doc["batteryPct"] = nullptr;
+        doc["batteryPctSource"] = nullptr;
         doc["battPctAgeMs"] = nullptr;
     }
 
@@ -358,11 +377,14 @@ static String buildTelemetryJson() {
         doc["gpsAgeMs"] = nowMs - snap.lastGpsMs;
         if (snap.hdop >= 0.0f) doc["hdop"] = roundf(snap.hdop * 100.0f) / 100.0f;
         else doc["hdop"] = nullptr;
+        if (snap.hasGpsVel) doc["gpsVelMs"] = roundf(snap.gpsVelMs * 10.0f) / 10.0f;
+        else doc["gpsVelMs"] = nullptr;
     } else {
         doc["satellites"] = nullptr;
         doc["gpsFix"] = "No Fix";
         doc["gpsAgeMs"] = nullptr;
         doc["hdop"] = nullptr;
+        doc["gpsVelMs"] = nullptr;
     }
 
     if (snap.hasRssi) {
@@ -377,6 +399,13 @@ static String buildTelemetryJson() {
         for (int i = 0; i < 4; i++) rpmArr.add(snap.rpm[i]);
     } else {
         doc["rpm"] = nullptr;
+    }
+
+    if (snap.hasServoRaw) {
+        JsonArray srvArr = doc["servoOutputsUs"].to<JsonArray>();
+        for (int i = 0; i < 8; i++) srvArr.add(snap.servoRaw[i]);
+    } else {
+        doc["servoOutputsUs"] = nullptr;
     }
 
     if (snap.hasHeartbeat) {
@@ -433,10 +462,12 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             if (sys.current_battery >= 0) {
                 g_state.hasBattCurrent = true;
                 g_state.currentAmps = sys.current_battery / 100.0f;
+                g_state.currentSource = "SYS_STATUS.current_battery";
             }
             if (sys.battery_remaining >= 0 && sys.battery_remaining <= 100) {
                 g_state.hasBattPct = true;
                 g_state.batteryPct = sys.battery_remaining;
+                g_state.batteryPctSource = "SYS_STATUS.battery_remaining";
                 g_state.lastBattPctMs = millis();
             }
             break;
@@ -468,10 +499,12 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             if (bat.current_battery >= 0) {
                 g_state.hasBattCurrent = true;
                 g_state.currentAmps = bat.current_battery / 100.0f;
+                g_state.currentSource = "BATTERY_STATUS.current_battery";
             }
             if (bat.battery_remaining >= 0 && bat.battery_remaining <= 100) {
                 g_state.hasBattPct = true;
                 g_state.batteryPct = bat.battery_remaining;
+                g_state.batteryPctSource = "BATTERY_STATUS.battery_remaining";
                 g_state.lastBattPctMs = millis();
             }
             break;
@@ -486,9 +519,15 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             if (gps.eph != UINT16_MAX) {
                 g_state.hdop = gps.eph / 100.0f;
             }
+            if (gps.vel != UINT16_MAX) {
+                g_state.hasGpsVel = true;
+                g_state.gpsVelMs = gps.vel / 100.0f;
+            }
             if (gps.fix_type >= 2) {
                 g_state.lat = gps.lat / 1e7;
                 g_state.lng = gps.lon / 1e7;
+                g_state.hasGpsRawAlt = true;
+                g_state.gpsRawAltMsl = gps.alt / 1000.0f;
             }
             break;
         }
@@ -538,6 +577,8 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             if (rc.rssi != 255) {
                 g_state.hasRssi = true;
                 g_state.rssiDbm = -95 + (int)((rc.rssi / 254.0f) * 50.0f);
+            } else {
+                g_state.hasRssi = false;
             }
             break;
         }
@@ -549,6 +590,10 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             g_state.servoRaw[1] = srv.servo2_raw;
             g_state.servoRaw[2] = srv.servo3_raw;
             g_state.servoRaw[3] = srv.servo4_raw;
+            g_state.servoRaw[4] = srv.servo5_raw;
+            g_state.servoRaw[5] = srv.servo6_raw;
+            g_state.servoRaw[6] = srv.servo7_raw;
+            g_state.servoRaw[7] = srv.servo8_raw;
             break;
         }
 #ifdef MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4
@@ -605,6 +650,7 @@ static void uartMavlinkTask(void* param) {
 
 static bool hasValidCloudConfig() {
     return strlen(DEVICE_TOKEN) > 0 &&
+           strcmp(DEVICE_TOKEN, "REPLACE_WITH_STRONG_64_CHAR_HEX_TOKEN") != 0 &&
            strlen(BACKEND_WS_HOST) > 0 &&
            strcmp(BACKEND_WS_HOST, "YOUR_BACKEND.onrender.com") != 0;
 }

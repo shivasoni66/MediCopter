@@ -67,7 +67,7 @@ async function waitForPortOpen(port, host = '127.0.0.1', timeoutMs = 15000) {
 
 async function startEphemeralMongod() {
     if (process.env.TEST_MONGODB_URI) {
-        return { uri: process.env.TEST_MONGODB_URI, stop: async () => {} };
+        return { uri: process.env.TEST_MONGODB_URI, stop: async () => { } };
     }
     const bin = findMongodBinary();
     if (!bin) {
@@ -189,6 +189,40 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(v4sCells.normalized.isValidVoltage, true);
         assert.strictEqual(v4sCells.normalized.candidateV, 15.4);
 
+        // Observed 7.3V + 99% without confirmed cell count (or conflicting 2S) must flag Battery State Unverified
+        const v73Unconf = validateAndNormalizeTelemetry({
+            timestampMs: 12400,
+            voltage: 7.3,
+            voltageValid: true,
+            voltageSource: 'SYS_STATUS.voltage_battery',
+            batteryPct: 99,
+            batteryPctSource: 'SYS_STATUS.battery_remaining',
+            currentAmps: 0.0,
+            currentSource: 'SYS_STATUS.current_battery',
+            gpsFix: 'DGPS',
+            satellites: 8,
+            hdop: 2.19,
+            lat: 23.18300,
+            lng: 77.30143,
+            gpsRawAltMsl: 544.5,
+            servoOutputsUs: [1100, 1100, 1100, 1100, 1500, 1500, 1500, 1500]
+        }, TEST_DEVICE_ID, { batteryCellCount: null });
+        assert.strictEqual(v73Unconf.ok, true);
+        assert.strictEqual(v73Unconf.normalized.voltageStatus, 'unverified');
+        assert.strictEqual(v73Unconf.normalized.candidateV, 7.3);
+        assert.strictEqual(v73Unconf.normalized.isValidVoltage, false);
+        assert.strictEqual(v73Unconf.normalized.currentAmps, 0.0);
+        assert.strictEqual(v73Unconf.normalized.gpsRawAltMsl, 544.5);
+        assert.strictEqual(v73Unconf.normalized.servoOutputsUs.length, 8);
+
+        const v73Conflict2s = validateAndNormalizeTelemetry({
+            timestampMs: 12450,
+            voltage: 7.3,
+            voltageValid: true,
+            batteryPct: 99
+        }, TEST_DEVICE_ID, { batteryCellCount: 2 });
+        assert.strictEqual(v73Conflict2s.normalized.voltageStatus, 'unverified', '7.3V (3.65V/cell) vs 99% conflict must remain unverified');
+
         const unitDbPort = await getFreePort();
         const dbRec = createDatabaseManager({
             nodeEnv: 'production',
@@ -221,6 +255,7 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         operatorToken: TEST_OPERATOR_TOKEN,
         operatorSessionSecret: TEST_OP_SESSION_SECRET,
         defaultDeviceId: TEST_DEVICE_ID,
+        batteryCellCount: null,
         allowedOrigins: [TEST_ORIGIN]
     });
     const { port: failPort } = await failServer.start();
@@ -273,6 +308,7 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         operatorToken: TEST_OPERATOR_TOKEN,
         operatorSessionSecret: TEST_OP_SESSION_SECRET,
         defaultDeviceId: TEST_DEVICE_ID,
+        batteryCellCount: null,
         allowedOrigins: [TEST_ORIGIN],
         staleThresholdMs: 700,
         heartbeatStaleMs: 900,
@@ -412,16 +448,62 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(benchUpd.gpsQuality.qualityLevel, 'poor');
         assert.strictEqual(benchUpd.rpm, null);
 
+        // 5d-2. Observed live hardware condition: 7.3V + 99% + 0.0A (Battery State Unverified) + DGPS 8 sats HDOP 2.19 (Moderate)
+        dashEvents.length = 0;
+        devWs1.send(JSON.stringify({
+            timestampMs: 16200,
+            armed: false,
+            flightMode: 'ALT_HOLD',
+            stageIndex: 0,
+            gpsFix: 'DGPS',
+            satellites: 8,
+            hdop: 2.19,
+            lat: 23.18300,
+            lng: 77.30143,
+            altitude: 544.3,
+            agl: 2.0,
+            globalPosAltMsl: 544.3,
+            globalPosAgl: 2.0,
+            gpsRawAltMsl: 544.5,
+            vfrHudAltMsl: 543.8,
+            groundSpeed: 0.0,
+            verticalSpeed: 0.0,
+            heading: 193,
+            voltage: 7.3,
+            voltageValid: true,
+            voltageSource: 'SYS_STATUS.voltage_battery',
+            batteryPct: 99,
+            batteryPctSource: 'SYS_STATUS.battery_remaining',
+            currentAmps: 0.0,
+            currentSource: 'SYS_STATUS.current_battery',
+            servoOutputsUs: [1000, 1000, 1000, 1000, 1500, 1500, 1500, 1500]
+        }));
+        const unvUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltageStatus === 'unverified');
+        assert.strictEqual(unvUpd.voltage, 7.3);
+        assert.strictEqual(unvUpd.batteryPct, 99);
+        assert.strictEqual(unvUpd.currentAmps, 0.0);
+        assert.strictEqual(unvUpd.gpsQuality.qualityLevel, 'moderate');
+        assert.strictEqual(unvUpd.health.telemetry.batteryReady, false);
+        assert.strictEqual(unvUpd.health.telemetry.autonomousReady, false);
+        assert.strictEqual(unvUpd.altitudeSources.gpsRawMsl, 544.5);
+
         // 5e. Valid BATTERY_STATUS.voltages[] + Improved GPS -> Good Quality & Autonomous Ready
         dashEvents.length = 0;
         devWs1.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID }));
         const goodUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.voltage === 15.4);
         assert.strictEqual(goodUpd.voltageStatus, 'valid');
+        assert.strictEqual(goodUpd.health.telemetry.batteryReady, true);
         assert.strictEqual(typeof goodUpd.serverTimeMs, 'number');
         assert.strictEqual(typeof goodUpd.packetAgeMs, 'number');
-        assert.strictEqual(goodUpd.health.telemetry.batteryReady, true);
+        assert.strictEqual(typeof goodUpd.heartbeatAgeMs, 'number');
+
+        // 5f. Unknown deviceId query must NOT pollute GET /api/devices
+        const ghostRes = await fetch(`${baseUrl}/api/telemetry/latest?deviceId=ghost-probe-device`, { headers: opAuthHeaders });
+        assert.strictEqual(ghostRes.status, 200);
+        const devicesAfterGhost = await (await fetch(`${baseUrl}/api/devices`, { headers: opAuthHeaders })).json();
+        assert.strictEqual(devicesAfterGhost.devices.some((d) => d.deviceId === 'ghost-probe-device'), false);
         assert.strictEqual(goodUpd.health.telemetry.autonomousReady, true);
-        console.log('[PASS] 5. Authenticated /device WS, 3.01V rejection, serverTimeMs/packetAgeMs, null RPM & Socket.IO');
+        console.log('[PASS] 5. Authenticated /device WS, 3.01V rejection, missing GPS/battery, null RPM & Socket.IO');
 
         // 6. Stale Telemetry (> 700ms configured threshold)
         dashEvents.length = 0;
@@ -457,6 +539,13 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         });
         assert.strictEqual(badMissionRes.status, 400);
 
+        const nullCoordMissionRes = await fetch(`${baseUrl}/api/missions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...opAuthHeaders },
+            body: JSON.stringify({ title: 'Null Coords', destinationName: 'Hospital', lat: null, lng: '', payloadName: 'Box' })
+        });
+        assert.strictEqual(nullCoordMissionRes.status, 400);
+
         const createMisRes = await fetch(`${baseUrl}/api/missions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...opAuthHeaders },
@@ -485,7 +574,14 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(putRes.status, 200);
         assert.strictEqual((await putRes.json()).mission.title, 'Emergency Blood Dispatch');
 
-        // 9. Confirmed Flight History Persistence (Takeoff -> Disarm -> MongoDB + flight:completed)
+        // 9. Bench Arming at 547m MSL must NOT create a fake flight; Confirmed Takeoff -> Disarm MUST persist
+        devWs2.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID, altitude: 547.0, agl: 0.2, groundSpeed: 0.0, armed: true, flightMode: 'STABILIZE', stageIndex: 1 }));
+        await delay(80);
+        devWs2.send(JSON.stringify({ ...fixtures.validBattCellsAndImprovedGps, deviceId: TEST_DEVICE_ID, altitude: 547.0, agl: 0.2, groundSpeed: 0.0, armed: false, flightMode: 'STABILIZE', stageIndex: 0 }));
+        await delay(80);
+        const zeroFlightsCheck = await (await fetch(`${baseUrl}/api/flights`, { headers: opAuthHeaders })).json();
+        assert.strictEqual(zeroFlightsCheck.flights.length, 0, 'Bench arming at 547m MSL must not fabricate a flight record');
+
         dashEvents.length = 0;
         devWs2.send(JSON.stringify({ ...fixtures.validBatteryAndTakeoff, deviceId: TEST_DEVICE_ID }));
         await delay(100);

@@ -14,6 +14,7 @@ const waypointSchema = new mongoose.Schema(
 const missionEventSchema = new mongoose.Schema(
     {
         time: { type: String, required: true },
+        timestamp: { type: String, default: null },
         stage: { type: String, trim: true, maxlength: 60, default: 'Config' },
         message: { type: String, trim: true, maxlength: 500, required: true }
     },

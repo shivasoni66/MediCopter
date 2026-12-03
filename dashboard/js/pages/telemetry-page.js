@@ -5,7 +5,7 @@
     'use strict';
 
     function renderTelemetryPage(snap) {
-        const { fmtAlt, fmtSpeed, renderSvgChart } = global.MedicopterUIHelpers;
+        const { formatLocalTime, fmtAlt, fmtSpeed, renderSvgChart } = global.MedicopterUIHelpers;
         const u = snap.settings.units;
 
         document.getElementById('tel-agl').textContent = fmtAlt(snap.agl, u);
@@ -13,7 +13,7 @@
         document.getElementById('tel-gspd').textContent = fmtSpeed(snap.groundSpeed, u);
         document.getElementById('tel-vspd').textContent =
             typeof snap.verticalSpeed === 'number' && Number.isFinite(snap.verticalSpeed)
-                ? `${snap.verticalSpeed > 0 ? '+' : ''}${snap.verticalSpeed.toFixed(1)} m/s`
+                ? `${snap.verticalSpeed > 0 ? '+' : ''}${fmtSpeed(snap.verticalSpeed, u)}`
                 : 'N/A';
         document.getElementById('tel-hdg').textContent =
             typeof snap.heading === 'number' ? `${snap.heading}° ${snap.headingCompass}` : 'N/A';
@@ -27,32 +27,47 @@
             ? `${snap.flightMode} · ${snap.flightStageLabel}`
             : 'N/A';
 
-        // Altitude source transparency (distinguish GLOBAL_POSITION_INT vs VFR_HUD vs Baro)
+        // Altitude source transparency (distinguish GLOBAL_POSITION_INT vs GPS_RAW_INT vs VFR_HUD vs Baro)
         const altSrcBox = document.getElementById('tel-alt-sources');
         if (altSrcBox && snap.altitudeSources) {
             const as = snap.altitudeSources;
+            const gpTime = formatLocalTime(as.globalPosAtMs, as.globalPosTimeStr || 'N/A');
+            const hudTime = formatLocalTime(as.vfrHudAtMs, as.vfrHudTimeStr || 'N/A');
+            const gpsTime = formatLocalTime(as.gpsAtMs || snap.lastGpsAt, as.gpsTimeStr || 'N/A');
             altSrcBox.textContent =
-                `GLOBAL_POSITION_INT.alt: ${fmtAlt(as.globalPosMsl, u)} (${as.globalPosTimeStr}) · relative_alt: ${fmtAlt(as.globalPosRelAgl, u)} · VFR_HUD.alt: ${fmtAlt(as.vfrHudMsl, u)} (${as.vfrHudTimeStr}) · Baro: ${fmtAlt(as.baroMsl, u)}`;
+                `GLOBAL_POSITION_INT.alt (MSL): ${fmtAlt(as.globalPosMsl, u)} (${gpTime}) · ` +
+                `GLOBAL_POSITION_INT.relative_alt (AGL): ${fmtAlt(as.globalPosRelAgl, u)} · ` +
+                `GPS_RAW_INT.alt (Raw GNSS MSL): ${fmtAlt(as.gpsRawMsl, u)} (${gpsTime}) · ` +
+                `VFR_HUD.alt (HUD/Baro MSL): ${fmtAlt(as.vfrHudMsl, u)} (${hudTime})`;
         }
 
-        // Battery Percentage & Voltage rendered independently with accurate source timestamps
+        // Battery Percentage, Voltage & Current rendered independently with explicit sources & local timestamps
+        const pctTime = formatLocalTime(snap.lastBattPctAt, snap.battPctTimeStr || 'N/A');
+        const voltTime = formatLocalTime(snap.lastBattVoltAt, snap.battVoltTimeStr || 'N/A');
         document.getElementById('tel-batt-pct').textContent =
-            typeof snap.batteryPct === 'number' ? `${snap.batteryPct}% (${snap.battPctTimeStr})` : 'N/A';
+            typeof snap.batteryPct === 'number'
+                ? `${snap.batteryPct}% (${snap.batteryPctSource || 'SYS_STATUS'} · ${pctTime})`
+                : 'N/A';
 
         const voltEl = document.getElementById('tel-batt-volt');
         if (snap.voltageStatus === 'valid' && typeof snap.voltage === 'number') {
-            voltEl.textContent = `${snap.voltage.toFixed(1)} V (${snap.battVoltTimeStr})`;
-            voltEl.className = 'font-mono text-[18px] text-[#1E293B]';
+            voltEl.textContent = `${snap.voltage.toFixed(1)} V · Verified (${snap.voltageSource || 'MAVLink'} · ${voltTime})`;
+            voltEl.className = 'font-mono text-[15px] font-semibold text-[#16A34A] text-right';
+        } else if (snap.voltageStatus === 'unverified' && typeof snap.voltage === 'number') {
+            voltEl.textContent = `${snap.voltage.toFixed(1)} V · Battery State Unverified (${snap.voltageSource || 'MAVLink'} · ${voltTime})`;
+            voltEl.className = 'font-mono text-[14px] font-semibold text-[#D97706] text-right';
         } else if (snap.voltageStatus === 'invalid') {
-            voltEl.textContent = `Invalid Reading (${snap.voltageRawRejected ?? 'Low'} V · ${snap.battVoltTimeStr})`;
-            voltEl.className = 'font-mono text-[14px] font-semibold text-[#DC2626]';
+            voltEl.textContent = `Invalid Reading (${snap.voltageRawRejected ?? 'Low'} V · ${voltTime})`;
+            voltEl.className = 'font-mono text-[14px] font-semibold text-[#DC2626] text-right';
         } else {
             voltEl.textContent = 'N/A';
             voltEl.className = 'font-mono text-[18px] text-[#64748B]';
         }
 
         document.getElementById('tel-batt-amps').textContent =
-            typeof snap.currentAmps === 'number' ? `${snap.currentAmps.toFixed(1)} A` : 'N/A';
+            typeof snap.currentAmps === 'number'
+                ? `${snap.currentAmps.toFixed(1)} A (${snap.currentSource || 'SYS_STATUS'})`
+                : 'N/A';
         document.getElementById('tel-batt-mah').textContent =
             typeof snap.remainingCapacityMah === 'number' ? `${snap.remainingCapacityMah.toLocaleString()} mAh` : 'N/A';
         document.getElementById('tel-batt-eta').textContent =
@@ -77,16 +92,22 @@
         } else {
             motorsEl.innerHTML = [1, 2, 3, 4]
                 .map(
-                    (n) => `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center text-[13px]">
-                        <span class="font-medium text-[#64748B]">Motor ${n}</span>
-                        <span class="font-mono text-[#64748B]">Unavailable (No ESC RPM)</span>
+                    (n) => `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center gap-2 text-[12px]">
+                        <span class="font-medium text-[#64748B] shrink-0">Motor ${n}</span>
+                        <span class="font-mono text-[#64748B] text-right">RPM Not Available — ESC Telemetry Not Connected</span>
                     </div>`
                 )
                 .join('');
         }
 
-        renderSvgChart('chart-alt', snap.altHistory, '#2563EB', 'rgba(37,99,235,0.10)', 0, ' m');
-        renderSvgChart('chart-spd', snap.speedHistory, '#16A34A', 'rgba(22,163,74,0.10)', 0, ' m/s');
+        const altChartVals = u === 'imperial'
+            ? snap.altHistory.map((v) => +(v * 3.28084).toFixed(1))
+            : snap.altHistory;
+        const spdChartVals = u === 'imperial'
+            ? snap.speedHistory.map((v) => +(v * 2.23694).toFixed(1))
+            : snap.speedHistory;
+        renderSvgChart('chart-alt', altChartVals, '#2563EB', 'rgba(37,99,235,0.10)', 0, u === 'imperial' ? ' ft' : ' m');
+        renderSvgChart('chart-spd', spdChartVals, '#16A34A', 'rgba(22,163,74,0.10)', 0, u === 'imperial' ? ' mph' : ' m/s');
         renderSvgChart('chart-volt', snap.voltageHistory, '#D97706', 'rgba(217,119,6,0.10)', null, ' V');
     }
 

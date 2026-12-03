@@ -39,6 +39,7 @@ alertSchema.methods.toApiJson = function toApiJson() {
         time: this.time,
         resolved: this.resolved,
         resolvedAt: this.resolvedAt,
+        resolvedDate: this.resolvedDate ? this.resolvedDate.toISOString() : null,
         read: this.read,
         readAt: this.readAt ? this.readAt.toISOString() : null,
         createdAt: this.createdAt ? this.createdAt.toISOString() : null

@@ -31,7 +31,7 @@ Install **ESP32 Board Support** (`esp32` by Espressif Systems, v3.x) in Arduino 
    - `BACKEND_WS_PORT` (`443`)
    - `BACKEND_WS_PATH` (`"/device"`)
    - `BACKEND_USE_TLS` (`1` for verified TLS using `root_ca.h` ISRG Root X1 + GTS Root R1/R4; never `setInsecure()`)
-3. Optional local dev mode: set `#define BRIDGE_MODE BRIDGE_MODE_LOCAL` in `bridge_config.h` to serve directly on port `8765`.
+3. Optional local dev mode: set `#define BRIDGE_MODE BRIDGE_MODE_LOCAL` in `secrets.h` (or pass `-DBRIDGE_MODE=2`) to serve a raw local WebSocket server on port `8765` (for diagnostics; the production `dashboard/` SPA connects via Socket.IO to `backend/`).
 
 ## 4. ArduPilot / Pixhawk 2.4.8 Parameters (TELEM2)
 

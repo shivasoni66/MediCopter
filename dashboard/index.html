@@ -8,7 +8,7 @@
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
     <title>MEDICOPTER – Medical Drone Ground Control</title>
-    <link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg" />
+    <link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg?v=20261203-5" />
     <link href="https://fonts.googleapis.com" rel="preconnect" />
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <link
@@ -18,7 +18,7 @@
         href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap"
         rel="stylesheet" />
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261203-3" />
+    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261203-4" />
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <script>
         tailwind.config = {
@@ -44,9 +44,8 @@
         <div class="flex flex-col">
             <div class="h-16 px-4 flex items-center justify-between border-b border-[#E2E8F0]">
                 <div class="flex items-center gap-3">
-                    <div class="w-9 h-9 rounded-[8px] bg-[#2563EB] flex items-center justify-center text-white">
-                        <span class="material-symbols-outlined text-[20px]">emergency</span>
-                    </div>
+                    <img src="./assets/images/medicopter-icon.svg?v=20261203-5" alt="MEDICOPTER logo"
+                        class="w-9 h-9 shrink-0 rounded-[8px] object-contain select-none" draggable="false" />
                     <div class="flex flex-col">
                         <span
                             class="text-[15px] font-semibold tracking-tight text-[#1E293B] leading-tight">MEDICOPTER</span>
@@ -1256,7 +1255,7 @@
     <script src="./js/pages/history-page.js?v=20261203-3"></script>
     <script src="./js/pages/alerts-page.js?v=20261203-3"></script>
     <script src="./js/pages/settings-page.js?v=20261203-3"></script>
-    <script src="./js/app.js?v=20261203-3"></script>
+    <script src="./js/app.js?v=20261203-4"></script>
     <script>
         window.addEventListener('DOMContentLoaded', function () {
             window.MedicopterApp.init();

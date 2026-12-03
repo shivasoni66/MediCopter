@@ -77,36 +77,29 @@
             activeDroneImgEl = null;
         }
 
+        function getDroneTransformStyle(headingDeg) {
+            const deg = typeof headingDeg === 'number' && Number.isFinite(headingDeg) ? Math.round(headingDeg) : 0;
+            return `translate(-50%, -50%) rotate(${deg}deg)`;
+        }
+
         function createDroneIcon(headingDeg, isLastKnownOrStale, options = {}) {
             const droneIdRaw = options.droneId || telemetry.getSettings().droneId || 'MEDICOPTER-01';
             const idTxt = escapeHtml(droneIdRaw);
-            const badgeText = isLastKnownOrStale ? `${idTxt} (LAST KNOWN POSITION)` : idTxt;
             const useFallback = Boolean(options.forceFallback || droneImageFailed);
-            const dotCls = isLastKnownOrStale ? 'medicopter-drone-status-dot--stale' : 'medicopter-drone-status-dot--live';
-            const dotTitle = isLastKnownOrStale ? 'Stale / Last Known Position' : 'Live Telemetry';
+            const statusVal = isLastKnownOrStale ? 'stale' : 'live';
+            const transformCss = getDroneTransformStyle(headingDeg);
 
-            let innerVisualHtml;
+            let html;
             if (useFallback) {
-                const deg = typeof headingDeg === 'number' && Number.isFinite(headingDeg) ? headingDeg : 0;
                 const arrowCls = isLastKnownOrStale ? 'medicopter-drone-fallback-arrow--stale' : 'medicopter-drone-fallback-arrow--live';
-                innerVisualHtml = `<div class="medicopter-drone-fallback-arrow ${arrowCls}" style="transform: rotate(${deg}deg)">
-                    <span class="material-symbols-outlined text-[20px]">navigation</span>
-                </div>`;
+                html = `<div class="medicopter-drone-fallback-arrow ${arrowCls}" data-marker-mode="fallback-arrow" data-telemetry-status="${statusVal}" style="transform: ${transformCss}" title="${idTxt}"><span class="material-symbols-outlined text-[24px]">navigation</span></div>`;
             } else {
-                innerVisualHtml = `<img src="${DRONE_MARKER_IMAGE_PATH}" alt="${idTxt}" class="medicopter-drone-img" draggable="false" />`;
+                html = `<img src="${DRONE_MARKER_IMAGE_PATH}" alt="${idTxt}" class="medicopter-drone-img" data-marker-mode="image" data-telemetry-status="${statusVal}" style="transform: ${transformCss}" draggable="false" />`;
             }
 
             return L.divIcon({
                 className: 'drone-marker-icon',
-                html: `<div class="medicopter-drone-anchor" data-marker-mode="${useFallback ? 'fallback-arrow' : 'image'}" data-telemetry-status="${isLastKnownOrStale ? 'stale' : 'live'}">
-                    <div class="medicopter-drone-badge">
-                        ${innerVisualHtml}
-                        <span class="medicopter-drone-status-dot ${dotCls}" title="${dotTitle}"></span>
-                    </div>
-                    <div class="medicopter-drone-label">
-                        <span>${badgeText}</span>
-                    </div>
-                </div>`,
+                html,
                 iconSize: [0, 0],
                 iconAnchor: [0, 0]
             });
@@ -460,6 +453,12 @@
                 droneMarker.setIcon(createDroneIcon(snap.heading, isLastKnownOrStale, { droneId }));
                 lastDroneIconKey = nextIconKey;
                 attachDroneMarkerImageListeners(droneMarker);
+            } else if (!droneImageFailed && typeof droneMarker.getElement === 'function') {
+                const el = droneMarker.getElement();
+                const imgEl = el && typeof el.querySelector === 'function' ? el.querySelector('.medicopter-drone-img') : null;
+                if (imgEl && imgEl.style) {
+                    imgEl.style.transform = getDroneTransformStyle(snap.heading);
+                }
             }
             if (typeof droneMarker.setPopupContent === 'function') {
                 droneMarker.setPopupContent(popupHtml);

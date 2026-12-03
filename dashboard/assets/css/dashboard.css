@@ -58,134 +58,55 @@ body {
 .drone-marker-icon {
     background: transparent;
     border: none;
-}
-
-.medicopter-drone-anchor {
-    position: relative;
-    width: 0;
-    height: 0;
-}
-
-.medicopter-drone-badge {
-    position: absolute;
-    left: 0;
-    top: 0;
-    transform: translate(-50%, -50%);
-    width: 52px;
-    height: 52px;
-    padding: 3px;
-    border-radius: 9999px;
-    background: #FFFFFF;
-    border: 2px solid var(--primary-blue);
-    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.85);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    cursor: pointer;
+    box-shadow: none;
 }
 
 .medicopter-drone-img {
-    width: 100%;
-    height: 100%;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 56px;
+    height: 56px;
+    max-width: none;
     object-fit: contain;
-    border-radius: 9999px;
     background: transparent;
+    border: none;
+    box-shadow: none;
     display: block;
+    transform-origin: center center;
+    cursor: pointer;
     user-select: none;
     -webkit-user-drag: none;
 }
 
 .medicopter-drone-fallback-arrow {
-    width: 100%;
-    height: 100%;
-    border-radius: 9999px;
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 32px;
+    height: 32px;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #FFFFFF;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    transform-origin: center center;
+    cursor: pointer;
 }
 
 .medicopter-drone-fallback-arrow--live {
-    background: var(--primary-blue);
+    color: var(--primary-blue);
 }
 
 .medicopter-drone-fallback-arrow--stale {
-    background: var(--status-warning);
-}
-
-.medicopter-drone-status-dot {
-    position: absolute;
-    top: -1px;
-    right: -1px;
-    width: 11px;
-    height: 11px;
-    border-radius: 9999px;
-    border: 2px solid #FFFFFF;
-    box-sizing: border-box;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
-}
-
-.medicopter-drone-status-dot--live {
-    background: var(--status-success);
-}
-
-.medicopter-drone-status-dot--stale {
-    background: var(--status-warning);
-}
-
-.medicopter-drone-label {
-    position: absolute;
-    left: 0;
-    top: 32px;
-    transform: translateX(-50%);
-    background: rgba(15, 23, 42, 0.9);
-    color: #FFFFFF;
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.35;
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
-    pointer-events: none;
-}
-
-.medicopter-drone-label-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 9999px;
-    flex-shrink: 0;
-}
-
-.medicopter-drone-label-dot--live {
-    background: var(--status-success);
-}
-
-.medicopter-drone-label-dot--stale {
-    background: var(--status-warning);
+    color: var(--status-warning);
 }
 
 @media (max-width: 640px) {
-    .medicopter-drone-badge {
+    .medicopter-drone-img {
         width: 44px;
         height: 44px;
-        padding: 2px;
-    }
-
-    .medicopter-drone-status-dot {
-        width: 10px;
-        height: 10px;
-    }
-
-    .medicopter-drone-label {
-        top: 27px;
-        font-size: 10px;
-        padding: 2px 6px;
     }
 }
 

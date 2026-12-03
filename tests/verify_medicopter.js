@@ -72,6 +72,13 @@ assert.ok(renderSioScriptIdx > 0, 'Render Socket.IO client script tag must be pr
 assert.ok(configScriptIdx > renderSioScriptIdx && configScriptIdx < telemetrySvcScriptIdx, 'config.js must load cleanly between Socket.IO and telemetry-service.js');
 assert.ok(!html.includes('cdn.socket.io'), 'Timed-out cdn.socket.io script tag must not be used');
 assert.ok(renderSioScriptIdx < telemetrySvcScriptIdx && telemetrySvcScriptIdx < appScriptIdx, 'Socket.IO client must load strictly before telemetry-service.js and app.js');
+const logoSvgPath = path.join(ROOT, 'dashboard', 'assets', 'images', 'medicopter-icon.svg');
+assert.ok(fs.existsSync(logoSvgPath), 'Expected dashboard/assets/images/medicopter-icon.svg logo file');
+assert.ok(fs.readFileSync(logoSvgPath, 'utf8').includes('<svg'), 'medicopter-icon.svg must be valid SVG markup');
+assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg'), 'Favicon must use medicopter-icon.svg');
+assert.ok(html.includes('<img src="./assets/images/medicopter-icon.svg'), 'Top-left sidebar branding must use medicopter-icon.svg');
+assert.ok(html.includes('Flight Control v2.4'), 'Sidebar branding must preserve Flight Control v2.4 subtitle');
+assert.ok(!html.includes('<span class="material-symbols-outlined text-[20px]">emergency</span>'), 'Generic blue emergency sidebar icon must be removed');
 console.log(`[PASS] Syntax & DOM check: ${syntaxOk} JS files, ${inlineOk} inline scripts, ${usedIds.size} IDs, 0 missing`);
 
 function createHarness() {

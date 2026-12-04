@@ -1,872 +1,1415 @@
 /**
- * MEDICOPTER Internationalization (English / Hindi), Theme, Density & Device Profile Store
- * Preferences are persisted locally in localStorage ('medicopter_profile_prefs_v1').
+ * MEDICOPTER Central Internationalization (i18n) System
+ * Supports English ('en') and Hindi ('hi') with localStorage persistence
+ * and automatic English fallback for any missing key.
  */
 (function (global) {
     'use strict';
 
-    const PROFILE_PREFS_KEY = 'medicopter_profile_prefs_v1';
+    const LANG_STORAGE_KEY = 'medicopter_language_v1';
+    const DEFAULT_LANG = 'en';
+    const SUPPORTED_LANGS = new Set(['en', 'hi']);
 
-    const DEFAULT_PROFILE_PREFS = Object.freeze({
-        displayName: 'Operator',
-        roleTitle: 'Ground Control',
-        initials: 'OP',
-        theme: 'light', // 'light' | 'dark' | 'system'
-        language: 'en', // 'en' | 'hi'
-        density: 'comfortable' // 'comfortable' | 'compact'
-    });
+    const en = {
+        // Common & Status
+        'common.na': 'N/A',
+        'common.optional': 'Optional',
+        'common.notSet': 'Not set',
+        'common.notReported': 'Not Reported',
+        'common.notConfigured': 'Not Configured',
+        'common.waiting': 'Waiting',
+        'common.connected': 'Connected',
+        'common.disconnected': 'Disconnected',
+        'common.stale': 'Stale',
+        'common.waitingForData': 'Waiting for Data',
+        'common.notConnected': 'Not Connected',
+        'common.unavailable': 'Unavailable',
+        'common.statusUnavailable': 'Status unavailable',
+        'common.unverified': 'Unverified',
+        'common.invalid': 'Invalid',
+        'common.warning': 'Warning',
+        'common.noFix': 'No Fix',
+        'common.armed': 'Armed',
+        'common.disarmed': 'Disarmed',
+        'common.armedCaps': 'ARMED',
+        'common.disarmedCaps': 'DISARMED',
+        'common.cancel': 'Cancel',
+        'common.close': 'Close',
+        'common.save': 'Save',
+        'common.select': 'Select',
+        'common.edit': 'Edit',
+        'common.delete': 'Delete',
+        'common.details': 'Details',
+        'common.clear': 'Clear',
+        'common.exportCsv': 'Export CSV',
+        'common.exportJson': 'Export JSON',
 
-    const DICT = {
-        en: {
-            'nav.dashboard': 'Dashboard',
-            'nav.gps': 'GPS Tracking',
-            'nav.telemetry': 'Telemetry',
-            'nav.missions': 'Mission Control',
-            'nav.hardware': 'Hardware Status',
-            'nav.history': 'Flight History',
-            'nav.alerts': 'Alerts',
-            'nav.settings': 'Settings',
+        // Sidebar & Header Chrome
+        'nav.dashboard': 'Dashboard',
+        'nav.gps': 'GPS Tracking',
+        'nav.telemetry': 'Telemetry',
+        'nav.missions': 'Mission Control',
+        'nav.hardware': 'Hardware Status',
+        'nav.history': 'Flight History',
+        'nav.alerts': 'Alerts',
+        'nav.settings': 'Settings',
+        'nav.openTitle': 'Open Navigation',
+        'nav.closeTitle': 'Close Navigation',
+        'hdr.conn.live': 'Live telemetry received',
+        'hdr.conn.waiting': 'Waiting for hardware data',
+        'hdr.conn.disconnected': 'Device disconnected',
+        'hdr.gps.unavailable': 'GPS signal unavailable',
+        'hdr.gps.fixSats': '{{fix}} ({{sats}} sats)',
+        'hdr.alertsTitle': 'Notifications & Alerts',
+        'hdr.manualControl': 'Manual Control · FlySky FS-i6S',
+        'hdr.manualControlTitle': 'Manual Flight Control — Use FlySky FS-i6S (Browser Commands Disabled)',
+        'hdr.authRequiredDefault': 'Operator authentication is required by the backend to stream live Socket.IO telemetry. Sign in under Settings with your OPERATOR_TOKEN.',
+        'hdr.authSignInBtn': 'Sign In in Settings',
 
-            'header.emergencyRtl': 'Emergency RTL',
-            'header.rtlShort': 'RTL',
-            'auth.banner': 'Sign in on the Settings page to view live hardware telemetry and saved records.',
-            'auth.openSettings': 'Open Settings',
+        // Profile Card & Modal (Appearance + Language)
+        'profile.cardTitle': 'Operator Profile',
+        'profile.modalTitle': 'Operator Profile',
+        'profile.modalSubtitle': 'Manage your local ground station profile and interface preferences.',
+        'profile.displayName': 'Display Name',
+        'profile.displayNamePlaceholder': 'Flight Operator',
+        'profile.role': 'Operator Role',
+        'profile.appearance': 'Appearance',
+        'profile.theme.light': 'Light',
+        'profile.theme.dark': 'Dark',
+        'profile.theme.system': 'System default',
+        'profile.theme.hintLight': 'Always uses Light appearance.',
+        'profile.theme.hintDark': 'Always uses Dark appearance.',
+        'profile.theme.hintSystem': 'Follows operating system theme (currently {{effective}}).',
+        'profile.language': 'Language',
+        'profile.lang.en': 'English',
+        'profile.lang.hi': 'हिन्दी (Hindi)',
+        'profile.lang.subEn': 'Interface in English',
+        'profile.lang.subHi': 'हिन्दी इंटरफ़ेस',
+        'profile.lang.hintEn': 'Interface language: English',
+        'profile.lang.hintHi': 'इंटरफ़ेस भाषा: हिन्दी',
+        'profile.lang.techNote': 'Device IDs, numerical telemetry, GPS coordinates, and protocol names stay untranslated.',
+        'profile.saveBtn': 'Save Profile',
+        'profile.saved': 'Profile saved.',
+        'profile.overview.editBtn': 'Edit Profile',
+        'profile.overview.uploadPhoto': 'Upload photo',
+        'profile.overview.replacePhoto': 'Replace photo',
+        'profile.overview.removePhoto': 'Remove',
+        'profile.overview.photoHint': 'PNG, JPG, WebP, or GIF · max 2 MB',
+        'profile.overview.online': 'Online',
+        'profile.overview.standby': 'Standby',
+        'profile.overview.offline': 'Offline',
+        'profile.overview.summary': 'Station {{station}} · {{theme}} theme · {{lang}}',
+        'profile.avatar.invalidType': 'Unsupported file type. Choose a PNG, JPG, WebP, or GIF image.',
+        'profile.avatar.tooLarge': 'Image file is too large. Maximum allowed size is 2 MB.',
+        'profile.avatar.loadFailed': 'Could not read this image file. Try another image.',
+        'profile.avatar.storageFull': 'Could not save photo: browser local storage limit reached.',
+        'profile.personal.title': 'Personal Information',
+        'profile.personal.localBadge': 'Local profile',
+        'profile.personal.backendBadge': 'Backend auth (read-only)',
+        'profile.personal.nameRequired': 'Display name is required.',
+        'profile.personal.nameTooShort': 'Display name must be at least 2 characters.',
+        'profile.personal.nameInvalidChars': 'Display name contains unsupported characters.',
+        'profile.personal.roleNote': 'Standard ground station operator role. Elevated administrative roles require backend authorization.',
+        'profile.personal.roleBackendReadOnly': 'Role assigned by backend authentication (read-only).',
+        'profile.role.operator': 'Operator',
+        'profile.role.flightOperator': 'Flight Operator',
+        'profile.role.missionSpecialist': 'Mission Specialist',
+        'profile.role.telemetryObserver': 'Telemetry Observer',
+        'profile.role.medicalCoordinator': 'Medical Coordinator',
+        'profile.prefs.title': 'Preferences',
+        'profile.prefs.subtitle': 'Synced with ground station settings in this browser.',
+        'profile.prefs.mapLayer': 'Default Map Layer',
+        'profile.prefs.mapSat': 'Satellite',
+        'profile.prefs.mapStd': 'Standard',
+        'profile.prefs.units': 'Display Units',
+        'profile.prefs.unitsMetric': 'Metric (m, m/s)',
+        'profile.prefs.unitsImperial': 'Imperial (ft, mph)',
+        'profile.prefs.followDefault': 'Auto-follow aircraft on live GPS fix',
+        'profile.prefs.followHint': 'Keeps the map centered while live GPS coordinates stream in.',
+        'profile.prefs.notifyBatt': 'Low battery critical alert (<20%)',
+        'profile.prefs.notifyBattHint': 'Raises an alert when verified flight pack charge drops below 20%.',
+        'profile.prefs.notifyStale': 'Stale telemetry warning alert (>3.5s)',
+        'profile.prefs.notifyStaleHint': 'Raises a warning when incoming ESP32 packets pause beyond 3.5 seconds.',
+        'profile.local.title': 'Local Profile Data',
+        'profile.local.badge': 'This browser only',
+        'profile.local.desc': 'Profile details, appearance, language, and UI preferences are saved locally in this browser—not as a cloud server account.',
+        'profile.local.lastSavedLabel': 'Last saved:',
+        'profile.local.neverSaved': 'Not saved yet in this browser',
+        'profile.local.resetNote': 'Resetting local preferences will not delete backend server data, saved missions, or flight telemetry history.',
+        'profile.local.resetBtn': 'Reset Preferences',
+        'profile.local.resetConfirmText': 'Reset local profile name, avatar, theme, language, and UI preferences to defaults? Backend data and telemetry history will remain untouched.',
+        'profile.local.resetConfirmBtn': 'Confirm Reset',
+        'profile.local.resetDone': 'Local preferences reset to defaults.',
+        'profile.unsavedBadge': 'Unsaved changes',
+        'profile.unsavedWarningText': 'You have unsaved profile changes.',
+        'profile.discardCloseBtn': 'Discard & Close',
+        'profile.keepEditingBtn': 'Keep Editing',
+        'profile.saveFailed': 'Fix validation errors before saving.',
 
-            'status.offline': 'Offline',
-            'status.connected': 'Connected',
-            'status.liveHardware': 'Live Hardware',
-            'status.waitingTelemetry': 'Waiting for Telemetry',
-            'status.waitingData': 'Waiting for Data',
-            'status.stale': 'Stale',
-            'status.disconnected': 'Disconnected',
-            'status.noFix': 'No Fix',
-            'status.unverified': 'Unverified',
-            'status.invalid': 'Invalid',
-            'status.unavailable': 'Unavailable',
-            'status.notReported': 'Not Reported',
-            'status.cameraDisconnected': 'Not Connected',
-            'status.authRequired': 'Sign In Required',
-            'status.groundedDisarmed': 'Grounded / Disarmed',
-            'status.armed': 'Armed',
-            'status.disarmed': 'Disarmed',
-            'status.waiting': 'Waiting',
+        // Shared Map Card & Overlays
+        'map.title.satellite': 'Satellite Map',
+        'map.title.standard': 'Standard Map',
+        'map.missionSelect.aria': 'Select Operator Destination',
+        'map.missionSelect.title': 'Select Operator Target',
+        'map.noTargetSelected': 'No Target Selected',
+        'map.tempPinLabel': 'Temp Pin (Not Saved): {{name}}',
+        'map.tempMapPinLabel': 'Temp Map Pin (Not Saved): {{name}}',
+        'map.clearTarget': 'Clear Target',
+        'map.clearTargetTitle': 'Clear map target pin',
+        'map.setTarget': 'Set Target',
+        'map.setTargetTitle': 'Click on map to set operator delivery target',
+        'map.follow': 'Follow',
+        'map.followTitle': 'Keep map centered on live aircraft GPS',
+        'map.route': 'Route',
+        'map.routeTitle': 'Show/hide configured route',
+        'map.trail': 'Trail',
+        'map.trailTitle': 'Show/hide live GPS trail',
+        'map.geofence': 'Geofence',
+        'map.geofenceTitle': 'Show/hide configured geofence boundary',
+        'map.satellite': 'Satellite',
+        'map.satelliteTitle': 'Esri World Imagery Satellite',
+        'map.standard': 'Standard',
+        'map.standardTitleCarto': 'Standard Street Map (CARTO Positron)',
+        'map.standardTitleOsm': 'Standard Street Map (OpenStreetMap)',
+        'map.standardTitleOsmFallback': 'Standard Street Map (OpenStreetMap Fallback)',
+        'map.standardTitleEsriFallback': 'Standard Street Map (Esri Street Fallback)',
+        'map.center': 'Center',
+        'map.centerTitle': 'Center map on aircraft or configured home',
+        'map.zoomInTitle': 'Zoom In',
+        'map.zoomOutTitle': 'Zoom Out',
+        'map.tilesLoading': 'Loading map tiles...',
+        'map.tilesErrorDefault': 'Map tiles unavailable (check internet)',
+        'map.tilesErrorSatellite': 'Satellite map tiles unavailable (check internet)',
+        'map.tilesErrorStandard': 'Standard map tiles unavailable (check internet)',
+        'map.setTargetBanner': 'Click map to place operator delivery target (Esc to cancel)',
+        'map.hud.lat': 'Lat',
+        'map.hud.lng': 'Lng',
+        'map.hud.fix': 'Fix',
+        'map.hud.heading': 'Heading',
+        'map.hud.updated': 'Updated',
+        'map.hud.lastKnownPrefix': 'LAST KNOWN POSITION: {{lat}}',
+        'map.hud.fixSatsQual': '{{fix}} ({{sats}} sats · {{quality}})',
+        'map.hud.stale': 'Stale',
+        'map.hud.offline': 'Offline',
+        'map.hud.geofenceInside': 'Geofence: INSIDE ({{dist}} / {{radius}} m)',
+        'map.hud.geofenceOutside': 'Geofence: OUTSIDE ({{dist}} / {{radius}} m)',
+        'map.hud.geofenceUnavailable': 'Geofence: GPS Unavailable ({{radius}} m limit)',
+        'map.banner.needSetup': 'Waiting for connection setup in Settings',
+        'map.banner.waitingHw': 'Waiting for hardware data.',
+        'map.banner.disconnected': 'Device disconnected.',
+        'map.banner.disconnectedLastKnown': 'Device disconnected · Last known position ({{time}})',
+        'map.banner.staleLastKnown': 'Waiting for hardware data · Last known position ({{time}})',
+        'map.banner.gpsUnavailable': 'GPS signal unavailable.',
+        'map.banner.gpsUnavailableLastKnown': 'GPS signal unavailable · Showing last known position',
+        'map.banner.geofenceOutside': 'Outside geofence: {{dist}} m from {{home}} (limit {{radius}} m · Advisory only)',
+        'map.banner.gpsQualityWarn': '{{fix}} · {{quality}} GPS quality ({{sats}} sats)',
+        'map.geofenceTooltip': '{{home}} · Geofence {{radius}} m (Advisory)',
+        'map.operatorPin': 'Operator Pin ({{lat}}, {{lng}})',
+        'map.homeFallbackName': 'Operator Home',
+        'map.popup.live': 'Live Telemetry',
+        'map.popup.disconnected': 'Disconnected · Last Known',
+        'map.popup.stale': 'Stale · Last Known',
+        'map.popup.lastKnown': 'Last Known Position',
+        'map.popup.heading': 'Heading',
+        'map.popup.gnss': 'GNSS',
+        'map.popup.position': 'Position',
+        'map.popup.satsSuffix': '{{sats}} sats',
+        'map.tooltip.live': 'LIVE',
+        'map.tooltip.lastKnown': 'LAST KNOWN POSITION',
+        'map.tooltip.line': '{{id}} · Heading {{hdg}} · {{state}}',
 
-            'page.dashboard.title': 'Dashboard Overview',
-            'page.dashboard.subtitle': 'Live aircraft status, location, and subsystem readiness',
-            'page.gps.title': 'GPS Tracking',
-            'page.gps.subtitle': 'Live aircraft coordinates, signal quality, and geofence status',
-            'page.telemetry.title': 'Telemetry',
-            'page.telemetry.subtitle': 'Attitude, speed, power system measurements, and live trends',
-            'page.missions.title': 'Mission Control',
-            'page.missions.subtitle': 'Flight stage monitor, mission planning, and safety controls',
-            'page.hardware.title': 'Hardware Status',
-            'page.hardware.subtitle': 'Component health and sensor readiness from connected aircraft hardware',
-            'page.history.title': 'Flight History',
-            'page.history.subtitle': 'Completed flights recorded from confirmed aircraft takeoff and landing',
-            'page.alerts.title': 'Alerts',
-            'page.alerts.subtitle': 'Flight, power, and GNSS notifications requiring operator attention',
-            'page.settings.title': 'Settings',
-            'page.settings.subtitle': 'Backend connection, home geofence, battery pack configuration, and operator authentication',
+        // Dashboard Page
+        'dash.title': 'Dashboard Overview',
+        'dash.subtitle': 'Real-time hardware telemetry, live GNSS status, and subsystem monitoring',
+        'dash.kpi.flightStage': 'Flight Stage',
+        'dash.kpi.battery': 'Battery',
+        'dash.kpi.powerModule': 'Power Module',
+        'dash.kpi.altMsl': 'Altitude (MSL)',
+        'dash.kpi.groundSpeed': 'Ground Speed',
+        'dash.kpi.gpsVel': 'GPS Velocity',
+        'dash.kpi.gpsPos': 'GPS Position',
+        'dash.voltVerified': '{{v}} V · Verified',
+        'dash.voltUnverified': '{{v}} V · Battery State Unverified',
+        'dash.voltInvalid': 'Invalid Reading ({{v}} V)',
+        'dash.voltUnavailable': 'Voltage unavailable',
+        'dash.altAgl': 'AGL: {{alt}}',
+        'dash.altUnavailable': 'Altitude unavailable',
+        'dash.satsEmpty': 'Sats: N/A',
+        'dash.satsLine': '{{fix}} · {{sats}} sats{{hdop}} ({{quality}})',
+        'dash.openGpsTracking': 'Open GPS Tracking',
+        'dash.activeMission': 'Active Mission',
+        'dash.manageLink': 'Manage →',
+        'dash.status': 'Status',
+        'dash.details': 'Details',
+        'dash.payload': 'Payload',
+        'dash.progress': 'Progress',
+        'dash.noActiveMission': 'No active mission',
+        'dash.autoReadinessBlocked': 'Auto Readiness Blocked',
+        'dash.blockedReason': 'Blocked ({{reason}})',
+        'dash.blocker.invalidBatt': 'Invalid Battery',
+        'dash.blocker.unverifiedBatt': 'Battery Unverified',
+        'dash.blocker.noHeartbeat': 'No Heartbeat',
+        'dash.blocker.checkHw': 'Check Hardware',
+        'dash.telemetryOnlyExecDisabled': 'Telemetry Only (Execution Disabled)',
+        'dash.telemetryOnlyFlySky': 'Telemetry Only (FlySky FS-i6S)',
+        'dash.hardwareStatus': 'Hardware Status',
+        'dash.all8Link': 'All 8 →',
+        'dash.recentAlerts': 'Recent Alerts',
+        'dash.viewAllLink': 'View All →',
+        'dash.noActiveAlerts': 'No active alerts.',
+        'dash.resolvedHistorySingle': '1 resolved event in Alerts History',
+        'dash.resolvedHistoryPlural': '{{count}} resolved events in Alerts History',
 
-            'kpi.flightStage': 'Flight Stage',
-            'kpi.battery': 'Battery',
-            'kpi.battUnavailable': 'Voltage not verified',
-            'kpi.battVerified': 'Power verified',
-            'kpi.battUnverifiedSub': 'Pack voltage unverified',
-            'kpi.battInvalidSub': 'Invalid voltage reading',
-            'kpi.altitude': 'Altitude (MSL)',
-            'kpi.groundSpeed': 'Ground Speed',
-            'kpi.gpsVelocity': 'GNSS Velocity',
-            'kpi.gpsPosition': 'GPS Position',
+        // Flight Stages & Quality Labels
+        'stage.waitingPixhawk': 'Waiting for Pixhawk',
+        'stage.disconnected': 'Disconnected',
+        'stage.staleTelemetry': 'Stale Telemetry',
+        'stage.groundedDisarmed': 'Grounded / Disarmed',
+        'stage.armedStandby': 'Armed / Standby',
+        'stage.standby': 'Standby',
+        'stage.takeoff': 'Takeoff',
+        'stage.en_route': 'En Route',
+        'stage.drop_zone': 'Drop Zone / Hover',
+        'stage.delivering': 'Delivering Payload',
+        'stage.returning': 'Returning Home',
+        'stage.landed': 'Landed',
+        'gps.qual.good': 'Good',
+        'gps.qual.moderate': 'Moderate',
+        'gps.qual.poor': 'Poor',
+        'gps.qual.unavailable': 'Unavailable',
+        'gps.warn.poorNoFix': 'No GPS fix available ({{sats}} sats)',
+        'gps.warn.poorSats': 'Poor GPS lock ({{sats}} sats, need >=6 for navigation readiness)',
+        'gps.warn.poorHdop': 'High GPS dilution of precision (HDOP {{hdop}}, poor accuracy)',
+        'gps.warn.moderateHdop': 'Moderate GPS accuracy (HDOP {{hdop}}, recommend <=2.0)',
+        'gps.warn.stale': 'GPS telemetry stale — showing last known state only',
+        'gps.warn.disconnected': 'GPS link disconnected',
 
-            'dash.openGps': 'Open GPS Tracking',
-            'dash.activeMission': 'Active Mission',
-            'dash.manage': 'Manage',
-            'dash.hardwareStatus': 'Hardware Status',
-            'dash.viewAll': 'View all',
-            'dash.recentAlerts': 'Recent Alerts',
-            'dash.noActiveMission': 'No active mission',
-            'dash.noActiveAlerts': 'No active alerts.',
+        // GPS Tracking Page
+        'gps.title': 'Live GPS Tracking',
+        'gps.subtitle': 'Real-time GNSS fix status, position quality diagnostics, and operator-configured waypoints',
+        'gps.card.lat': 'Latitude',
+        'gps.card.latSub': 'WGS84 North',
+        'gps.card.lng': 'Longitude',
+        'gps.card.lngSub': 'WGS84 East',
+        'gps.card.fix': 'GPS Fix',
+        'gps.card.sats': 'Satellites',
+        'gps.card.alt': 'Altitude',
+        'gps.card.hdg': 'Heading',
+        'gps.card.compassNa': 'Compass N/A',
+        'gps.card.bearing': 'Bearing {{compass}}',
+        'gps.card.spd': 'Ground Speed',
+        'gps.geofenceAdvisory': 'Advisory: Aircraft {{dist}} m from {{home}} (outside {{radius}} m visual geofence by {{excess}} m). Ground-station alert only.',
 
-            'map.satelliteTitle': 'Satellite Map',
-            'map.standardTitle': 'Standard Map',
-            'map.noTarget': 'No Target Selected',
-            'map.clearTarget': 'Clear Target',
-            'map.setTarget': 'Set Target',
-            'map.clickTarget': 'Click Map to Set',
-            'map.follow': 'Follow',
-            'map.following': 'Following',
-            'map.route': 'Route',
-            'map.trail': 'Trail',
-            'map.geofence': 'Geofence',
-            'map.satellite': 'Satellite',
-            'map.standard': 'Standard',
-            'map.center': 'Center',
-            'map.lat': 'Lat',
-            'map.lng': 'Lng',
-            'map.fix': 'Fix',
-            'map.geofenceShort': 'Geofence',
-            'map.heading': 'Heading',
-            'map.updated': 'Updated',
-            'map.waitingGps': 'Waiting for live GPS position.',
-            'map.waitingHomeConfigured': 'Home geofence configured ({radius}). Waiting for live GPS position.',
-            'map.showingLastKnown': 'Showing last known aircraft position ({status}).',
-            'map.liveUpdating': 'Live GPS position updating ({fix}).',
-            'map.stdFallbackOsm': 'Switched Standard map to OpenStreetMap fallback tiles.',
+        // Telemetry Page
+        'tel.title': 'Drone Telemetry',
+        'tel.subtitle': 'MAVLink attitude, barometric altitude, power pack metrics, and reported ESC outputs',
+        'tel.card.flightData': 'Flight Data',
+        'tel.card.battery': 'Battery',
+        'tel.card.motors': 'Motors',
+        'tel.agl': 'Altitude AGL',
+        'tel.msl': 'Altitude MSL',
+        'tel.gspd': 'Ground Speed',
+        'tel.vspd': 'Vertical Speed',
+        'tel.hdg': 'Heading',
+        'tel.mode': 'Flight Mode',
+        'tel.roll': 'Roll',
+        'tel.pitch': 'Pitch',
+        'tel.yaw': 'Yaw',
+        'tel.waitingAlt': 'Waiting for altitude telemetry.',
+        'tel.altLine': 'Altitude: {{msl}} MSL · {{agl}} AGL',
+        'tel.battPct': 'Battery Percentage',
+        'tel.voltage': 'Voltage',
+        'tel.current': 'Current',
+        'tel.remCap': 'Remaining Capacity',
+        'tel.estTime': 'Est. Flight Time',
+        'tel.voltVerified': '{{v}} V · Verified ({{time}})',
+        'tel.voltUnverified': '{{v}} V · Battery State Unverified ({{time}})',
+        'tel.voltInvalid': 'Invalid Reading ({{v}} V · {{time}})',
+        'tel.motorLabel': 'Motor {{n}}',
+        'tel.rpmNa': 'RPM Not Available — ESC Telemetry Not Connected',
+        'tel.hist.alt': 'Altitude History',
+        'tel.hist.spd': 'Ground Speed History',
+        'tel.hist.volt': 'Battery Voltage History',
+        'tel.hist.waiting': 'Waiting for samples',
 
-            'geofence.off': 'Not Set',
-            'geofence.hidden': 'Hidden',
-            'geofence.homeOnly': 'Home Set ({lat}, {lng})',
-            'geofence.armedRadius': 'Active ({radius})',
-            'geofence.insideBanner': 'Inside Geofence · {dist} from Home (Limit {limit})',
-            'geofence.outsideBanner': 'Outside Geofence Advisory · {dist} from Home (Exceeds {limit})',
-            'geofence.gpsNotSetBanner': 'Home geofence radius {limit} active at {home}. Waiting for aircraft GPS.',
-            'geofence.validNeedBothCoords': 'Enter both Home Latitude and Home Longitude to set Home.',
-            'geofence.validNeedHomeForFence': 'Valid Home Latitude and Longitude are required when Geofence Radius is set.',
-            'geofence.validInvalidLat': 'Home Latitude must be a number between -90 and 90.',
-            'geofence.validInvalidLng': 'Home Longitude must be a number between -180 and 180.',
-            'geofence.validInvalidRadius': 'Geofence Radius must be between 10 m and 50,000 m.',
-            'geofence.clearedMsg': 'Home geofence cleared.',
+        // Mission Control Page
+        'mis.title': 'Mission Control',
+        'mis.subtitle': 'Operator mission configurations, Pixhawk flight stage status, and telemetry-only safety lock',
+        'mis.stageSeq': 'Flight Stage Sequence',
+        'mis.manualHint': 'Manual Flight Control — Use FlySky FS-i6S (Commands Disabled)',
+        'mis.cmd.start': 'Start (Locked)',
+        'mis.cmd.pause': 'Pause (Locked)',
+        'mis.cmd.rth': 'RTL (Locked)',
+        'mis.cmd.estop': 'Brake (Locked)',
+        'mis.cmd.reset': 'Reset (Locked)',
+        'mis.cmd.servo': 'Servo (Locked)',
+        'mis.cmd.disabledTitle': 'Manual Flight Control — Use FlySky FS-i6S (Disabled in telemetry-only bridge v1.0)',
+        'mis.cmd.bannerIdle': 'Manual Flight Control — Use FlySky FS-i6S (Telemetry-only mode: RTL, takeoff, brake & servo commands disabled in browser v1.0){{ready}}.',
+        'mis.cmd.blockedSuffix': ' · Autonomous Readiness Blocked ({{reasons}})',
+        'mis.selectedHeading': 'Selected Mission Config & Waypoints',
+        'mis.missionStatusLabel': 'Mission / Status',
+        'mis.destinationLabel': 'Destination',
+        'mis.payloadStatusLabel': 'Payload Status',
+        'mis.executionStateLabel': 'Execution State',
+        'mis.waypointsLabel': 'Waypoints',
+        'mis.codeSavedOnly': '{{id}} · {{status}} (Config Only · Not Autopilot Active)',
+        'mis.codeNoSavedPixhawk': 'No saved mission · Pixhawk: {{stage}} ({{mode}})',
+        'mis.payloadServo': 'Physical Servo: {{status}}',
+        'mis.payloadServoWithCfg': 'Physical Servo: {{status}} (Config Payload: {{cfg}})',
+        'mis.execFlySky': 'Telemetry Only (FlySky FS-i6S Manual Control)',
+        'mis.execBlocked': 'Autonomous Readiness Blocked',
+        'mis.noWaypoints': 'No saved waypoints configured.',
+        'mis.tempPinUnsavedHint': ' Temporary map pin ({{lat}}, {{lng}}) is not saved as a mission yet.',
+        'mis.createHeading': 'Create / Edit Mission Configuration',
+        'mis.input.titlePh': 'Mission title',
+        'mis.input.destPh': 'Destination label',
+        'mis.input.latPh': 'Target Latitude (-90 to 90)',
+        'mis.input.lngPh': 'Target Longitude (-180 to 180)',
+        'mis.input.payloadPh': 'Payload description',
+        'mis.priority.urgent': 'Urgent',
+        'mis.priority.critical': 'Critical',
+        'mis.priority.routine': 'Routine',
+        'mis.saveBtn': 'Save Mission Config',
+        'mis.saveEditBtn': 'Save {{id}}',
+        'mis.usePinBtn': 'Use Map Pin Coords',
+        'mis.cancelEditBtn': 'Cancel Edit',
+        'mis.queueLabel': 'Mission Queue',
+        'mis.noMissions': 'No missions available.',
+        'mis.status.savedConfig': 'Saved Config',
+        'mis.status.pending': 'Pending',
+        'mis.status.cancelled': 'Cancelled',
+        'mis.formErrCoords': 'Enter valid latitude (-90 to 90) and longitude (-180 to 180).',
+        'mis.formErrUpdate': 'Failed to update mission (check backend & MongoDB status).',
+        'mis.formErrSave': 'Failed to save mission.',
+        'mis.confirmDelete': 'Delete/cancel mission configuration {{id}}?',
+        'mis.eventTimeline': 'Event Timeline',
+        'mis.noLogs': 'No mission events recorded.',
 
-            'gps.latitude': 'Latitude',
-            'gps.longitude': 'Longitude',
-            'gps.altMsl': 'Altitude (MSL)',
-            'gps.altAgl': 'Altitude (AGL)',
-            'gps.fixSats': 'Fix & Satellites',
-            'gps.quality': 'Signal Quality',
-            'gps.geofenceNotSet': 'Home point and geofence not configured. Configure them in Settings.',
-            'gps.qualGood': 'Good',
-            'gps.qualModerate': 'Moderate',
-            'gps.qualPoor': 'Poor',
-            'gps.qualUnavailable': 'Unavailable',
-            'gps.bannerWait': 'Waiting for live GNSS receiver status.',
-            'gps.bannerStale': 'GNSS status is stale ({sats} sats). Last fix: {fix}.',
-            'gps.bannerPoor': 'Poor GPS quality ({sats} sats, HDOP {hdop}). Wait for clearer sky before flight.',
-            'gps.bannerModerate': 'Moderate GPS quality ({sats} sats, HDOP {hdop}).',
-            'gps.bannerGood': 'Good GNSS lock ({fix}, {sats} sats, HDOP {hdop}).',
-            'gps.bannerNoFix': 'No GNSS fix ({sats} sats visible). Searching for satellites.',
+        // Hardware Status Page
+        'hw.title': 'Hardware Status',
+        'hw.subtitle': 'Component health and sensor readiness of connected aircraft hardware',
+        'hw.name.bridge': 'ESP32 DevKit V1 Telemetry Bridge',
+        'hw.name.pixhawk': 'Pixhawk 2.4.8 Flight Controller',
+        'hw.name.gps': 'u-blox NEO-M8N GPS + Compass',
+        'hw.name.battery': 'Battery & Power Module',
+        'hw.name.rc': 'FlySky FS-i6S Transmitter',
+        'hw.name.esc': 'ESC & Motors (M1–M4)',
+        'hw.name.camera': 'AI Thinker ESP32-CAM',
+        'hw.name.servo': 'SG90 Payload Release Servo',
+        'hw.desc.bridge.connRssi': 'Telemetry bridge online (Wi-Fi {{rssi}} dBm).',
+        'hw.desc.bridge.conn': 'Receiving telemetry link from aircraft.',
+        'hw.desc.bridge.unavail': 'Device connection status unavailable.',
+        'hw.desc.bridge.off': 'Telemetry bridge is offline.',
+        'hw.desc.pixhawk.conn': 'Flight mode {{mode}}{{arm}}.',
+        'hw.desc.pixhawk.wait': 'Waiting for flight controller telemetry.',
+        'hw.desc.pixhawk.stale': 'Flight controller telemetry paused.',
+        'hw.desc.pixhawk.off': 'Flight controller not connected.',
+        'hw.desc.gps.connSats': '{{fix}} · {{sats}} sats{{hdop}}.',
+        'hw.desc.gps.conn': 'Receiving live GPS position.',
+        'hw.desc.gps.noFixSats': 'Searching for satellite lock ({{sats}} visible).',
+        'hw.desc.gps.noFix': 'Waiting for satellite lock.',
+        'hw.desc.gps.wait': 'Waiting for GPS telemetry.',
+        'hw.desc.gps.stale': 'GPS telemetry paused.',
+        'hw.desc.gps.off': 'GPS receiver not connected.',
+        'hw.desc.batt.connActive': 'Power telemetry active.',
+        'hw.desc.batt.unverifiedLabel': 'Voltage unverified',
+        'hw.desc.batt.invalid': 'Invalid voltage reading ({{raw}} V).',
+        'hw.desc.batt.unavailPct': 'Charge {{pct}}% · Voltage unavailable.',
+        'hw.desc.batt.unavail': 'Battery telemetry unavailable.',
+        'hw.desc.batt.wait': 'Waiting for battery telemetry.',
+        'hw.desc.batt.stale': 'Battery telemetry paused.',
+        'hw.desc.batt.off': 'Power module not connected.',
+        'hw.desc.rc.connRssi': 'Radio link active ({{rssi}} dBm).',
+        'hw.desc.rc.conn': 'Radio control link active.',
+        'hw.desc.rc.unavail': 'Radio signal telemetry unavailable.',
+        'hw.desc.rc.stale': 'Radio link updates paused.',
+        'hw.desc.rc.off': 'Transmitter link not connected.',
+        'hw.desc.esc.connRpm': 'Motor telemetry active ({{rpm}} RPM avg).',
+        'hw.desc.esc.conn': 'Motor telemetry active.',
+        'hw.desc.esc.unavail': 'Motor telemetry unavailable.',
+        'hw.desc.esc.stale': 'Motor telemetry paused.',
+        'hw.desc.esc.off': 'ESC telemetry not connected.',
+        'hw.desc.camera.unavail': 'Camera stream unavailable.',
+        'hw.desc.servo.conn': 'Payload status: {{status}}.',
+        'hw.desc.servo.pwmOnly': 'Servo active; release status not reported.',
+        'hw.desc.servo.notReported': 'Payload release status not reported.',
+        'hw.desc.servo.stale': 'Payload status updates paused.',
+        'hw.desc.servo.off': 'Payload servo not connected.',
+        'hw.warn.socketDown': 'Ground station connection unavailable.',
+        'hw.warn.weakWifi': 'Weak Wi-Fi signal',
+        'hw.warn.hbTimeout': 'Flight controller heartbeat timed out.',
 
-            'tel.flightData': 'Flight Data',
-            'tel.verticalSpeed': 'Vertical Speed',
-            'tel.flightMode': 'Flight Mode',
-            'tel.roll': 'Roll Angle',
-            'tel.pitch': 'Pitch Angle',
-            'tel.yaw': 'Yaw Angle',
-            'tel.powerSystem': 'Power System',
-            'tel.charge': 'Charge',
-            'tel.voltage': 'Voltage',
-            'tel.current': 'Current',
-            'tel.motors': 'Propulsion',
-            'tel.altTrend': 'Altitude Trend',
-            'tel.speedTrend': 'Speed Trend',
-            'tel.voltTrend': 'Voltage Trend',
-            'tel.altSummaryWait': 'Altitude readings update here when telemetry is active.',
-            'tel.altSummaryLive': 'Mean Sea Level: {msl} · Above Ground Level: {agl}',
+        // Flight History Page
+        'hist.title': 'Flight History',
+        'hist.subtitle': 'Confirmed hardware flight sessions archived via backend & MongoDB Atlas',
+        'hist.searchPh': 'Search Flight ID, Mission, Destination...',
+        'hist.filter.all': 'All Recorded Flights',
+        'hist.filter.local': 'Local Browser Storage',
+        'hist.filter.confirmed': 'Confirmed Landings',
+        'hist.col.id': 'Flight ID',
+        'hist.col.window': 'Window',
+        'hist.col.duration': 'Duration',
+        'hist.col.maxAlt': 'Max Alt',
+        'hist.col.maxSpd': 'Max Speed',
+        'hist.col.outcome': 'Outcome & Source',
+        'hist.col.details': 'Details',
+        'hist.empty': 'No flight records.',
+        'hist.detDestLabel': 'Destination & Source:',
+        'hist.detRouteLabel': 'Route:',
+        'hist.detSummaryLabel': 'Summary:',
+        'hist.detMissionId': '{{id}} · Mission: {{mission}}',
+        'hist.noWaypoints': 'No route waypoints associated',
+        'hist.summaryLine': 'Window: {{start}} – {{end}} · Max Alt: {{alt}} · Max Speed: {{spd}} · Min Volt: {{volt}} V · Trail Pts: {{pts}}',
+        'hist.outcome.rtl': 'Confirmed RTL & Disarm',
+        'hist.outcome.land': 'Confirmed Landing / Disarm',
 
-            'units.metric': 'Metric (m, m/s)',
-            'units.imperial': 'Imperial (ft, mph)',
+        // Alerts Page
+        'alerts.title': 'Alerts & Notifications',
+        'alerts.subtitle': 'Genuine telemetry events, link state changes, and battery warnings',
+        'alerts.filter.all': 'All Alerts',
+        'alerts.filter.unread': 'Unread',
+        'alerts.filter.critical': 'Critical',
+        'alerts.filter.warnings': 'Warnings',
+        'alerts.filter.resolved': 'Resolved',
+        'alerts.markAllRead': 'Mark All as Read',
+        'alerts.markRead': 'Mark Read',
+        'alerts.empty': 'No active alerts.',
+        'alerts.emptyFiltered': 'No alerts match this filter.',
+        'alerts.group.critical': 'Critical',
+        'alerts.group.warnings': 'Warnings',
+        'alerts.group.info': 'Information',
+        'alerts.group.resolved': 'Resolved / Historical',
+        'alerts.level.critical': 'Critical',
+        'alerts.level.warning': 'Warning',
+        'alerts.level.info': 'Info',
+        'alerts.statusResolved': 'Resolved {{time}}',
+        'alerts.metaLine': 'ID: {{id}} · Time: {{time}}{{resolved}} · Severity: {{sev}} · Hardware: {{hw}} · Mission: {{mis}}',
+        'alerts.metaResolvedPart': ' · Resolved: {{time}}',
+        'alert.title.geofence_outside': 'Aircraft Outside Geofence Boundary',
+        'alert.title.poor_gps_quality': 'Poor GPS Position Quality',
+        'alert.title.gps_fix_lost': 'GPS Fix Lost',
+        'alert.title.telemetry_stale': 'Telemetry Stale',
+        'alert.title.low_battery': 'Low Battery (<20%)',
+        'alert.title.pixhawk_heartbeat_lost': 'Pixhawk Heartbeat Timed Out',
+        'alert.title.armed': 'Aircraft Armed',
+        'alert.title.disarmed': 'Aircraft Disarmed',
+        'alert.title.flight_recorded': 'Flight Session Recorded',
 
-            'missions.newMission': 'New Mission',
-            'missions.safetyNotice': 'Telemetry-only ground station mode: Mission planning saves routes on the map, while flight controls remain locked. Use the FlySky FS-i6S transmitter for manual control.',
-            'missions.createTitle': 'Create Mission Plan',
-            'missions.editTitle': 'Edit Mission Plan',
-            'missions.formTitle': 'Mission Title',
-            'missions.formDest': 'Destination',
-            'missions.formPayload': 'Payload Name',
-            'missions.formLat': 'Destination Latitude',
-            'missions.formLng': 'Destination Longitude',
-            'missions.formPriority': 'Priority',
-            'missions.savePlan': 'Save Mission Plan',
-            'missions.updatePlan': 'Update Mission Plan',
-            'missions.flightStage': 'Flight Stage',
-            'missions.startDisabled': 'Start (Disabled)',
-            'missions.holdDisabled': 'Hold (Disabled)',
-            'missions.abortDisabled': 'Abort (Disabled)',
-            'missions.rtlDisabled': 'RTL (Disabled)',
-            'missions.selectedPlan': 'Selected Mission',
-            'missions.showRoute': 'Show Route on Map',
-            'missions.savedPlans': 'Saved Mission Plans',
-            'missions.eventLog': 'Activity Log',
-            'missions.noPlans': 'No saved missions yet. Click "+ New Mission" or click the map with Set Target.',
-            'missions.noLogs': 'No activity recorded yet.',
-            'missions.edit': 'Edit',
-            'missions.delete': 'Delete',
-            'missions.loadRoute': 'Show Route',
-            'missions.stagePrelaunch': 'Pre-launch',
-            'missions.stageTakeoff': 'Takeoff',
-            'missions.stageEnroute': 'En Route',
-            'missions.stageArrived': 'Arrived',
-            'missions.stageDelivery': 'Delivery / Hover',
-            'missions.stageReturning': 'Returning (RTL)',
-            'missions.stageLanded': 'Landed / Disarmed',
+        // Settings Page
+        'set.title': 'Settings',
+        'set.subtitle': 'Configure aircraft identity, cloud backend API & Socket.IO endpoints, optional home/geofence coordinates, and notifications',
+        'set.sec1.title': 'Drone & Operator Home Configuration',
+        'set.droneName': 'Drone Name',
+        'set.droneId': 'Drone ID',
+        'set.battCells': 'Battery Pack Cells',
+        'set.battCells.none': 'Unconfigured (≥6.0 V multi-cell)',
+        'set.homeName': 'Home Label',
+        'set.homeLat': 'Home Latitude',
+        'set.homeLng': 'Home Longitude',
+        'set.geofenceM': 'Geofence Radius (m)',
+        'set.geofenceCaption': 'Visual ground-station geofence only (10–50,000 m around Home). Does not configure ArduPilot hardware fence or send flight commands.',
+        'set.sec2.title': 'Backend & Hardware Connection Diagnostics',
+        'set.diag.rest': 'REST API State',
+        'set.diag.sio': 'Socket.IO State',
+        'set.diag.ws': 'ESP32 Device WebSocket',
+        'set.diag.rssi': 'ESP32 Wi-Fi RSSI',
+        'set.diag.pktCount': 'Packet Count',
+        'set.diag.pktUnit': '{{count}} packets',
+        'set.diag.lastRx': 'Last Received Packet',
+        'set.diag.never': 'Never',
+        'set.diag.db': 'MongoDB State',
+        'set.diag.dbConnected': 'MongoDB: connected',
+        'set.diag.lastErr': 'Last Connection Error',
+        'set.diag.none': 'None',
+        'set.diag.source': 'Telemetry Source',
+        'set.diag.restConnected': 'Connected ({{host}})',
+        'set.diag.restConfigured': 'Configured ({{host}})',
+        'set.diag.restAuthReq': 'Auth Required ({{host}})',
+        'set.apiUrl': 'Backend REST API Base URL',
+        'set.wsUrl': 'Backend Socket.IO URL',
+        'set.testBtn': 'Test',
+        'set.testingBtn': 'Testing...',
+        'set.testingMsg': 'Testing backend REST & Socket.IO connectivity...',
+        'set.testConnected': 'Connected: {{msg}}',
+        'set.testFailed': 'Failed: {{msg}}',
+        'set.opToken': 'Operator Access Token',
+        'set.opTokenPh': 'Enter backend OPERATOR_TOKEN to authenticate session (never saved to source or localStorage)',
+        'set.auth.signedIn': 'Authenticated (Session active)',
+        'set.auth.required': 'Sign-in required (401)',
+        'set.auth.notSignedIn': 'Not signed in',
+        'set.auth.signInBtn': 'Sign In',
+        'set.auth.signingInBtn': 'Signing in...',
+        'set.auth.signOutBtn': 'Sign Out',
+        'set.auth.verifying': 'Verifying operator credentials...',
+        'set.auth.active': 'Session active.',
+        'set.auth.activeExpires': 'Session active (expires {{time}}).',
+        'set.auth.failed': 'Operator authentication failed.',
+        'set.auth.signedOut': 'Signed out. Operator session cleared.',
+        'set.sec3.title': 'Display Preferences',
+        'set.units': 'Units',
+        'set.units.metric': 'Metric (m, m/s)',
+        'set.units.imperial': 'Imperial (ft, mph)',
+        'set.defaultMap': 'Default Map Layer',
+        'set.defaultMap.sat': 'Satellite (Esri)',
+        'set.defaultMap.std': 'Standard',
+        'set.pollMs': 'REST Poll Interval (ms)',
+        'set.followAuto': 'Follow aircraft automatically when live GPS fix is active',
+        'set.sec4.title': 'Notifications',
+        'set.notifyBatt': 'Critical alert on low battery (<20%)',
+        'set.notifyStale': 'Warning alert on stale telemetry (>3.5s)',
+        'set.sec5.title': 'About',
+        'set.about.app': 'Application',
+        'set.about.fc': 'Flight Controller',
+        'set.about.link': 'Wireless Link',
+        'set.resetBtn': 'Reset Defaults',
+        'set.saveBtn': 'Save Settings',
+        'set.confirmReset': 'Reset all operator settings to production defaults?',
+        'set.resetDone': 'Settings reset to defaults.',
+        'set.savedApplied': 'Settings saved and applied.',
+        'set.savedAuthed': 'Settings saved and operator session authenticated.',
+        'set.savedAuthFailed': 'Settings saved, but sign-in failed: {{err}}',
+        'set.err.apiUrl': 'Invalid Backend API URL (must start with https:// or http://).',
+        'set.err.wsUrl': 'Invalid Socket.IO URL (must start with https:// or http://).',
+        'set.err.latLngPair': 'Home Latitude and Home Longitude must be entered together.',
+        'set.err.latRange': 'Home Latitude must be a valid number between -90 and 90.',
+        'set.err.lngRange': 'Home Longitude must be a valid number between -180 and 180.',
+        'set.err.geoRange': 'Geofence Radius must be between 10 and 50,000 metres.',
+        'set.err.geoNeedHome': 'Cannot enable Geofence Radius without valid Home Latitude and Home Longitude.',
 
-            'history.exportCsv': 'Export CSV',
-            'history.searchPlaceholder': 'Search flight ID, mission, or destination...',
-            'history.allOutcomes': 'All Outcomes',
-            'history.colId': 'Flight ID',
-            'history.colTime': 'Flight Window',
-            'history.colDuration': 'Duration',
-            'history.colMaxAlt': 'Max Altitude',
-            'history.colMaxSpeed': 'Max Speed',
-            'history.colOutcome': 'Outcome',
-            'history.colAction': 'Details',
-            'history.empty': 'No flight records yet.',
-            'history.details': 'Details',
-            'history.noWaypoints': 'No route waypoints associated.',
-
-            'alerts.all': 'All',
-            'alerts.critical': 'Critical',
-            'alerts.warning': 'Warning',
-            'alerts.info': 'Info',
-            'alerts.resolved': 'Resolved',
-            'alerts.unreadBadge': '{count} Unread',
-            'alerts.activeSection': 'Active Alerts',
-            'alerts.resolvedSection': 'Resolved Alerts',
-            'alerts.noneSelected': 'No Alert Selected',
-            'alerts.selectHint': 'Click an alert card to inspect details.',
-            'alerts.relatedHardware': 'Hardware:',
-            'alerts.relatedMission': 'Mission:',
-            'alerts.markRead': 'Mark Read',
-            'alerts.resolve': 'Resolve Alert',
-            'alerts.noneActive': 'No active alerts in this category.',
-            'alerts.noneResolved': 'No resolved alerts yet.',
-            'alerts.statusResolved': 'Resolved',
-
-            'settings.backendAircraft': 'Aircraft & Server Connection',
-            'settings.droneName': 'Aircraft Name',
-            'settings.droneId': 'Device ID',
-            'settings.apiUrl': 'Backend REST API URL',
-            'settings.socketUrl': 'Backend Socket.IO URL',
-            'settings.homeGeofence': 'Home Point & Geofence',
-            'settings.homeName': 'Home Location Name',
-            'settings.geofenceRadius': 'Geofence Radius (m)',
-            'settings.geofenceHelp': 'Range 10–50,000 m. Requires both Home coordinates.',
-            'settings.homeLat': 'Home Latitude',
-            'settings.homeLng': 'Home Longitude',
-            'settings.useDroneGps': 'Use Current Drone GPS',
-            'settings.clearGeofence': 'Clear Geofence',
-            'settings.displaySafety': 'Display, Battery Pack & Notifications',
-            'settings.unitsLabel': 'Measurement Units',
-            'settings.defaultMapLayer': 'Default Map Layer',
-            'settings.refreshMs': 'UI Refresh Interval (ms)',
-            'settings.battCells': 'Battery Pack Cell Count',
-            'settings.battCellsHelp': 'Set only if pack size is verified on the aircraft.',
-            'settings.followDefault': 'Follow aircraft by default',
-            'settings.lowBattAlert': 'Alert on low battery (<20%)',
-            'settings.staleAlert': 'Alert on stale telemetry',
-            'settings.testConn': 'Test Connection',
-            'settings.resetDefaults': 'Reset Defaults',
-            'settings.saveSettings': 'Save Settings',
-            'settings.operatorAuth': 'Operator Authentication',
-            'settings.authHelp': 'Enter your operator access token to unlock live telemetry streams and database actions.',
-            'settings.signIn': 'Sign In',
-            'settings.signOut': 'Sign Out',
-            'settings.signedInBadge': 'Session Active',
-            'settings.signedOutBadge': 'Not Signed In',
-            'settings.diagnostics': 'System Connection Diagnostics',
-            'settings.diagnosticsDesc': 'Backend transport, Socket.IO, ESP32 WebSocket, packet rate, and database health.',
-            'settings.savedMsg': 'Settings saved.',
-            'settings.resetMsg': 'Default configuration restored.',
-
-            'diag.backendHost': 'Backend Host',
-            'diag.socketStatus': 'Browser Socket.IO',
-            'diag.deviceWs': 'Device WebSocket',
-            'diag.lastPacket': 'Last Telemetry Packet',
-            'diag.packetRate': 'Incoming Rate',
-            'diag.dbStatus': 'MongoDB Atlas',
-
-            'rtlModal.title': 'Telemetry-Only Mode Active',
-            'rtlModal.body': 'Browser flight commands are disabled for safety. Use the FlySky FS-i6S transmitter to trigger Return to Launch.',
-            'rtlModal.goMissions': 'Open Mission Control',
-
-            'profile.openTooltip': 'Operator Profile & Preferences',
-            'profile.title': 'Operator Profile & Preferences',
-            'profile.deviceNote': 'Preferences are saved locally on this device.',
-            'profile.nameLabel': 'Display Name',
-            'profile.initialsLabel': 'Avatar Initials',
-            'profile.roleLabel': 'Role Title',
-            'profile.themeLabel': 'Theme',
-            'profile.themeLight': 'Light',
-            'profile.themeDark': 'Dark',
-            'profile.themeSystem': 'System',
-            'profile.languageLabel': 'Language',
-            'profile.densityLabel': 'Interface Density',
-            'profile.densityComfortable': 'Comfortable',
-            'profile.densityCompact': 'Compact',
-            'profile.save': 'Save Profile',
-            'profile.saved': 'Profile saved on this device.',
-
-            'hw.updatedAt': 'Updated {time}',
-            'hw.bridgeOff': 'Aircraft telemetry bridge is offline.',
-            'hw.bridgeOn': 'Bridge online and forwarding telemetry.',
-            'hw.bridgeWeakWifi': 'Weak aircraft Wi-Fi signal ({rssi} dBm).',
-            'hw.fcActive': 'Flight controller active in {mode} mode ({arm}).',
-            'hw.fcWaiting': 'Waiting for flight controller heartbeat.',
-            'hw.fcTimeout': 'Flight controller heartbeat timed out.',
-            'hw.gpsGood': '{fix} · {sats} sats · HDOP {hdop}',
-            'hw.gpsWait': 'Waiting for GNSS coordinates.',
-            'hw.gpsWarnWeak': 'GNSS lock lost or weak signal.',
-            'hw.battOk': '{volt} · {pct} · {curr}',
-            'hw.battNoData': 'Battery readings not yet received.',
-            'hw.rcConnected': 'Radio control link active ({rssi} dBm).',
-            'hw.rcUnavailable': 'Radio link signal strength not reported.',
-            'hw.escActive': 'Propulsion telemetry active ({rpm} RPM avg).',
-            'hw.escUnavailable': 'ESC RPM feedback not connected.',
-            'hw.camDisconnected': 'Camera module is not connected to this link.',
-            'hw.servoNotReported': 'Payload release switch feedback not reported.',
-            'hw.servoPwmOnly': 'Servo pulse active; physical release sensor not installed.',
-            'hw.servoConfirmed': 'Payload release status: {status}.',
-            'hw.warnLinkDown': 'Ground station link disconnected',
-            'hw.warnBridgeOffline': 'Aircraft telemetry link offline',
-            'hw.warnFcTimeout': 'Flight controller heartbeat timed out',
-            'hw.warnGpsNoFix': 'Waiting for 2D/3D GNSS fix',
-            'hw.warnGpsTimeout': 'GNSS signal updates timed out',
-            'hw.warnLowBatt': 'Low battery warning (<20%)',
-            'hw.warnWeakRc': 'Weak radio signal',
-
-            'common.status': 'Status',
-            'common.destination': 'Destination',
-            'common.payload': 'Payload',
-            'common.mode': 'Mode',
-            'common.coordinates': 'Coordinates',
-            'common.distance': 'Distance',
-            'common.cancel': 'Cancel',
-            'common.close': 'Close'
-        },
-        hi: {
-            'nav.dashboard': 'डैशबोर्ड',
-            'nav.gps': 'GPS ट्रैकिंग',
-            'nav.telemetry': 'टेलीमेट्री',
-            'nav.missions': 'मिशन नियंत्रण',
-            'nav.hardware': 'हार्डवेयर स्थिति',
-            'nav.history': 'उड़ान इतिहास',
-            'nav.alerts': 'अलर्ट',
-            'nav.settings': 'सेटिंग्स',
-
-            'header.emergencyRtl': 'आपातकालीन RTL',
-            'header.rtlShort': 'RTL',
-            'auth.banner': 'लाइव टेलीमेट्री और रिकॉर्ड देखने के लिए सेटिंग्स पेज पर साइन इन करें।',
-            'auth.openSettings': 'सेटिंग्स खोलें',
-
-            'status.offline': 'ऑफ़लाइन',
-            'status.connected': 'कनेक्टेड',
-            'status.liveHardware': 'लाइव हार्डवेयर',
-            'status.waitingTelemetry': 'टेलीमेट्री की प्रतीक्षा',
-            'status.waitingData': 'डेटा की प्रतीक्षा',
-            'status.stale': 'रुका हुआ',
-            'status.disconnected': 'डिसकनेक्टेड',
-            'status.noFix': 'कोई सिग्नल नहीं',
-            'status.unverified': 'असत्यापित',
-            'status.invalid': 'अमान्य',
-            'status.unavailable': 'अनुपलब्ध',
-            'status.notReported': 'रिपोर्ट नहीं',
-            'status.cameraDisconnected': 'कनेक्ट नहीं है',
-            'status.authRequired': 'साइन इन आवश्यक',
-            'status.groundedDisarmed': 'ज़मीन पर / डिसआर्म्ड',
-            'status.armed': 'आर्म्ड',
-            'status.disarmed': 'डिसआर्म्ड',
-            'status.waiting': 'प्रतीक्षारत',
-
-            'page.dashboard.title': 'डैशबोर्ड सारांश',
-            'page.dashboard.subtitle': 'विमान की लाइव स्थिति, लोकेशन और सिस्टम तैयार स्थिति',
-            'page.gps.title': 'GPS ट्रैकिंग',
-            'page.gps.subtitle': 'लाइव विमान निर्देशांक, सिग्नल गुणवत्ता और जियोफेंस स्थिति',
-            'page.telemetry.title': 'टेलीमेट्री',
-            'page.telemetry.subtitle': 'झुकाव, गति, बैटरी पावर और लाइव ग्राफ',
-            'page.missions.title': 'मिशन नियंत्रण',
-            'page.missions.subtitle': 'उड़ान चरण, मिशन योजना और सुरक्षा नियंत्रण',
-            'page.hardware.title': 'हार्डवेयर स्थिति',
-            'page.hardware.subtitle': 'विमान के सभी उपकरणों और सेंसर की वास्तविक स्थिति',
-            'page.history.title': 'उड़ान इतिहास',
-            'page.history.subtitle': 'पुष्ट उड़ानों और लैंडिंग का रिकॉर्ड',
-            'page.alerts.title': 'अलर्ट',
-            'page.alerts.subtitle': 'उड़ान, बैटरी और GPS से जुड़ी महत्वपूर्ण सूचनाएं',
-            'page.settings.title': 'सेटिंग्स',
-            'page.settings.subtitle': 'सर्वर कनेक्शन, होम जियोफेंस, बैटरी सेटिंग्स और ऑपरेटर लॉगिन',
-
-            'kpi.flightStage': 'उड़ान चरण',
-            'kpi.battery': 'बैटरी',
-            'kpi.battUnavailable': 'वोल्टेज सत्यापित नहीं',
-            'kpi.battVerified': 'पावर सत्यापित',
-            'kpi.battUnverifiedSub': 'बैटरी पैक सत्यापित नहीं',
-            'kpi.battInvalidSub': 'अमान्य वोल्टेज रीडिंग',
-            'kpi.altitude': 'ऊंचाई (MSL)',
-            'kpi.groundSpeed': 'ज़मीनी गति',
-            'kpi.gpsVelocity': 'GNSS गति',
-            'kpi.gpsPosition': 'GPS स्थिति',
-
-            'dash.openGps': 'GPS ट्रैकिंग खोलें',
-            'dash.activeMission': 'सक्रिय मिशन',
-            'dash.manage': 'प्रबंधन',
-            'dash.hardwareStatus': 'हार्डवेयर स्थिति',
-            'dash.viewAll': 'सभी देखें',
-            'dash.recentAlerts': 'हाल के अलर्ट',
-            'dash.noActiveMission': 'कोई सक्रिय मिशन नहीं',
-            'dash.noActiveAlerts': 'कोई सक्रिय अलर्ट नहीं है।',
-
-            'map.satelliteTitle': 'सैटेलाइट मानचित्र',
-            'map.standardTitle': 'सामान्य मानचित्र',
-            'map.noTarget': 'कोई लक्ष्य चयनित नहीं',
-            'map.clearTarget': 'लक्ष्य हटाएं',
-            'map.setTarget': 'लक्ष्य चुनें',
-            'map.clickTarget': 'नक्शे पर क्लिक करें',
-            'map.follow': 'फ़ॉलो करें',
-            'map.following': 'फ़ॉलो चालू',
-            'map.route': 'मार्ग',
-            'map.trail': 'ट्रैक',
-            'map.geofence': 'जियोफेंस',
-            'map.satellite': 'सैटेलाइट',
-            'map.standard': 'सामान्य',
-            'map.center': 'केंद्रित करें',
-            'map.lat': 'अक्षांश',
-            'map.lng': 'देशांतर',
-            'map.fix': 'सिग्नल',
-            'map.geofenceShort': 'जियोफेंस',
-            'map.heading': 'दिशा',
-            'map.updated': 'अपडेट',
-            'map.waitingGps': 'लाइव GPS स्थिति की प्रतीक्षा है।',
-            'map.waitingHomeConfigured': 'होम जियोफेंस ({radius}) सेट है। लाइव GPS की प्रतीक्षा है।',
-            'map.showingLastKnown': 'अंतिम ज्ञात विमान स्थिति दिख रही है ({status})।',
-            'map.liveUpdating': 'लाइव GPS स्थिति अपडेट हो रही है ({fix})।',
-            'map.stdFallbackOsm': 'सामान्य मानचित्र OpenStreetMap पर स्विच हो गया है।',
-
-            'geofence.off': 'सेट नहीं',
-            'geofence.hidden': 'छुपा हुआ',
-            'geofence.homeOnly': 'होम सेट ({lat}, {lng})',
-            'geofence.armedRadius': 'सक्रिय ({radius})',
-            'geofence.insideBanner': 'जियोफेंस के भीतर · होम से {dist} (सीमा {limit})',
-            'geofence.outsideBanner': 'जियोफेंस से बाहर चेतावनी · होम से {dist} ({limit} से अधिक)',
-            'geofence.gpsNotSetBanner': 'होम {home} पर {limit} जियोफेंस सक्रिय है। GPS की प्रतीक्षा है।',
-            'geofence.validNeedBothCoords': 'होम सेट करने के लिए अक्षांश और देशांतर दोनों भरें।',
-            'geofence.validNeedHomeForFence': 'जियोफेंस त्रिज्या के लिए मान्य होम निर्देशांक आवश्यक हैं।',
-            'geofence.validInvalidLat': 'होम अक्षांश -90 से 90 के बीच होना चाहिए।',
-            'geofence.validInvalidLng': 'होम देशांतर -180 से 180 के बीच होना चाहिए।',
-            'geofence.validInvalidRadius': 'जियोफेंस त्रिज्या 10 से 50,000 मीटर के बीच होनी चाहिए।',
-            'geofence.clearedMsg': 'होम जियोफेंस साफ़ कर दिया गया।',
-
-            'gps.latitude': 'अक्षांश',
-            'gps.longitude': 'देशांतर',
-            'gps.altMsl': 'ऊंचाई (MSL)',
-            'gps.altAgl': 'ऊंचाई (AGL)',
-            'gps.fixSats': 'फ़िक्स और उपग्रह',
-            'gps.quality': 'सिग्नल गुणवत्ता',
-            'gps.geofenceNotSet': 'होम बिंदु और जियोफेंस सेट नहीं हैं। इन्हें सेटिंग्स में कॉन्फ़िगर करें।',
-            'gps.qualGood': 'अच्छा',
-            'gps.qualModerate': 'मध्यम',
-            'gps.qualPoor': 'कमज़ोर',
-            'gps.qualUnavailable': 'अनुपलब्ध',
-            'gps.bannerWait': 'लाइव GPS सिग्नल की प्रतीक्षा है।',
-            'gps.bannerStale': 'GPS डेटा पुराना है ({sats} उपग्रह)। अंतिम फ़िक्स: {fix}।',
-            'gps.bannerPoor': 'कमज़ोर GPS सिग्नल ({sats} उपग्रह, HDOP {hdop})। उड़ान से पहले स्पष्ट सिग्नल की प्रतीक्षा करें।',
-            'gps.bannerModerate': 'मध्यम GPS सिग्नल ({sats} उपग्रह, HDOP {hdop})।',
-            'gps.bannerGood': 'मजबूत GPS सिग्नल ({fix}, {sats} उपग्रह, HDOP {hdop})।',
-            'gps.bannerNoFix': 'कोई GPS फ़िक्स नहीं ({sats} उपग्रह)। उपग्रह खोजे जा रहे हैं।',
-
-            'tel.flightData': 'उड़ान डेटा',
-            'tel.verticalSpeed': 'ऊर्ध्वाधर गति',
-            'tel.flightMode': 'फ्लाइट मोड',
-            'tel.roll': 'रोल कोण',
-            'tel.pitch': 'पिच कोण',
-            'tel.yaw': 'यॉ कोण',
-            'tel.powerSystem': 'पावर सिस्टम',
-            'tel.charge': 'चार्ज',
-            'tel.voltage': 'वोल्टेज',
-            'tel.current': 'करंट',
-            'tel.motors': 'मोटर और प्रोपल्शन',
-            'tel.altTrend': 'ऊंचाई ग्राफ',
-            'tel.speedTrend': 'गति ग्राफ',
-            'tel.voltTrend': 'वोल्टेज ग्राफ',
-            'tel.altSummaryWait': 'टेलीमेट्री सक्रिय होने पर ऊंचाई डेटा यहाँ दिखेगा।',
-            'tel.altSummaryLive': 'समुद्र तल से ऊंचाई: {msl} · ज़मीन से ऊंचाई: {agl}',
-
-            'units.metric': 'मीट्रिक (m, m/s)',
-            'units.imperial': 'इंपीरियल (ft, mph)',
-
-            'missions.newMission': 'नया मिशन',
-            'missions.safetyNotice': 'केवल-निगरानी मोड सक्रिय: आप नक्शे पर मार्ग सहेज सकते हैं, परंतु फ्लाइट कमांड लॉक हैं। मैनुअल नियंत्रण के लिए FlySky FS-i6S ट्रांसमीटर का उपयोग करें।',
-            'missions.createTitle': 'नया मिशन बनाएं',
-            'missions.editTitle': 'मिशन संपादित करें',
-            'missions.formTitle': 'मिशन का नाम',
-            'missions.formDest': 'गंतव्य स्थान',
-            'missions.formPayload': 'पेलोड विवरण',
-            'missions.formLat': 'गंतव्य अक्षांश',
-            'missions.formLng': 'गंतव्य देशांतर',
-            'missions.formPriority': 'प्राथमिकता',
-            'missions.savePlan': 'मिशन सहेजें',
-            'missions.updatePlan': 'मिशन अपडेट करें',
-            'missions.flightStage': 'उड़ान चरण',
-            'missions.startDisabled': 'शुरू (बंद)',
-            'missions.holdDisabled': 'होल्ड (बंद)',
-            'missions.abortDisabled': 'रोकें (बंद)',
-            'missions.rtlDisabled': 'RTL (बंद)',
-            'missions.selectedPlan': 'चयनित मिशन',
-            'missions.showRoute': 'नक्शे पर मार्ग दिखाएं',
-            'missions.savedPlans': 'सहेजे गए मिशन',
-            'missions.eventLog': 'गतिविधि लॉग',
-            'missions.noPlans': 'कोई सहेजा गया मिशन नहीं है। नया मिशन जोड़ें या नक्शे पर लक्ष्य चुनें।',
-            'missions.noLogs': 'अभी तक कोई गतिविधि दर्ज नहीं हुई।',
-            'missions.edit': 'संपादित करें',
-            'missions.delete': 'हटाएं',
-            'missions.loadRoute': 'मार्ग दिखाएं',
-            'missions.stagePrelaunch': 'प्री-लॉन्च',
-            'missions.stageTakeoff': 'टेकऑफ़',
-            'missions.stageEnroute': 'मार्ग में',
-            'missions.stageArrived': 'गंतव्य पर पहुंचा',
-            'missions.stageDelivery': 'डिलीवरी / होवर',
-            'missions.stageReturning': 'वापसी (RTL)',
-            'missions.stageLanded': 'लैंडिंग / डिसआर्म्ड',
-
-            'history.exportCsv': 'CSV निर्यात करें',
-            'history.searchPlaceholder': 'उड़ान ID, मिशन या गंतव्य खोजें...',
-            'history.allOutcomes': 'सभी परिणाम',
-            'history.colId': 'उड़ान ID',
-            'history.colTime': 'उड़ान समय',
-            'history.colDuration': 'अवधि',
-            'history.colMaxAlt': 'अधिकतम ऊंचाई',
-            'history.colMaxSpeed': 'अधिकतम गति',
-            'history.colOutcome': 'परिणाम',
-            'history.colAction': 'विवरण',
-            'history.empty': 'कोई उड़ान रिकॉर्ड नहीं मिला।',
-            'history.details': 'विवरण',
-            'history.noWaypoints': 'कोई मार्ग वेपॉइंट जुड़े नहीं हैं।',
-
-            'alerts.all': 'सभी',
-            'alerts.critical': 'गंभीर',
-            'alerts.warning': 'चेतावनी',
-            'alerts.info': 'सूचना',
-            'alerts.resolved': 'सुलझाए गए',
-            'alerts.unreadBadge': '{count} अपठित',
-            'alerts.activeSection': 'सक्रिय अलर्ट',
-            'alerts.resolvedSection': 'सुलझाए गए अलर्ट',
-            'alerts.noneSelected': 'कोई अलर्ट चयनित नहीं',
-            'alerts.selectHint': 'विवरण देखने के लिए किसी अलर्ट पर क्लिक करें।',
-            'alerts.relatedHardware': 'उपकरण:',
-            'alerts.relatedMission': 'मिशन:',
-            'alerts.markRead': 'पठित चिह्नित करें',
-            'alerts.resolve': 'अलर्ट सुलझाएं',
-            'alerts.noneActive': 'इस श्रेणी में कोई सक्रिय अलर्ट नहीं है।',
-            'alerts.noneResolved': 'कोई सुलझाया गया अलर्ट नहीं है।',
-            'alerts.statusResolved': 'सुलझाया गया',
-
-            'settings.backendAircraft': 'विमान और सर्वर कनेक्शन',
-            'settings.droneName': 'विमान का नाम',
-            'settings.droneId': 'डिवाइस ID',
-            'settings.apiUrl': 'बैकएंड REST API URL',
-            'settings.socketUrl': 'बैकएंड Socket.IO URL',
-            'settings.homeGeofence': 'होम पॉइंट और जियोफेंस',
-            'settings.homeName': 'होम स्थान का नाम',
-            'settings.geofenceRadius': 'जियोफेंस त्रिज्या (m)',
-            'settings.geofenceHelp': 'सीमा 10–50,000 m। होम अक्षांश व देशांतर आवश्यक हैं।',
-            'settings.homeLat': 'होम अक्षांश',
-            'settings.homeLng': 'होम देशांतर',
-            'settings.useDroneGps': 'वर्तमान ड्रोन GPS उपयोग करें',
-            'settings.clearGeofence': 'जियोफेंस हटाएं',
-            'settings.displaySafety': 'प्रदर्शन, बैटरी पैक और अलर्ट',
-            'settings.unitsLabel': 'मापन इकाइयाँ',
-            'settings.defaultMapLayer': 'डिफ़ॉल्ट मानचित्र लेयर',
-            'settings.refreshMs': 'अपडेट अंतराल (ms)',
-            'settings.battCells': 'बैटरी सेल संख्या',
-            'settings.battCellsHelp': 'केवल तभी सेट करें जब विमान बैटरी पैक ज्ञात हो।',
-            'settings.followDefault': 'डिफ़ॉल्ट रूप से विमान को फ़ॉलो करें',
-            'settings.lowBattAlert': 'कम बैटरी (<20%) पर अलर्ट',
-            'settings.staleAlert': 'रुकी टेलीमेट्री पर अलर्ट',
-            'settings.testConn': 'कनेक्शन जांचें',
-            'settings.resetDefaults': 'डिफ़ॉल्ट रीसेट करें',
-            'settings.saveSettings': 'सेटिंग्स सहेजें',
-            'settings.operatorAuth': 'ऑपरेटर प्रमाणीकरण',
-            'settings.authHelp': 'लाइव टेलीमेट्री और डेटाबेस सेवाओं के लिए ऑपरेटर टोकन दर्ज करें।',
-            'settings.signIn': 'साइन इन',
-            'settings.signOut': 'साइन आउट',
-            'settings.signedInBadge': 'सत्र सक्रिय',
-            'settings.signedOutBadge': 'साइन इन नहीं',
-            'settings.diagnostics': 'सिस्टम कनेक्शन निदान',
-            'settings.diagnosticsDesc': 'बैकएंड ट्रांसपोर्ट, Socket.IO, ESP32 WebSocket, पैकेट दर और डेटाबेस स्थिति।',
-            'settings.savedMsg': 'सेटिंग्स सहेजी गईं।',
-            'settings.resetMsg': 'डिफ़ॉल्ट सेटिंग्स पुनर्स्थापित की गईं।',
-
-            'diag.backendHost': 'बैकएंड होस्ट',
-            'diag.socketStatus': 'ब्राउज़र Socket.IO',
-            'diag.deviceWs': 'डिवाइस WebSocket',
-            'diag.lastPacket': 'अंतिम टेलीमेट्री पैकेट',
-            'diag.packetRate': 'पैकेट प्राप्त दर',
-            'diag.dbStatus': 'MongoDB Atlas',
-
-            'rtlModal.title': 'केवल-निगरानी मोड सक्रिय',
-            'rtlModal.body': 'सुरक्षा के लिए ब्राउज़र से उड़ान कमांड बंद हैं। रिटर्न टू लॉन्च (RTL) के लिए FlySky FS-i6S ट्रांसमीटर का उपयोग करें।',
-            'rtlModal.goMissions': 'मिशन नियंत्रण खोलें',
-
-            'profile.openTooltip': 'ऑपरेटर प्रोफ़ाइल और प्राथमिकताएं',
-            'profile.title': 'ऑपरेटर प्रोफ़ाइल और प्राथमिकताएं',
-            'profile.deviceNote': 'ये प्राथमिकताएं केवल इसी डिवाइस पर स्थानीय रूप से सहेजी जाती हैं।',
-            'profile.nameLabel': 'प्रदर्शित नाम',
-            'profile.initialsLabel': 'अवतार अक्षर',
-            'profile.roleLabel': 'भूमिका शीर्षक',
-            'profile.themeLabel': 'थीम',
-            'profile.themeLight': 'लाइट',
-            'profile.themeDark': 'डार्क',
-            'profile.themeSystem': 'सिस्टम',
-            'profile.languageLabel': 'भाषा',
-            'profile.densityLabel': 'लेआउट घनत्व',
-            'profile.densityComfortable': 'आरामदायक',
-            'profile.densityCompact': 'सघन',
-            'profile.save': 'प्रोफ़ाइल सहेजें',
-            'profile.saved': 'प्रोफ़ाइल इस डिवाइस पर सहेजी गई।',
-
-            'hw.updatedAt': 'अपडेट {time}',
-            'hw.bridgeOff': 'टेलीमेट्री ब्रिज ऑफ़लाइन है।',
-            'hw.bridgeOn': 'टेलीमेट्री ब्रिज सक्रिय है।',
-            'hw.bridgeWeakWifi': 'विमान Wi-Fi सिग्नल कमज़ोर है ({rssi} dBm)।',
-            'hw.fcActive': 'फ्लाइट कंट्रोलर {mode} मोड में सक्रिय है ({arm})।',
-            'hw.fcWaiting': 'फ्लाइट कंट्रोलर सिग्नल की प्रतीक्षा है।',
-            'hw.fcTimeout': 'फ्लाइट कंट्रोलर हार्टबीट समय समाप्त।',
-            'hw.gpsGood': '{fix} · {sats} उपग्रह · HDOP {hdop}',
-            'hw.gpsWait': 'GPS निर्देशांकों की प्रतीक्षा है।',
-            'hw.gpsWarnWeak': 'GPS सिग्नल कमज़ोर या अनुपलब्ध है।',
-            'hw.battOk': '{volt} · {pct} · {curr}',
-            'hw.battNoData': 'बैटरी डेटा अभी प्राप्त नहीं हुआ है।',
-            'hw.rcConnected': 'रेडियो नियंत्रण लिंक सक्रिय है ({rssi} dBm)।',
-            'hw.rcUnavailable': 'रेडियो सिग्नल शक्ति उपलब्ध नहीं है।',
-            'hw.escActive': 'मोटर गति टेलीमेट्री सक्रिय ({rpm} RPM औसत)।',
-            'hw.escUnavailable': 'ESC RPM डेटा कनेक्ट नहीं है।',
-            'hw.camDisconnected': 'कैमरा मॉड्यूल इस लिंक से जुड़ा नहीं है।',
-            'hw.servoNotReported': 'पेलोड रिलीज स्थिति उपलब्ध नहीं है।',
-            'hw.servoPwmOnly': 'सर्वो सिग्नल मौजूद है; भौतिक लॉक सेंसर जुड़ा नहीं है।',
-            'hw.servoConfirmed': 'पेलोड रिलीज स्थिति: {status}।',
-            'hw.warnLinkDown': 'ग्राउंड स्टेशन लिंक डिसकनेक्ट है',
-            'hw.warnBridgeOffline': 'विमान टेलीमेट्री लिंक ऑफ़लाइन है',
-            'hw.warnFcTimeout': 'फ्लाइट कंट्रोलर हार्टबीट समय समाप्त',
-            'hw.warnGpsNoFix': '2D/3D GNSS फ़िक्स की प्रतीक्षा है',
-            'hw.warnGpsTimeout': 'GPS सिग्नल अपडेट रुक गए हैं',
-            'hw.warnLowBatt': 'कम बैटरी चेतावनी (<20%)',
-            'hw.warnWeakRc': 'रेडियो सिग्नल कमज़ोर है',
-
-            'common.status': 'स्थिति',
-            'common.destination': 'गंतव्य',
-            'common.payload': 'पेलोड',
-            'common.mode': 'मोड',
-            'common.coordinates': 'निर्देशांक',
-            'common.distance': 'दूरी',
-            'common.cancel': 'रद्द करें',
-            'common.close': 'बंद करें'
-        }
+        // RTL Modal
+        'rtl.title': 'Manual Flight Control — Use FlySky FS-i6S',
+        'rtl.body': 'Browser flight command transmission is disabled in telemetry-only ESP32 bridge v1.0. No RTL, takeoff, brake, or servo release commands are transmitted from this ground station. Command aircraft flight modes and RTL directly on the physical FlySky FS-i6S transmitter.',
+        'rtl.understood': 'Understood'
     };
 
-    let mediaQueryList = null;
-    let mediaListener = null;
-    let activeLanguage = 'en';
+    const hi = {
+        // Common & Status
+        'common.na': 'अनुपलब्ध',
+        'common.optional': 'वैकल्पिक',
+        'common.notSet': 'सेट नहीं',
+        'common.notReported': 'रिपोर्ट नहीं',
+        'common.notConfigured': 'कॉन्फ़िगर नहीं',
+        'common.waiting': 'प्रतीक्षारत',
+        'common.connected': 'कनेक्टेड',
+        'common.disconnected': 'डिस्कनेक्टेड',
+        'common.stale': 'पुराना डेटा',
+        'common.waitingForData': 'डेटा की प्रतीक्षा',
+        'common.notConnected': 'कनेक्ट नहीं',
+        'common.unavailable': 'अनुपलब्ध',
+        'common.statusUnavailable': 'स्थिति अनुपलब्ध',
+        'common.unverified': 'असत्यापित',
+        'common.invalid': 'अमान्य',
+        'common.warning': 'चेतावनी',
+        'common.noFix': 'कोई फिक्स नहीं',
+        'common.armed': 'आर्म्ड',
+        'common.disarmed': 'डिसआर्म्ड',
+        'common.armedCaps': 'आर्म्ड',
+        'common.disarmedCaps': 'डिसआर्म्ड',
+        'common.cancel': 'रद्द करें',
+        'common.close': 'बंद करें',
+        'common.save': 'सहेजें',
+        'common.select': 'चुनें',
+        'common.edit': 'संपादित करें',
+        'common.delete': 'हटाएँ',
+        'common.details': 'विवरण',
+        'common.clear': 'साफ़ करें',
+        'common.exportCsv': 'CSV निर्यात',
+        'common.exportJson': 'JSON निर्यात',
 
-    function safeReadPrefs() {
+        // Sidebar & Header Chrome
+        'nav.dashboard': 'डैशबोर्ड',
+        'nav.gps': 'GPS ट्रैकिंग',
+        'nav.telemetry': 'टेलीमेट्री',
+        'nav.missions': 'मिशन नियंत्रण',
+        'nav.hardware': 'हार्डवेयर स्थिति',
+        'nav.history': 'उड़ान इतिहास',
+        'nav.alerts': 'अलर्ट',
+        'nav.settings': 'सेटिंग्स',
+        'nav.openTitle': 'नेविगेशन खोलें',
+        'nav.closeTitle': 'नेविगेशन बंद करें',
+        'hdr.conn.live': 'लाइव टेलीमेट्री प्राप्त हो रही है',
+        'hdr.conn.waiting': 'हार्डवेयर डेटा की प्रतीक्षा है',
+        'hdr.conn.disconnected': 'डिवाइस डिस्कनेक्ट है',
+        'hdr.gps.unavailable': 'GPS सिग्नल अनुपलब्ध है',
+        'hdr.gps.fixSats': '{{fix}} ({{sats}} उपग्रह)',
+        'hdr.alertsTitle': 'सूचनाएँ और अलर्ट',
+        'hdr.manualControl': 'मैनुअल नियंत्रण · FlySky FS-i6S',
+        'hdr.manualControlTitle': 'मैनुअल उड़ान नियंत्रण — FlySky FS-i6S का उपयोग करें (ब्राउज़र कमांड अक्षम)',
+        'hdr.authRequiredDefault': 'लाइव Socket.IO टेलीमेट्री स्ट्रीम करने के लिए बैकएंड द्वारा ऑपरेटर प्रमाणीकरण आवश्यक है। सेटिंग्स में अपने OPERATOR_TOKEN से साइन इन करें।',
+        'hdr.authSignInBtn': 'सेटिंग्स में साइन इन करें',
+
+        // Profile Card & Modal
+        'profile.cardTitle': 'ऑपरेटर प्रोफ़ाइल',
+        'profile.modalTitle': 'ऑपरेटर प्रोफ़ाइल',
+        'profile.modalSubtitle': 'अपनी स्थानीय ग्राउंड स्टेशन प्रोफ़ाइल और इंटरफ़ेस प्राथमिकताएँ प्रबंधित करें।',
+        'profile.displayName': 'प्रदर्शित नाम',
+        'profile.displayNamePlaceholder': 'Flight Operator',
+        'profile.role': 'ऑपरेटर भूमिका',
+        'profile.appearance': 'थीम रूप',
+        'profile.theme.light': 'हल्का',
+        'profile.theme.dark': 'गहरा',
+        'profile.theme.system': 'सिस्टम डिफ़ॉल्ट',
+        'profile.theme.hintLight': 'हमेशा हल्का (Light) रूप उपयोग होता है।',
+        'profile.theme.hintDark': 'हमेशा गहरा (Dark) रूप उपयोग होता है।',
+        'profile.theme.hintSystem': 'ऑपरेटिंग सिस्टम थीम का अनुसरण करता है (वर्तमान: {{effective}})।',
+        'profile.language': 'भाषा',
+        'profile.lang.en': 'English',
+        'profile.lang.hi': 'हिन्दी (Hindi)',
+        'profile.lang.subEn': 'Interface in English',
+        'profile.lang.subHi': 'हिन्दी इंटरफ़ेस',
+        'profile.lang.hintEn': 'Interface language: English',
+        'profile.lang.hintHi': 'इंटरफ़ेस भाषा: हिन्दी',
+        'profile.lang.techNote': 'डिवाइस ID, संख्यात्मक टेलीमेट्री, GPS निर्देशांक और प्रोटोकॉल नाम अनुवादित नहीं होते।',
+        'profile.saveBtn': 'प्रोफ़ाइल सहेजें',
+        'profile.saved': 'प्रोफ़ाइल सहेजी गई।',
+        'profile.overview.editBtn': 'प्रोफ़ाइल संपादित करें',
+        'profile.overview.uploadPhoto': 'फ़ोटो अपलोड करें',
+        'profile.overview.replacePhoto': 'फ़ोटो बदलें',
+        'profile.overview.removePhoto': 'हटाएँ',
+        'profile.overview.photoHint': 'PNG, JPG, WebP या GIF · अधिकतम 2 MB',
+        'profile.overview.online': 'ऑनलाइन',
+        'profile.overview.standby': 'स्टैंडबाय',
+        'profile.overview.offline': 'ऑफ़लाइन',
+        'profile.overview.summary': 'स्टेशन {{station}} · {{theme}} थीम · {{lang}}',
+        'profile.avatar.invalidType': 'असमर्थित फ़ाइल प्रकार। PNG, JPG, WebP या GIF छवि चुनें।',
+        'profile.avatar.tooLarge': 'छवि फ़ाइल बहुत बड़ी है। अधिकतम सीमा 2 MB है।',
+        'profile.avatar.loadFailed': 'यह छवि फ़ाइल पढ़ी नहीं जा सकी। दूसरी छवि चुनें।',
+        'profile.avatar.storageFull': 'फ़ोटो सहेजी नहीं जा सकी: ब्राउज़र स्थानीय संग्रहण सीमा भर गई है।',
+        'profile.personal.title': 'व्यक्तिगत जानकारी',
+        'profile.personal.localBadge': 'स्थानीय प्रोफ़ाइल',
+        'profile.personal.backendBadge': 'बैकएंड प्रमाणीकरण (केवल पठनीय)',
+        'profile.personal.nameRequired': 'प्रदर्शित नाम आवश्यक है।',
+        'profile.personal.nameTooShort': 'प्रदर्शित नाम कम से कम 2 अक्षरों का होना चाहिए।',
+        'profile.personal.nameInvalidChars': 'प्रदर्शित नाम में असमर्थित अक्षर शामिल हैं।',
+        'profile.personal.roleNote': 'मानक ग्राउंड स्टेशन ऑपरेटर भूमिका। उच्च प्रशासनिक भूमिकाएँ स्थानीय रूप से नहीं जोड़ी जा सकतीं।',
+        'profile.personal.roleBackendReadOnly': 'भूमिका बैकएंड प्रमाणीकरण द्वारा निर्धारित है (केवल पठनीय)।',
+        'profile.role.operator': 'Operator',
+        'profile.role.flightOperator': 'Flight Operator',
+        'profile.role.missionSpecialist': 'Mission Specialist',
+        'profile.role.telemetryObserver': 'Telemetry Observer',
+        'profile.role.medicalCoordinator': 'Medical Coordinator',
+        'profile.prefs.title': 'प्राथमिकताएँ',
+        'profile.prefs.subtitle': 'इस ब्राउज़र की ग्राउंड स्टेशन सेटिंग्स के साथ समन्वयित।',
+        'profile.prefs.mapLayer': 'डिफ़ॉल्ट मानचित्र परत',
+        'profile.prefs.mapSat': 'सैटेलाइट',
+        'profile.prefs.mapStd': 'मानक',
+        'profile.prefs.units': 'मापन इकाइयाँ',
+        'profile.prefs.unitsMetric': 'मेट्रिक (m, m/s)',
+        'profile.prefs.unitsImperial': 'इंपीरियल (ft, mph)',
+        'profile.prefs.followDefault': 'लाइव GPS मिलने पर विमान का स्वतः अनुसरण करें',
+        'profile.prefs.followHint': 'लाइव GPS निर्देशांक आते समय मानचित्र को विमान पर केंद्रित रखता है।',
+        'profile.prefs.notifyBatt': 'कम बैटरी गंभीर अलर्ट (<20%)',
+        'profile.prefs.notifyBattHint': 'सत्यापित बैटरी 20% से कम होने पर अलर्ट उत्पन्न करता है।',
+        'profile.prefs.notifyStale': 'पुरानी टेलीमेट्री चेतावनी अलर्ट (>3.5s)',
+        'profile.prefs.notifyStaleHint': 'ESP32 पैकेट 3.5 सेकंड से अधिक रुकने पर चेतावनी दिखाता है।',
+        'profile.local.title': 'स्थानीय प्रोफ़ाइल डेटा',
+        'profile.local.badge': 'केवल इस ब्राउज़र में',
+        'profile.local.desc': 'प्रोफ़ाइल विवरण, थीम, भाषा और UI प्राथमिकताएँ इसी ब्राउज़र में सहेजी जाती हैं—यह सर्वर खाता नहीं है।',
+        'profile.local.lastSavedLabel': 'अंतिम बार सहेजा गया:',
+        'profile.local.neverSaved': 'इस ब्राउज़र में अभी तक सहेजा नहीं गया',
+        'profile.local.resetNote': 'स्थानीय प्राथमिकताएँ रीसेट करने से बैकएंड डेटा, सहेजे गए मिशन या उड़ान टेलीमेट्री इतिहास नहीं मिटेगा।',
+        'profile.local.resetBtn': 'प्राथमिकताएँ रीसेट करें',
+        'profile.local.resetConfirmText': 'क्या स्थानीय प्रोफ़ाइल नाम, फ़ोटो, थीम, भाषा और UI प्राथमिकताएँ डिफ़ॉल्ट पर रीसेट करें? बैकएंड डेटा और टेलीमेट्री इतिहास सुरक्षित रहेंगे।',
+        'profile.local.resetConfirmBtn': 'रीसेट की पुष्टि करें',
+        'profile.local.resetDone': 'स्थानीय प्राथमिकताएँ डिफ़ॉल्ट पर रीसेट कर दी गईं।',
+        'profile.unsavedBadge': 'असहेजे गए बदलाव',
+        'profile.unsavedWarningText': 'आपके पास असहेजे गए प्रोफ़ाइल बदलाव हैं।',
+        'profile.discardCloseBtn': 'बदलाव छोड़ें और बंद करें',
+        'profile.keepEditingBtn': 'संपादन जारी रखें',
+        'profile.saveFailed': 'सहेजने से पहले त्रुटियाँ सुधारें।',
+
+        // Shared Map Card & Overlays
+        'map.title.satellite': 'सैटेलाइट मानचित्र',
+        'map.title.standard': 'मानक मानचित्र',
+        'map.missionSelect.aria': 'ऑपरेटर गंतव्य चुनें',
+        'map.missionSelect.title': 'ऑपरेटर लक्ष्य चुनें',
+        'map.noTargetSelected': 'कोई लक्ष्य चयनित नहीं',
+        'map.tempPinLabel': 'अस्थायी पिन (सहेजा नहीं): {{name}}',
+        'map.tempMapPinLabel': 'अस्थायी मानचित्र पिन (सहेजा नहीं): {{name}}',
+        'map.clearTarget': 'लक्ष्य हटाएँ',
+        'map.clearTargetTitle': 'मानचित्र लक्ष्य पिन हटाएँ',
+        'map.setTarget': 'लक्ष्य चुनें',
+        'map.setTargetTitle': 'डिलीवरी लक्ष्य रखने के लिए मानचित्र पर क्लिक करें',
+        'map.follow': 'अनुसरण',
+        'map.followTitle': 'लाइव ड्रोन GPS पर मानचित्र केंद्रित रखें',
+        'map.route': 'मार्ग',
+        'map.routeTitle': 'कॉन्फ़िगर किया गया मार्ग दिखाएँ/छिपाएँ',
+        'map.trail': 'पथ',
+        'map.trailTitle': 'लाइव GPS पथ दिखाएँ/छिपाएँ',
+        'map.geofence': 'जियोफेंस',
+        'map.geofenceTitle': 'जियोफेंस सीमा दिखाएँ/छिपाएँ',
+        'map.satellite': 'सैटेलाइट',
+        'map.satelliteTitle': 'Esri World Imagery सैटेलाइट',
+        'map.standard': 'मानक',
+        'map.standardTitleCarto': 'मानक सड़क मानचित्र (CARTO Positron)',
+        'map.standardTitleOsm': 'मानक सड़क मानचित्र (OpenStreetMap)',
+        'map.standardTitleOsmFallback': 'मानक सड़क मानचित्र (OpenStreetMap फ़ॉलबैक)',
+        'map.standardTitleEsriFallback': 'मानक सड़क मानचित्र (Esri Street फ़ॉलबैक)',
+        'map.center': 'केंद्रित करें',
+        'map.centerTitle': 'मानचित्र को ड्रोन या होम स्थान पर केंद्रित करें',
+        'map.zoomInTitle': 'ज़ूम इन',
+        'map.zoomOutTitle': 'ज़ूम आउट',
+        'map.tilesLoading': 'मानचित्र टाइल लोड हो रहे हैं...',
+        'map.tilesErrorDefault': 'मानचित्र टाइल अनुपलब्ध (इंटरनेट जांचें)',
+        'map.tilesErrorSatellite': 'सैटेलाइट मानचित्र टाइल अनुपलब्ध (इंटरनेट जांचें)',
+        'map.tilesErrorStandard': 'मानक मानचित्र टाइल अनुपलब्ध (इंटरनेट जांचें)',
+        'map.setTargetBanner': 'डिलीवरी लक्ष्य रखने के लिए मानचित्र पर क्लिक करें (रद्द करने के लिए Esc)',
+        'map.hud.lat': 'अक्षांश',
+        'map.hud.lng': 'देशांतर',
+        'map.hud.fix': 'फिक्स',
+        'map.hud.heading': 'दिशा',
+        'map.hud.updated': 'अपडेट',
+        'map.hud.lastKnownPrefix': 'अंतिम ज्ञात स्थिति: {{lat}}',
+        'map.hud.fixSatsQual': '{{fix}} ({{sats}} उपग्रह · {{quality}})',
+        'map.hud.stale': 'पुराना',
+        'map.hud.offline': 'ऑफ़लाइन',
+        'map.hud.geofenceInside': 'जियोफेंस: अंदर ({{dist}} / {{radius}} m)',
+        'map.hud.geofenceOutside': 'जियोफेंस: बाहर ({{dist}} / {{radius}} m)',
+        'map.hud.geofenceUnavailable': 'जियोफेंस: GPS अनुपलब्ध ({{radius}} m सीमा)',
+        'map.banner.needSetup': 'सेटिंग्स में कनेक्शन सेटअप की प्रतीक्षा है',
+        'map.banner.waitingHw': 'हार्डवेयर डेटा की प्रतीक्षा है।',
+        'map.banner.disconnected': 'डिवाइस डिस्कनेक्ट है।',
+        'map.banner.disconnectedLastKnown': 'डिवाइस डिस्कनेक्ट है · अंतिम ज्ञात स्थिति ({{time}})',
+        'map.banner.staleLastKnown': 'हार्डवेयर डेटा की प्रतीक्षा · अंतिम ज्ञात स्थिति ({{time}})',
+        'map.banner.gpsUnavailable': 'GPS सिग्नल अनुपलब्ध है।',
+        'map.banner.gpsUnavailableLastKnown': 'GPS सिग्नल अनुपलब्ध · अंतिम ज्ञात स्थिति दिखाई जा रही है',
+        'map.banner.geofenceOutside': 'जियोफेंस सीमा से बाहर: {{home}} से {{dist}} m (सीमा {{radius}} m · केवल सलाहकार)',
+        'map.banner.gpsQualityWarn': '{{fix}} · {{quality}} GPS गुणवत्ता ({{sats}} उपग्रह)',
+        'map.geofenceTooltip': '{{home}} · जियोफेंस {{radius}} m (सलाहकार)',
+        'map.operatorPin': 'ऑपरेटर पिन ({{lat}}, {{lng}})',
+        'map.homeFallbackName': 'ऑपरेटर होम',
+        'map.popup.live': 'लाइव टेलीमेट्री',
+        'map.popup.disconnected': 'डिस्कनेक्ट · अंतिम ज्ञात',
+        'map.popup.stale': 'पुराना · अंतिम ज्ञात',
+        'map.popup.lastKnown': 'अंतिम ज्ञात स्थिति',
+        'map.popup.heading': 'दिशा',
+        'map.popup.gnss': 'GNSS',
+        'map.popup.position': 'स्थिति',
+        'map.popup.satsSuffix': '{{sats}} उपग्रह',
+        'map.tooltip.live': 'लाइव',
+        'map.tooltip.lastKnown': 'अंतिम ज्ञात स्थिति',
+        'map.tooltip.line': '{{id}} · दिशा {{hdg}} · {{state}}',
+
+        // Dashboard Page
+        'dash.title': 'डैशबोर्ड अवलोकन',
+        'dash.subtitle': 'रीयल-टाइम हार्डवेयर टेलीमेट्री, लाइव GNSS स्थिति और सबसिस्टम निगरानी',
+        'dash.kpi.flightStage': 'उड़ान चरण',
+        'dash.kpi.battery': 'बैटरी',
+        'dash.kpi.powerModule': 'पावर मॉड्यूल',
+        'dash.kpi.altMsl': 'ऊँचाई (MSL)',
+        'dash.kpi.groundSpeed': 'ज़मीनी गति',
+        'dash.kpi.gpsVel': 'GPS वेग',
+        'dash.kpi.gpsPos': 'GPS स्थिति',
+        'dash.voltVerified': '{{v}} V · सत्यापित',
+        'dash.voltUnverified': '{{v}} V · बैटरी स्थिति असत्यापित',
+        'dash.voltInvalid': 'अमान्य रीडिंग ({{v}} V)',
+        'dash.voltUnavailable': 'वोल्टेज अनुपलब्ध',
+        'dash.altAgl': 'AGL: {{alt}}',
+        'dash.altUnavailable': 'ऊँचाई अनुपलब्ध',
+        'dash.satsEmpty': 'उपग्रह: अनुपलब्ध',
+        'dash.satsLine': '{{fix}} · {{sats}} उपग्रह{{hdop}} ({{quality}})',
+        'dash.openGpsTracking': 'GPS ट्रैकिंग खोलें',
+        'dash.activeMission': 'सक्रिय मिशन',
+        'dash.manageLink': 'प्रबंधित करें →',
+        'dash.status': 'स्थिति',
+        'dash.details': 'विवरण',
+        'dash.payload': 'पेलोड',
+        'dash.progress': 'प्रगति',
+        'dash.noActiveMission': 'कोई सक्रिय मिशन नहीं',
+        'dash.autoReadinessBlocked': 'ऑटो तत्परता अवरुद्ध',
+        'dash.blockedReason': 'अवरुद्ध ({{reason}})',
+        'dash.blocker.invalidBatt': 'अमान्य बैटरी',
+        'dash.blocker.unverifiedBatt': 'बैटरी असत्यापित',
+        'dash.blocker.noHeartbeat': 'कोई हार्टबीट नहीं',
+        'dash.blocker.checkHw': 'हार्डवेयर जांचें',
+        'dash.telemetryOnlyExecDisabled': 'केवल टेलीमेट्री (निष्पादन अक्षम)',
+        'dash.telemetryOnlyFlySky': 'केवल टेलीमेट्री (FlySky FS-i6S)',
+        'dash.hardwareStatus': 'हार्डवेयर स्थिति',
+        'dash.all8Link': 'सभी 8 →',
+        'dash.recentAlerts': 'हाल के अलर्ट',
+        'dash.viewAllLink': 'सभी देखें →',
+        'dash.noActiveAlerts': 'कोई सक्रिय अलर्ट नहीं।',
+        'dash.resolvedHistorySingle': 'अलर्ट इतिहास में 1 हल की गई घटना',
+        'dash.resolvedHistoryPlural': 'अलर्ट इतिहास में {{count}} हल की गई घटनाएँ',
+
+        // Flight Stages & Quality Labels
+        'stage.waitingPixhawk': 'Pixhawk की प्रतीक्षा है',
+        'stage.disconnected': 'डिस्कनेक्टेड',
+        'stage.staleTelemetry': 'पुरानी टेलीमेट्री',
+        'stage.groundedDisarmed': 'ज़मीन पर / डिसआर्म्ड',
+        'stage.armedStandby': 'आर्म्ड / स्टैंडबाय',
+        'stage.standby': 'स्टैंडबाय',
+        'stage.takeoff': 'टेकऑफ़',
+        'stage.en_route': 'मार्ग में',
+        'stage.drop_zone': 'ड्रॉप ज़ोन / होवर',
+        'stage.delivering': 'पेलोड वितरण',
+        'stage.returning': 'होम वापसी',
+        'stage.landed': 'उतरा हुआ',
+        'gps.qual.good': 'उत्तम',
+        'gps.qual.moderate': 'मध्यम',
+        'gps.qual.poor': 'कमज़ोर',
+        'gps.qual.unavailable': 'अनुपलब्ध',
+        'gps.warn.poorNoFix': 'कोई GPS फिक्स उपलब्ध नहीं ({{sats}} उपग्रह)',
+        'gps.warn.poorSats': 'कमज़ोर GPS लॉक ({{sats}} उपग्रह, नेविगेशन के लिए >=6 आवश्यक)',
+        'gps.warn.poorHdop': 'उच्च GPS त्रुटि (HDOP {{hdop}}, कम सटीकता)',
+        'gps.warn.moderateHdop': 'मध्यम GPS सटीकता (HDOP {{hdop}}, <=2.0 अनुशंसित)',
+        'gps.warn.stale': 'GPS टेलीमेट्री पुरानी है — केवल अंतिम ज्ञात स्थिति दिखाई जा रही है',
+        'gps.warn.disconnected': 'GPS लिंक डिस्कनेक्ट है',
+
+        // GPS Tracking Page
+        'gps.title': 'लाइव GPS ट्रैकिंग',
+        'gps.subtitle': 'रीयल-टाइम GNSS फिक्स स्थिति, सटीकता निदान और ऑपरेटर वेपॉइंट',
+        'gps.card.lat': 'अक्षांश',
+        'gps.card.latSub': 'WGS84 उत्तर',
+        'gps.card.lng': 'देशांतर',
+        'gps.card.lngSub': 'WGS84 पूर्व',
+        'gps.card.fix': 'GPS फिक्स',
+        'gps.card.sats': 'उपग्रह',
+        'gps.card.alt': 'ऊँचाई',
+        'gps.card.hdg': 'दिशा',
+        'gps.card.compassNa': 'कंपास अनुपलब्ध',
+        'gps.card.bearing': 'बेयरिंग {{compass}}',
+        'gps.card.spd': 'ज़मीनी गति',
+        'gps.geofenceAdvisory': 'सलाहकार चेतावनी: ड्रोन {{home}} से {{dist}} m दूर है ({{radius}} m दृश्य जियोफेंस से {{excess}} m बाहर)। केवल ग्राउंड-स्टेशन अलर्ट।',
+
+        // Telemetry Page
+        'tel.title': 'ड्रोन टेलीमेट्री',
+        'tel.subtitle': 'MAVLink एटीट्यूड, बैरोमेट्रिक ऊँचाई, पावर पैक मेट्रिक्स और ESC आउटपुट',
+        'tel.card.flightData': 'उड़ान डेटा',
+        'tel.card.battery': 'बैटरी',
+        'tel.card.motors': 'मोटर्स',
+        'tel.agl': 'ऊँचाई AGL',
+        'tel.msl': 'ऊँचाई MSL',
+        'tel.gspd': 'ज़मीनी गति',
+        'tel.vspd': 'ऊर्ध्वाधर गति',
+        'tel.hdg': 'दिशा',
+        'tel.mode': 'उड़ान मोड',
+        'tel.roll': 'रोल',
+        'tel.pitch': 'पिच',
+        'tel.yaw': 'यॉ',
+        'tel.waitingAlt': 'ऊँचाई टेलीमेट्री की प्रतीक्षा है।',
+        'tel.altLine': 'ऊँचाई: {{msl}} MSL · {{agl}} AGL',
+        'tel.battPct': 'बैटरी प्रतिशत',
+        'tel.voltage': 'वोल्टेज',
+        'tel.current': 'करंट',
+        'tel.remCap': 'शेष क्षमता',
+        'tel.estTime': 'अनुमानित उड़ान समय',
+        'tel.voltVerified': '{{v}} V · सत्यापित ({{time}})',
+        'tel.voltUnverified': '{{v}} V · बैटरी स्थिति असत्यापित ({{time}})',
+        'tel.voltInvalid': 'अमान्य रीडिंग ({{v}} V · {{time}})',
+        'tel.motorLabel': 'मोटर {{n}}',
+        'tel.rpmNa': 'RPM उपलब्ध नहीं — ESC टेलीमेट्री कनेक्ट नहीं है',
+        'tel.hist.alt': 'ऊँचाई इतिहास',
+        'tel.hist.spd': 'ज़मीनी गति इतिहास',
+        'tel.hist.volt': 'बैटरी वोल्टेज इतिहास',
+        'tel.hist.waiting': 'डेटा सैंपल की प्रतीक्षा',
+
+        // Mission Control Page
+        'mis.title': 'मिशन नियंत्रण',
+        'mis.subtitle': 'ऑपरेटर मिशन कॉन्फ़िगरेशन, Pixhawk उड़ान चरण और टेलीमेट्री-ओनली सुरक्षा लॉक',
+        'mis.stageSeq': 'उड़ान चरण क्रम',
+        'mis.manualHint': 'मैनुअल उड़ान नियंत्रण — FlySky FS-i6S का उपयोग करें (कमांड अक्षम)',
+        'mis.cmd.start': 'प्रारंभ (लॉक)',
+        'mis.cmd.pause': 'रोकें (लॉक)',
+        'mis.cmd.rth': 'RTL (लॉक)',
+        'mis.cmd.estop': 'ब्रेक (लॉक)',
+        'mis.cmd.reset': 'रीसेट (लॉक)',
+        'mis.cmd.servo': 'सर्वो (लॉक)',
+        'mis.cmd.disabledTitle': 'मैनुअल उड़ान नियंत्रण — FlySky FS-i6S का उपयोग करें (टेलीमेट्री-ओनली ब्रिज v1.0 में अक्षम)',
+        'mis.cmd.bannerIdle': 'मैनुअल उड़ान नियंत्रण — FlySky FS-i6S का उपयोग करें (केवल टेलीमेट्री मोड: ब्राउज़र v1.0 में RTL, टेकऑफ़, ब्रेक और सर्वो कमांड अक्षम हैं){{ready}}।',
+        'mis.cmd.blockedSuffix': ' · ऑटोनॉमस तत्परता अवरुद्ध ({{reasons}})',
+        'mis.selectedHeading': 'चयनित मिशन कॉन्फ़िग और वेपॉइंट',
+        'mis.missionStatusLabel': 'मिशन / स्थिति',
+        'mis.destinationLabel': 'गंतव्य',
+        'mis.payloadStatusLabel': 'पेलोड स्थिति',
+        'mis.executionStateLabel': 'निष्पादन स्थिति',
+        'mis.waypointsLabel': 'वेपॉइंट',
+        'mis.codeSavedOnly': '{{id}} · {{status}} (केवल कॉन्फ़िग · ऑटोपिलट सक्रिय नहीं)',
+        'mis.codeNoSavedPixhawk': 'कोई सहेजा मिशन नहीं · Pixhawk: {{stage}} ({{mode}})',
+        'mis.payloadServo': 'भौतिक सर्वो: {{status}}',
+        'mis.payloadServoWithCfg': 'भौतिक सर्वो: {{status}} (कॉन्फ़िग पेलोड: {{cfg}})',
+        'mis.execFlySky': 'केवल टेलीमेट्री (FlySky FS-i6S मैनुअल नियंत्रण)',
+        'mis.execBlocked': 'ऑटोनॉमस तत्परता अवरुद्ध',
+        'mis.noWaypoints': 'कोई सहेजा गया वेपॉइंट कॉन्फ़िगर नहीं है।',
+        'mis.tempPinUnsavedHint': ' अस्थायी मानचित्र पिन ({{lat}}, {{lng}}) अभी मिशन के रूप में सहेजा नहीं गया है।',
+        'mis.createHeading': 'मिशन कॉन्फ़िगरेशन बनाएँ / संपादित करें',
+        'mis.input.titlePh': 'मिशन शीर्षक',
+        'mis.input.destPh': 'गंतव्य नाम',
+        'mis.input.latPh': 'लक्ष्य अक्षांश (-90 से 90)',
+        'mis.input.lngPh': 'लक्ष्य देशांतर (-180 से 180)',
+        'mis.input.payloadPh': 'पेलोड विवरण',
+        'mis.priority.urgent': 'अत्यावश्यक',
+        'mis.priority.critical': 'गंभीर',
+        'mis.priority.routine': 'सामान्य',
+        'mis.saveBtn': 'मिशन कॉन्फ़िग सहेजें',
+        'mis.saveEditBtn': '{{id}} सहेजें',
+        'mis.usePinBtn': 'मानचित्र पिन निर्देशांक उपयोग करें',
+        'mis.cancelEditBtn': 'संपादन रद्द करें',
+        'mis.queueLabel': 'मिशन कतार',
+        'mis.noMissions': 'कोई मिशन उपलब्ध नहीं है।',
+        'mis.status.savedConfig': 'सहेजा गया कॉन्फ़िग',
+        'mis.status.pending': 'लंबित',
+        'mis.status.cancelled': 'रद्द',
+        'mis.formErrCoords': 'मान्य अक्षांश (-90 से 90) और देशांतर (-180 से 180) दर्ज करें।',
+        'mis.formErrUpdate': 'मिशन अपडेट करने में विफल (बैकएंड और MongoDB स्थिति जांचें)।',
+        'mis.formErrSave': 'मिशन सहेजने में विफल।',
+        'mis.confirmDelete': 'क्या आप मिशन कॉन्फ़िगरेशन {{id}} को हटाना/रद्द करना चाहते हैं?',
+        'mis.eventTimeline': 'इवेंट समयरेखा',
+        'mis.noLogs': 'कोई मिशन घटना दर्ज नहीं हुई है।',
+
+        // Hardware Status Page
+        'hw.title': 'हार्डवेयर स्थिति',
+        'hw.subtitle': 'कनेक्टेड ड्रोन हार्डवेयर के घटकों का स्वास्थ्य और सेंसर तत्परता',
+        'hw.name.bridge': 'ESP32 DevKit V1 टेलीमेट्री ब्रिज',
+        'hw.name.pixhawk': 'Pixhawk 2.4.8 फ्लाइट कंट्रोलर',
+        'hw.name.gps': 'u-blox NEO-M8N GPS + कंपास',
+        'hw.name.battery': 'बैटरी और पावर मॉड्यूल',
+        'hw.name.rc': 'FlySky FS-i6S ट्रांसमीटर',
+        'hw.name.esc': 'ESC और मोटर्स (M1–M4)',
+        'hw.name.camera': 'AI Thinker ESP32-CAM',
+        'hw.name.servo': 'SG90 पेलोड रिलीज़ सर्वो',
+        'hw.desc.bridge.connRssi': 'टेलीमेट्री ब्रिज ऑनलाइन है (Wi-Fi {{rssi}} dBm)।',
+        'hw.desc.bridge.conn': 'ड्रोन से टेलीमेट्री लिंक प्राप्त हो रहा है।',
+        'hw.desc.bridge.unavail': 'डिवाइस कनेक्शन स्थिति अनुपलब्ध है।',
+        'hw.desc.bridge.off': 'टेलीमेट्री ब्रिज ऑफ़लाइन है।',
+        'hw.desc.pixhawk.conn': 'उड़ान मोड {{mode}}{{arm}}।',
+        'hw.desc.pixhawk.wait': 'फ्लाइट कंट्रोलर टेलीमेट्री की प्रतीक्षा है।',
+        'hw.desc.pixhawk.stale': 'फ्लाइट कंट्रोलर टेलीमेट्री रुकी हुई है।',
+        'hw.desc.pixhawk.off': 'फ्लाइट कंट्रोलर कनेक्ट नहीं है।',
+        'hw.desc.gps.connSats': '{{fix}} · {{sats}} उपग्रह{{hdop}}।',
+        'hw.desc.gps.conn': 'लाइव GPS स्थिति प्राप्त हो रही है।',
+        'hw.desc.gps.noFixSats': 'उपग्रह लॉक खोज रहा है ({{sats}} दृश्यमान)।',
+        'hw.desc.gps.noFix': 'उपग्रह लॉक की प्रतीक्षा है।',
+        'hw.desc.gps.wait': 'GPS टेलीमेट्री की प्रतीक्षा है।',
+        'hw.desc.gps.stale': 'GPS टेलीमेट्री रुकी हुई है।',
+        'hw.desc.gps.off': 'GPS रिसीवर कनेक्ट नहीं है।',
+        'hw.desc.batt.connActive': 'पावर टेलीमेट्री सक्रिय है।',
+        'hw.desc.batt.unverifiedLabel': 'वोल्टेज असत्यापित',
+        'hw.desc.batt.invalid': 'अमान्य वोल्टेज रीडिंग ({{raw}} V)।',
+        'hw.desc.batt.unavailPct': 'चार्ज {{pct}}% · वोल्टेज अनुपलब्ध।',
+        'hw.desc.batt.unavail': 'बैटरी टेलीमेट्री अनुपलब्ध है।',
+        'hw.desc.batt.wait': 'बैटरी टेलीमेट्री की प्रतीक्षा है।',
+        'hw.desc.batt.stale': 'बैटरी टेलीमेट्री रुकी हुई है।',
+        'hw.desc.batt.off': 'पावर मॉड्यूल कनेक्ट नहीं है।',
+        'hw.desc.rc.connRssi': 'रेडियो लिंक सक्रिय है ({{rssi}} dBm)।',
+        'hw.desc.rc.conn': 'रेडियो नियंत्रण लिंक सक्रिय है।',
+        'hw.desc.rc.unavail': 'रेडियो सिग्नल टेलीमेट्री अनुपलब्ध है।',
+        'hw.desc.rc.stale': 'रेडियो लिंक अपडेट रुके हुए हैं।',
+        'hw.desc.rc.off': 'ट्रांसमीटर लिंक कनेक्ट नहीं है।',
+        'hw.desc.esc.connRpm': 'मोटर टेलीमेट्री सक्रिय (औसत {{rpm}} RPM)।',
+        'hw.desc.esc.conn': 'मोटर टेलीमेट्री सक्रिय है।',
+        'hw.desc.esc.unavail': 'मोटर टेलीमेट्री अनुपलब्ध है।',
+        'hw.desc.esc.stale': 'मोटर टेलीमेट्री रुकी हुई है।',
+        'hw.desc.esc.off': 'ESC टेलीमेट्री कनेक्ट नहीं है।',
+        'hw.desc.camera.unavail': 'कैमरा स्ट्रीम अनुपलब्ध है।',
+        'hw.desc.servo.conn': 'पेलोड स्थिति: {{status}}।',
+        'hw.desc.servo.pwmOnly': 'सर्वो सक्रिय; रिलीज़ स्थिति रिपोर्ट नहीं की गई।',
+        'hw.desc.servo.notReported': 'पेलोड रिलीज़ स्थिति रिपोर्ट नहीं की गई।',
+        'hw.desc.servo.stale': 'पेलोड स्थिति अपडेट रुके हुए हैं।',
+        'hw.desc.servo.off': 'पेलोड सर्वो कनेक्ट नहीं है।',
+        'hw.warn.socketDown': 'ग्राउंड स्टेशन कनेक्शन अनुपलब्ध है।',
+        'hw.warn.weakWifi': 'कमज़ोर Wi-Fi सिग्नल',
+        'hw.warn.hbTimeout': 'फ्लाइट कंट्रोलर हार्टबीट टाइमआउट हो गया।',
+
+        // Flight History Page
+        'hist.title': 'उड़ान इतिहास',
+        'hist.subtitle': 'बैकएंड और MongoDB Atlas द्वारा संग्रहित सत्यापित उड़ान सत्र',
+        'hist.searchPh': 'Flight ID, मिशन या गंतव्य खोजें...',
+        'hist.filter.all': 'सभी दर्ज उड़ानें',
+        'hist.filter.local': 'स्थानीय ब्राउज़र संग्रहण',
+        'hist.filter.confirmed': 'सत्यापित लैंडिंग',
+        'hist.col.id': 'Flight ID',
+        'hist.col.window': 'समय अवधि',
+        'hist.col.duration': 'अवधि',
+        'hist.col.maxAlt': 'अधिकतम ऊँचाई',
+        'hist.col.maxSpd': 'अधिकतम गति',
+        'hist.col.outcome': 'परिणाम और स्रोत',
+        'hist.col.details': 'विवरण',
+        'hist.empty': 'कोई उड़ान रिकॉर्ड नहीं है।',
+        'hist.detDestLabel': 'गंतव्य और स्रोत:',
+        'hist.detRouteLabel': 'मार्ग:',
+        'hist.detSummaryLabel': 'सारांश:',
+        'hist.detMissionId': '{{id}} · मिशन: {{mission}}',
+        'hist.noWaypoints': 'कोई मार्ग वेपॉइंट जुड़ा नहीं है',
+        'hist.summaryLine': 'समय: {{start}} – {{end}} · अधिकतम ऊँचाई: {{alt}} · अधिकतम गति: {{spd}} · न्यूनतम वोल्टेज: {{volt}} V · पथ बिंदु: {{pts}}',
+        'hist.outcome.rtl': 'सत्यापित RTL और डिसआर्म',
+        'hist.outcome.land': 'सत्यापित लैंडिंग / डिसआर्म',
+
+        // Alerts Page
+        'alerts.title': 'अलर्ट और सूचनाएँ',
+        'alerts.subtitle': 'वास्तविक टेलीमेट्री घटनाएँ, लिंक स्थिति परिवर्तन और बैटरी चेतावनियाँ',
+        'alerts.filter.all': 'सभी अलर्ट',
+        'alerts.filter.unread': 'अपठित',
+        'alerts.filter.critical': 'गंभीर',
+        'alerts.filter.warnings': 'चेतावनियाँ',
+        'alerts.filter.resolved': 'हल किए गए',
+        'alerts.markAllRead': 'सभी को पठित चिह्नित करें',
+        'alerts.markRead': 'पठित चिह्नित करें',
+        'alerts.empty': 'कोई सक्रिय अलर्ट नहीं।',
+        'alerts.emptyFiltered': 'इस फ़िल्टर से कोई अलर्ट मेल नहीं खाता।',
+        'alerts.group.critical': 'गंभीर',
+        'alerts.group.warnings': 'चेतावनियाँ',
+        'alerts.group.info': 'जानकारी',
+        'alerts.group.resolved': 'हल किए गए / ऐतिहासिक',
+        'alerts.level.critical': 'गंभीर',
+        'alerts.level.warning': 'चेतावनी',
+        'alerts.level.info': 'सूचना',
+        'alerts.statusResolved': 'हल: {{time}}',
+        'alerts.metaLine': 'ID: {{id}} · समय: {{time}}{{resolved}} · गंभीरता: {{sev}} · हार्डवेयर: {{hw}} · मिशन: {{mis}}',
+        'alerts.metaResolvedPart': ' · हल: {{time}}',
+        'alert.title.geofence_outside': 'ड्रोन जियोफेंस सीमा से बाहर',
+        'alert.title.poor_gps_quality': 'कमज़ोर GPS स्थिति गुणवत्ता',
+        'alert.title.gps_fix_lost': 'GPS फिक्स खो गया',
+        'alert.title.telemetry_stale': 'टेलीमेट्री पुरानी है',
+        'alert.title.low_battery': 'बैटरी कम (<20%)',
+        'alert.title.pixhawk_heartbeat_lost': 'Pixhawk हार्टबीट टाइमआउट',
+        'alert.title.armed': 'ड्रोन आर्म्ड',
+        'alert.title.disarmed': 'ड्रोन डिसआर्म्ड',
+        'alert.title.flight_recorded': 'उड़ान सत्र दर्ज किया गया',
+
+        // Settings Page
+        'set.title': 'सेटिंग्स',
+        'set.subtitle': 'ड्रोन पहचान, क्लाउड बैकएंड REST API व Socket.IO एंडपॉइंट, होम/जियोफेंस निर्देशांक और सूचनाएँ कॉन्फ़िगर करें',
+        'set.sec1.title': 'ड्रोन और ऑपरेटर होम कॉन्फ़िगरेशन',
+        'set.droneName': 'ड्रोन नाम',
+        'set.droneId': 'ड्रोन ID',
+        'set.battCells': 'बैटरी पैक सेल',
+        'set.battCells.none': 'कॉन्फ़िगर नहीं (≥6.0 V मल्टी-सेल)',
+        'set.homeName': 'होम नाम',
+        'set.homeLat': 'होम अक्षांश',
+        'set.homeLng': 'होम देशांतर',
+        'set.geofenceM': 'जियोफेंस त्रिज्या (m)',
+        'set.geofenceCaption': 'केवल दृश्य ग्राउंड-स्टेशन जियोफेंस (होम के चारों ओर 10–50,000 m)। यह ArduPilot हार्डवेयर फेंस सेट नहीं करता और न ही उड़ान कमांड भेजता है।',
+        'set.sec2.title': 'बैकएंड और हार्डवेयर कनेक्शन निदान',
+        'set.diag.rest': 'REST API स्थिति',
+        'set.diag.sio': 'Socket.IO स्थिति',
+        'set.diag.ws': 'ESP32 डिवाइस WebSocket',
+        'set.diag.rssi': 'ESP32 Wi-Fi RSSI',
+        'set.diag.pktCount': 'पैकेट संख्या',
+        'set.diag.pktUnit': '{{count}} पैकेट',
+        'set.diag.lastRx': 'अंतिम प्राप्त पैकेट',
+        'set.diag.never': 'कभी नहीं',
+        'set.diag.db': 'MongoDB स्थिति',
+        'set.diag.dbConnected': 'MongoDB: कनेक्टेड',
+        'set.diag.lastErr': 'अंतिम कनेक्शन त्रुटि',
+        'set.diag.none': 'कोई नहीं',
+        'set.diag.source': 'टेलीमेट्री स्रोत',
+        'set.diag.restConnected': 'कनेक्टेड ({{host}})',
+        'set.diag.restConfigured': 'कॉन्फ़िगर किया गया ({{host}})',
+        'set.diag.restAuthReq': 'प्रमाणीकरण आवश्यक ({{host}})',
+        'set.apiUrl': 'बैकएंड REST API बेस URL',
+        'set.wsUrl': 'बैकएंड Socket.IO URL',
+        'set.testBtn': 'जांचें',
+        'set.testingBtn': 'जांच जारी...',
+        'set.testingMsg': 'बैकएंड REST और Socket.IO कनेक्टिविटी जांची जा रही है...',
+        'set.testConnected': 'कनेक्टेड: {{msg}}',
+        'set.testFailed': 'विफल: {{msg}}',
+        'set.opToken': 'ऑपरेटर एक्सेस टोकन',
+        'set.opTokenPh': 'सत्र प्रमाणित करने के लिए OPERATOR_TOKEN दर्ज करें (स्रोत या localStorage में सहेजा नहीं जाता)',
+        'set.auth.signedIn': 'प्रमाणित (सत्र सक्रिय)',
+        'set.auth.required': 'साइन-इन आवश्यक (401)',
+        'set.auth.notSignedIn': 'साइन इन नहीं है',
+        'set.auth.signInBtn': 'साइन इन करें',
+        'set.auth.signingInBtn': 'साइन इन जारी...',
+        'set.auth.signOutBtn': 'साइन आउट',
+        'set.auth.verifying': 'ऑपरेटर क्रेडेंशियल सत्यापित किए जा रहे हैं...',
+        'set.auth.active': 'सत्र सक्रिय है।',
+        'set.auth.activeExpires': 'सत्र सक्रिय है (समाप्ति {{time}})।',
+        'set.auth.failed': 'ऑपरेटर प्रमाणीकरण विफल रहा।',
+        'set.auth.signedOut': 'साइन आउट हो गया। ऑपरेटर सत्र हटाया गया।',
+        'set.sec3.title': 'डिस्प्ले प्राथमिकताएँ',
+        'set.units': 'इकाइयाँ',
+        'set.units.metric': 'मेट्रिक (m, m/s)',
+        'set.units.imperial': 'इंपीरियल (ft, mph)',
+        'set.defaultMap': 'डिफ़ॉल्ट मानचित्र परत',
+        'set.defaultMap.sat': 'सैटेलाइट (Esri)',
+        'set.defaultMap.std': 'मानक',
+        'set.pollMs': 'REST पोल अंतराल (ms)',
+        'set.followAuto': 'लाइव GPS फिक्स सक्रिय होने पर स्वचालित रूप से ड्रोन का अनुसरण करें',
+        'set.sec4.title': 'सूचनाएँ',
+        'set.notifyBatt': 'कम बैटरी (<20%) पर गंभीर अलर्ट',
+        'set.notifyStale': 'पुरानी टेलीमेट्री (>3.5s) पर चेतावनी अलर्ट',
+        'set.sec5.title': 'परिचय',
+        'set.about.app': 'एप्लिकेशन',
+        'set.about.fc': 'फ्लाइट कंट्रोलर',
+        'set.about.link': 'वायरलेस लिंक',
+        'set.resetBtn': 'डिफ़ॉल्ट रीसेट करें',
+        'set.saveBtn': 'सेटिंग्स सहेजें',
+        'set.confirmReset': 'क्या सभी ऑपरेटर सेटिंग्स को डिफ़ॉल्ट पर रीसेट करें?',
+        'set.resetDone': 'सेटिंग्स डिफ़ॉल्ट पर रीसेट की गईं।',
+        'set.savedApplied': 'सेटिंग्स सहेजी और लागू की गईं।',
+        'set.savedAuthed': 'सेटिंग्स सहेजी गईं और ऑपरेटर सत्र प्रमाणित हुआ।',
+        'set.savedAuthFailed': 'सेटिंग्स सहेजी गईं, पर साइन-इन विफल रहा: {{err}}',
+        'set.err.apiUrl': 'अमान्य बैकएंड API URL (https:// या http:// से शुरू होना चाहिए)।',
+        'set.err.wsUrl': 'अमान्य Socket.IO URL (https:// या http:// से शुरू होना चाहिए)।',
+        'set.err.latLngPair': 'होम अक्षांश और होम देशांतर दोनों एक साथ दर्ज करने आवश्यक हैं।',
+        'set.err.latRange': 'होम अक्षांश -90 से 90 के बीच मान्य संख्या होनी चाहिए।',
+        'set.err.lngRange': 'होम देशांतर -180 से 180 के बीच मान्य संख्या होनी चाहिए।',
+        'set.err.geoRange': 'जियोफेंस त्रिज्या 10 से 50,000 मीटर के बीच होनी चाहिए।',
+        'set.err.geoNeedHome': 'मान्य होम अक्षांश और देशांतर के बिना जियोफेंस त्रिज्या सक्षम नहीं की जा सकती।',
+
+        // RTL Modal
+        'rtl.title': 'मैनुअल उड़ान नियंत्रण — FlySky FS-i6S का उपयोग करें',
+        'rtl.body': 'टेलीमेट्री-ओनली ESP32 ब्रिज v1.0 में ब्राउज़र से उड़ान कमांड भेजना अक्षम है। इस ग्राउंड स्टेशन से कोई RTL, टेकऑफ़, ब्रेक या सर्वो कमांड नहीं भेजा जाता। उड़ान मोड और RTL को सीधे FlySky FS-i6S ट्रांसमीटर से नियंत्रित करें।',
+        'rtl.understood': 'समझ गया'
+    };
+
+    const DICTIONARIES = { en, hi };
+
+    let activeLang = DEFAULT_LANG;
+
+    function normalizeLang(lang) {
+        return SUPPORTED_LANGS.has(lang) ? lang : DEFAULT_LANG;
+    }
+
+    function loadLanguage() {
         try {
-            const storage = global.localStorage || (typeof localStorage !== 'undefined' ? localStorage : null);
-            if (!storage) return { ...DEFAULT_PROFILE_PREFS };
-            const raw = storage.getItem(PROFILE_PREFS_KEY);
-            if (!raw) return { ...DEFAULT_PROFILE_PREFS };
-            const parsed = JSON.parse(raw);
-            return sanitizeProfilePrefs(parsed);
+            const raw = global.localStorage ? global.localStorage.getItem(LANG_STORAGE_KEY) : null;
+            return normalizeLang(raw);
         } catch (_) {
-            return { ...DEFAULT_PROFILE_PREFS };
+            return DEFAULT_LANG;
         }
     }
 
-    function deriveInitials(name, explicit) {
-        const cleanExp = String(explicit || '').trim().toUpperCase().replace(/[^A-Z0-9\u0900-\u097F]/g, '');
-        if (cleanExp) return cleanExp.slice(0, 3);
-        const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
-        if (!parts.length) return 'OP';
-        if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-        return (parts[0][0] + parts[1][0]).toUpperCase();
+    function interpolate(str, vars) {
+        if (!vars || typeof str !== 'string') return str;
+        return str.replace(/\{\{(\w+)\}\}/g, (_, k) =>
+            Object.prototype.hasOwnProperty.call(vars, k) && vars[k] !== undefined && vars[k] !== null
+                ? String(vars[k])
+                : ''
+        );
     }
 
-    function sanitizeProfilePrefs(raw) {
-        const input = raw && typeof raw === 'object' ? raw : {};
-        const displayName = String(input.displayName || '').trim().slice(0, 40) || DEFAULT_PROFILE_PREFS.displayName;
-        const roleTitle = String(input.roleTitle || '').trim().slice(0, 40) || DEFAULT_PROFILE_PREFS.roleTitle;
-        const initials = deriveInitials(displayName, input.initials);
-        const theme = input.theme === 'dark' || input.theme === 'system' ? input.theme : 'light';
-        const language = input.language === 'hi' ? 'hi' : 'en';
-        const density = input.density === 'compact' ? 'compact' : 'comfortable';
-        return { displayName, roleTitle, initials, theme, language, density };
-    }
-
-    function saveProfilePrefs(partial) {
-        const prev = getProfilePrefs();
-        const nextRaw = { ...prev, ...(partial || {}) };
-        if (
-            partial &&
-            Object.prototype.hasOwnProperty.call(partial, 'displayName') &&
-            !Object.prototype.hasOwnProperty.call(partial, 'initials') &&
-            prev.initials === deriveInitials(prev.displayName, '')
-        ) {
-            nextRaw.initials = deriveInitials(nextRaw.displayName, '');
+    function t(key, enFallbackOrVars, maybeVars) {
+        let fallback = null;
+        let vars = null;
+        if (typeof enFallbackOrVars === 'string') {
+            fallback = enFallbackOrVars;
+            vars = maybeVars || null;
+        } else if (enFallbackOrVars && typeof enFallbackOrVars === 'object') {
+            vars = enFallbackOrVars;
         }
-        const merged = sanitizeProfilePrefs(nextRaw);
-        try {
-            const storage = global.localStorage || (typeof localStorage !== 'undefined' ? localStorage : null);
-            if (storage) {
-                storage.setItem(PROFILE_PREFS_KEY, JSON.stringify(merged));
+        const dict = DICTIONARIES[activeLang] || DICTIONARIES.en;
+        let raw = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : undefined;
+        if (raw === undefined) {
+            raw = Object.prototype.hasOwnProperty.call(DICTIONARIES.en, key) ? DICTIONARIES.en[key] : undefined;
+        }
+        if (raw === undefined) {
+            raw = fallback !== null ? fallback : key;
+        }
+        return interpolate(raw, vars);
+    }
+
+    function applyDomTranslations(rootEl) {
+        const doc = rootEl || global.document;
+        if (!doc) return;
+        if (doc.documentElement && typeof doc.documentElement.setAttribute === 'function') {
+            doc.documentElement.setAttribute('lang', activeLang);
+            doc.documentElement.setAttribute('data-lang', activeLang);
+        }
+        if (typeof doc.querySelectorAll !== 'function') return;
+        doc.querySelectorAll('[data-i18n]').forEach((el) => {
+            const key = el.getAttribute('data-i18n');
+            if (key) el.textContent = t(key);
+        });
+        doc.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+            const key = el.getAttribute('data-i18n-placeholder');
+            if (key && typeof el.setAttribute === 'function') {
+                el.setAttribute('placeholder', t(key));
             }
-        } catch (_) {}
-        applyProfilePreferences(merged);
-        return merged;
+        });
+        doc.querySelectorAll('[data-i18n-title]').forEach((el) => {
+            const key = el.getAttribute('data-i18n-title');
+            if (key && typeof el.setAttribute === 'function') {
+                el.setAttribute('title', t(key));
+            }
+        });
+        doc.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
+            const key = el.getAttribute('data-i18n-aria-label');
+            if (key && typeof el.setAttribute === 'function') {
+                el.setAttribute('aria-label', t(key));
+            }
+        });
     }
 
-    function getProfilePrefs() {
-        return safeReadPrefs();
+    function setLanguage(lang, { persist = true } = {}) {
+        activeLang = normalizeLang(lang);
+        if (persist) {
+            try {
+                if (global.localStorage) {
+                    global.localStorage.setItem(LANG_STORAGE_KEY, activeLang);
+                }
+            } catch (_) { }
+        }
+        applyDomTranslations(global.document);
+        return activeLang;
     }
 
     function getLanguage() {
-        return activeLanguage || getProfilePrefs().language || 'en';
+        return activeLang;
     }
 
-    function t(key, vars = {}, langOverride = null) {
-        const lang = langOverride || getLanguage();
-        const table = DICT[lang] || DICT.en;
-        let str = Object.prototype.hasOwnProperty.call(table, key)
-            ? table[key]
-            : Object.prototype.hasOwnProperty.call(DICT.en, key)
-                ? DICT.en[key]
-                : key;
-        if (vars && typeof vars === 'object') {
-            for (const [k, v] of Object.entries(vars)) {
-                str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v ?? ''));
-            }
-        }
-        return str;
-    }
-
-    const STATUS_TO_KEY = {
-        'Connected': 'status.connected',
-        'Live Hardware': 'status.liveHardware',
-        'Offline': 'status.offline',
-        'Waiting for Telemetry': 'status.waitingTelemetry',
-        'Waiting for Data': 'status.waitingData',
-        'Stale': 'status.stale',
-        'Disconnected': 'status.disconnected',
-        'No Fix': 'status.noFix',
-        'Unverified': 'status.unverified',
-        'Invalid': 'status.invalid',
-        'Unavailable': 'status.unavailable',
-        'Not Reported': 'status.notReported',
-        'Camera Not Connected': 'status.cameraDisconnected',
-        'Auth Required': 'status.authRequired',
-        'Grounded / Disarmed': 'status.groundedDisarmed',
-        'Armed': 'status.armed',
-        'Disarmed': 'status.disarmed',
-        'Waiting': 'status.waiting',
-        'Good': 'gps.qualGood',
-        'Moderate': 'gps.qualModerate',
-        'Poor': 'gps.qualPoor'
-    };
-
-    function translateStatus(rawStatus, langOverride = null) {
-        const key = STATUS_TO_KEY[String(rawStatus || '').trim()];
-        return key ? t(key, {}, langOverride) : String(rawStatus || '');
-    }
-
-    function applyResolvedTheme(themePref) {
-        const doc = global.document || (typeof document !== 'undefined' ? document : null);
-        if (!doc || !doc.documentElement) return 'light';
-        const sysDark = typeof global.matchMedia === 'function'
-            ? global.matchMedia('(prefers-color-scheme: dark)').matches
-            : false;
-        const resolved = themePref === 'system' ? (sysDark ? 'dark' : 'light') : (themePref === 'dark' ? 'dark' : 'light');
-        const root = doc.documentElement;
-        root.setAttribute('data-theme', resolved);
-        if (root.classList) {
-            if (typeof root.classList.toggle === 'function') root.classList.toggle('dark', resolved === 'dark');
-            else if (resolved === 'dark') root.classList.add('dark');
-            else root.classList.remove('dark');
-        }
-        return resolved;
-    }
-
-    function bindSystemThemeWatcher(themePref) {
-        if (typeof global.matchMedia !== 'function') return;
-        if (mediaQueryList && mediaListener) {
-            if (typeof mediaQueryList.removeEventListener === 'function') {
-                mediaQueryList.removeEventListener('change', mediaListener);
-            } else if (typeof mediaQueryList.removeListener === 'function') {
-                mediaQueryList.removeListener(mediaListener);
-            }
-            mediaQueryList = null;
-            mediaListener = null;
-        }
-        if (themePref !== 'system') return;
-        mediaQueryList = global.matchMedia('(prefers-color-scheme: dark)');
-        mediaListener = () => {
-            applyResolvedTheme('system');
-            try {
-                if (typeof global.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
-                    global.dispatchEvent(new global.CustomEvent('medicopter:theme-changed'));
-                }
-            } catch (_) {}
+    function translateFlightStage(label) {
+        const map = {
+            'Waiting for Pixhawk': 'stage.waitingPixhawk',
+            'Disconnected': 'stage.disconnected',
+            'Stale Telemetry': 'stage.staleTelemetry',
+            'Grounded / Disarmed': 'stage.groundedDisarmed',
+            'Armed / Standby': 'stage.armedStandby',
+            'Standby': 'stage.standby',
+            'Takeoff': 'stage.takeoff',
+            'En Route': 'stage.en_route',
+            'Drop Zone / Hover': 'stage.drop_zone',
+            'Delivering Payload': 'stage.delivering',
+            'Returning Home': 'stage.returning',
+            'Landed': 'stage.landed'
         };
-        if (typeof mediaQueryList.addEventListener === 'function') {
-            mediaQueryList.addEventListener('change', mediaListener);
-        } else if (typeof mediaQueryList.addListener === 'function') {
-            mediaQueryList.addListener(mediaListener);
-        }
+        return map[label] ? t(map[label], label) : (label || t('map.banner.waitingHw', 'Waiting for hardware data'));
     }
 
-    function applyDomTranslations(langOverride = null) {
-        const lang = langOverride || getLanguage();
-        activeLanguage = lang;
-        const doc = global.document || (typeof document !== 'undefined' ? document : null);
-        if (!doc) return;
-        if (doc.documentElement) doc.documentElement.setAttribute('lang', lang);
-
-        if (typeof doc.querySelectorAll === 'function') {
-            doc.querySelectorAll('[data-i18n]').forEach((el) => {
-                const k = el.getAttribute('data-i18n');
-                if (k) el.textContent = t(k, {}, lang);
-            });
-            doc.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
-                const k = el.getAttribute('data-i18n-placeholder');
-                if (k) el.setAttribute('placeholder', t(k, {}, lang));
-            });
-            doc.querySelectorAll('[data-i18n-title]').forEach((el) => {
-                const k = el.getAttribute('data-i18n-title');
-                if (k) el.setAttribute('title', t(k, {}, lang));
-            });
-        }
+    function translateStatus(status) {
+        const map = {
+            'Connected': 'common.connected',
+            'Disconnected': 'common.disconnected',
+            'Stale': 'common.stale',
+            'Waiting for Data': 'common.waitingForData',
+            'Not Connected': 'common.notConnected',
+            'Camera Not Connected': 'common.notConnected',
+            'Not Reported': 'common.notReported',
+            'Unavailable': 'common.unavailable',
+            'Status Unavailable': 'common.statusUnavailable',
+            'Unverified': 'common.unverified',
+            'Invalid': 'common.invalid',
+            'Warning': 'common.warning',
+            'No Fix': 'common.noFix',
+            'Waiting': 'common.waiting',
+            'Saved Config': 'mis.status.savedConfig',
+            'Pending': 'mis.status.pending',
+            'Cancelled': 'mis.status.cancelled'
+        };
+        return map[status] ? t(map[status], status) : status;
     }
 
-    function applyProfilePreferences(prefsInput = null) {
-        const prefs = sanitizeProfilePrefs(prefsInput || getProfilePrefs());
-        activeLanguage = prefs.language;
-
-        const doc = global.document || (typeof document !== 'undefined' ? document : null);
-        if (doc && doc.documentElement) {
-            doc.documentElement.setAttribute('data-density', prefs.density);
-            doc.documentElement.setAttribute('lang', prefs.language);
-        }
-        applyResolvedTheme(prefs.theme);
-        bindSystemThemeWatcher(prefs.theme);
-
-        if (doc && typeof doc.getElementById === 'function') {
-            const avatarEl = doc.getElementById('profile-avatar-initials');
-            const nameEl = doc.getElementById('profile-display-name');
-            const roleEl = doc.getElementById('profile-display-role');
-            if (avatarEl) avatarEl.textContent = prefs.initials;
-            if (nameEl) nameEl.textContent = prefs.displayName;
-            if (roleEl) roleEl.textContent = prefs.roleTitle;
-        }
-
-        applyDomTranslations(prefs.language);
-        return prefs;
+    function translateHardwareName(c) {
+        if (!c) return '';
+        const map = {
+            bridge: 'hw.name.bridge',
+            pixhawk: 'hw.name.pixhawk',
+            gps: 'hw.name.gps',
+            battery: 'hw.name.battery',
+            rc: 'hw.name.rc',
+            esc: 'hw.name.esc',
+            camera: 'hw.name.camera',
+            servo: 'hw.name.servo'
+        };
+        return map[c.id] ? t(map[c.id], c.name) : c.name;
     }
+
+    function translateHardwareLabelName(hwLabel) {
+        if (!hwLabel) return '';
+        const exact = {
+            'ESP32 DevKit V1 Telemetry Bridge': 'hw.name.bridge',
+            'Pixhawk 2.4.8 Flight Controller': 'hw.name.pixhawk',
+            'u-blox NEO-M8N GPS + Compass': 'hw.name.gps',
+            'Battery & Power Module': 'hw.name.battery',
+            'FlySky FS-i6S Transmitter': 'hw.name.rc',
+            'ESC & Motors (M1–M4)': 'hw.name.esc',
+            'AI Thinker ESP32-CAM': 'hw.name.camera',
+            'SG90 Payload Release Servo': 'hw.name.servo'
+        };
+        return exact[hwLabel] ? t(exact[hwLabel], hwLabel) : hwLabel;
+    }
+
+    function translateGpsQuality(q, snap) {
+        const qualMap = {
+            good: 'gps.qual.good',
+            moderate: 'gps.qual.moderate',
+            poor: 'gps.qual.poor',
+            unavailable: 'gps.qual.unavailable'
+        };
+        const label = qualMap[q && q.qualityLevel] ? t(qualMap[q.qualityLevel], q.qualityLabel) : (q && q.qualityLabel) || t('common.unavailable');
+        let warning = q && q.warning ? q.warning : null;
+        if (activeLang === 'hi' && warning) {
+            const sats = snap && typeof snap.satellites === 'number' ? snap.satellites : '0';
+            const hdop = snap && typeof snap.hdop === 'number' ? snap.hdop.toFixed(2) : 'N/A';
+            if (/^No GPS fix available/i.test(warning)) warning = t('gps.warn.poorNoFix', { sats });
+            else if (/^Poor GPS lock/i.test(warning)) warning = t('gps.warn.poorSats', { sats });
+            else if (/^High GPS dilution/i.test(warning)) warning = t('gps.warn.poorHdop', { hdop });
+            else if (/^Moderate GPS accuracy/i.test(warning)) warning = t('gps.warn.moderateHdop', { hdop });
+            else if (/^GPS telemetry stale/i.test(warning)) warning = t('gps.warn.stale');
+            else if (/^GPS link disconnected/i.test(warning)) warning = t('gps.warn.disconnected');
+        }
+        return { label, warning };
+    }
+
+    function translateAlert(a, snap) {
+        if (!a) return { title: '', message: '' };
+        if (activeLang === 'en') {
+            return { title: a.title || '', message: a.message || '' };
+        }
+        const titleByCond = {
+            geofence_outside: 'alert.title.geofence_outside',
+            poor_gps_quality: 'alert.title.poor_gps_quality',
+            gps_fix_lost: 'alert.title.gps_fix_lost',
+            telemetry_stale: 'alert.title.telemetry_stale',
+            low_battery: 'alert.title.low_battery',
+            pixhawk_heartbeat_lost: 'alert.title.pixhawk_heartbeat_lost'
+        };
+        const exactTitleMap = {
+            'Aircraft Armed': 'alert.title.armed',
+            'Aircraft Disarmed': 'alert.title.disarmed',
+            'Flight Session Recorded': 'alert.title.flight_recorded',
+            'Aircraft Outside Geofence Boundary': 'alert.title.geofence_outside',
+            'Poor GPS Position Quality': 'alert.title.poor_gps_quality',
+            'GPS Fix Lost': 'alert.title.gps_fix_lost',
+            'Telemetry Stale': 'alert.title.telemetry_stale',
+            'Low Battery (<20%)': 'alert.title.low_battery'
+        };
+        const key = (a.condKey && titleByCond[a.condKey]) || exactTitleMap[a.title];
+        const title = key ? t(key, a.title) : a.title;
+
+        let message = a.message || '';
+        if (a.condKey === 'geofence_outside' && snap && snap.geofence && snap.geofence.status === 'outside') {
+            message = t('gps.geofenceAdvisory', {
+                dist: snap.geofence.distanceM,
+                home: snap.geofence.homeName,
+                radius: snap.geofence.radiusM,
+                excess: snap.geofence.excessM
+            });
+        } else if (a.condKey === 'poor_gps_quality' && snap && snap.gpsQuality) {
+            message = translateGpsQuality(snap.gpsQuality, snap).warning || message;
+        } else if (a.condKey === 'gps_fix_lost') {
+            const m = message.match(/\((\d+)/);
+            message = t('gps.warn.poorNoFix', { sats: m ? m[1] : '0' });
+        } else if (a.condKey === 'telemetry_stale') {
+            const m = message.match(/for\s+(\d+)s/i);
+            message = m
+                ? `${m[1]} सेकंड से कोई वैध हार्डवेयर पैकेट प्राप्त नहीं हुआ है।`
+                : 'टेलीमेट्री डेटा पुराना है।';
+        } else if (a.condKey === 'low_battery') {
+            const m = message.match(/(\d+)%/);
+            message = m ? `Pixhawk बैटरी टेलीमेट्री ${m[1]}% रिपोर्ट कर रही है।` : 'कम बैटरी स्तर रिपोर्ट किया गया।';
+        }
+        return { title, message };
+    }
+
+    activeLang = loadLanguage();
 
     global.MedicopterI18n = {
-        PROFILE_PREFS_KEY,
-        DEFAULT_PROFILE_PREFS,
-        getProfilePrefs,
-        saveProfilePrefs,
-        sanitizeProfilePrefs,
-        deriveInitials,
-        applyProfilePreferences,
-        applyDomTranslations,
-        getLanguage,
+        LANG_STORAGE_KEY,
+        DEFAULT_LANG,
+        DICTIONARIES,
         t,
-        translateStatus
+        getLanguage,
+        setLanguage,
+        loadLanguage,
+        applyDomTranslations,
+        translateFlightStage,
+        translateStatus,
+        translateHardwareName,
+        translateHardwareLabelName,
+        translateGpsQuality,
+        translateAlert
     };
 })(window);
+

@@ -102,38 +102,6 @@
         if (curLbl) curLbl.textContent = `${cleanValues[cleanValues.length - 1].toFixed(1)}${unitSuffix}`;
     }
 
-    function t(key, vars = {}, fallback = '') {
-        if (global.MedicopterI18n && typeof global.MedicopterI18n.t === 'function') {
-            return global.MedicopterI18n.t(key, vars);
-        }
-        return fallback || key;
-    }
-
-    function translateStatus(raw) {
-        if (global.MedicopterI18n && typeof global.MedicopterI18n.translateStatus === 'function') {
-            return global.MedicopterI18n.translateStatus(raw);
-        }
-        return String(raw || '');
-    }
-
-    function haversineMeters(lat1, lng1, lat2, lng2) {
-        const R = 6371000;
-        const toRad = (d) => (d * Math.PI) / 180;
-        const dLat = toRad(lat2 - lat1);
-        const dLng = toRad(lng2 - lng1);
-        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    }
-
-    function fmtDistance(meters, units = 'metric') {
-        if (typeof meters !== 'number' || !Number.isFinite(meters)) return 'N/A';
-        if (units === 'imperial') {
-            const ft = meters * 3.28084;
-            return ft >= 5280 ? `${(ft / 5280).toFixed(2)} mi` : `${Math.round(ft)} ft`;
-        }
-        return meters >= 1000 ? `${(meters / 1000).toFixed(2)} km` : `${Math.round(meters)} m`;
-    }
-
     global.MedicopterUIHelpers = {
         escapeHtml,
         downloadFile,
@@ -141,10 +109,6 @@
         formatLocalDateTime,
         fmtAlt,
         fmtSpeed,
-        fmtDistance,
-        haversineMeters,
-        renderSvgChart,
-        t,
-        translateStatus
+        renderSvgChart
     };
 })(window);

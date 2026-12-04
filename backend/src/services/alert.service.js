@@ -27,14 +27,6 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
         return activeKeysByDevice.get(deviceId);
     }
 
-    function markKeyClean(dedupKey) {
-        if (!dedupKey) return;
-        if (cleanKeys.size >= 500) {
-            cleanKeys.clear();
-        }
-        cleanKeys.add(dedupKey);
-    }
-
     function pushMemoryAlert(alertObj) {
         const idx = memoryAlerts.findIndex((a) => a.id === alertObj.id);
         if (idx >= 0) memoryAlerts[idx] = alertObj;
@@ -151,7 +143,7 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
         if (!condKey) return null;
         const dedupKey = `${deviceId}:${condKey}`;
         if (inFlightRaises.has(dedupKey)) {
-            await inFlightRaises.get(dedupKey).catch(() => {});
+            await inFlightRaises.get(dedupKey).catch(() => { });
         }
         const activeMap = getActiveMap(deviceId);
         let existing = activeMap.get(condKey);
@@ -165,7 +157,7 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
             try {
                 const openInDb = await Alert.findOne({ deviceId, condKey, resolved: false }).sort({ createdAt: -1 });
                 if (!openInDb) {
-                    markKeyClean(dedupKey);
+                    cleanKeys.add(dedupKey);
                     return null;
                 }
                 existing = openInDb.toApiJson();
@@ -176,7 +168,7 @@ function createAlertService({ dbManager, onAlertNew, onAlertResolved }) {
         }
 
         activeMap.delete(condKey);
-        markKeyClean(dedupKey);
+        cleanKeys.add(dedupKey);
         existing.resolved = true;
         existing.resolvedAt = resolvedAt;
         existing.resolvedDate = now.toISOString();

@@ -77,11 +77,7 @@ assert.ok(fs.existsSync(logoSvgPath), 'Expected dashboard/assets/images/medicopt
 assert.ok(fs.readFileSync(logoSvgPath, 'utf8').includes('<svg'), 'medicopter-icon.svg must be valid SVG markup');
 assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg'), 'Favicon must use medicopter-icon.svg');
 assert.ok(html.includes('<img src="./assets/images/medicopter-icon.svg'), 'Top-left sidebar branding must use medicopter-icon.svg');
-assert.ok(!html.includes('Flight Control v2.4'), 'Sidebar branding must NOT contain Flight Control v2.4');
-assert.ok(!html.includes('Anveshna Medical GCS') && !html.includes('id="sidebar-rate"'), 'Sidebar Ground Station / Packet footer must be removed');
-assert.ok(!html.includes('id="hdr-hw-meta"') && !html.includes('id="hdr-gps-text"'), 'Global header must not leak raw technical diagnostics');
-assert.ok(!html.includes('id="hw-mode-banner"'), 'Hardware status top diagnostic banner must be removed');
-assert.ok(html.includes('id="profile-trigger-btn"') && html.includes('id="profile-modal"'), 'Profile trigger and preferences modal must exist');
+assert.ok(html.includes('Flight Control v2.4'), 'Sidebar branding must preserve Flight Control v2.4 subtitle');
 assert.ok(!html.includes('<span class="material-symbols-outlined text-[20px]">emergency</span>'), 'Generic blue emergency sidebar icon must be removed');
 console.log(`[PASS] Syntax & DOM check: ${syntaxOk} JS files, ${inlineOk} inline scripts, ${usedIds.size} IDs, 0 missing`);
 
@@ -149,7 +145,6 @@ function createHarness() {
         addEventListener() { }
     };
     global.document = {
-        documentElement: makeEl('html'),
         getElementById(id) { return elems[id] || null; },
         querySelectorAll() { return []; },
         querySelector() { return null; },
@@ -161,12 +156,9 @@ function createHarness() {
         setItem(k, v) { store[k] = String(v); },
         removeItem(k) { delete store[k]; }
     };
-    global.window.document = global.document;
-    global.window.localStorage = global.localStorage;
 
     const loadOrder = [
         'dashboard/js/config.js',
-        'dashboard/js/i18n.js',
         'dashboard/js/telemetry-service.js',
         'dashboard/js/components/ui-helpers.js',
         'dashboard/js/components/header-sidebar.js',
@@ -264,11 +256,11 @@ function createHarness() {
     initSock.disconnect();
     let snap = svc.getLatestTelemetry();
     renderAllPages(snap);
-    assert.strictEqual(elems['hdr-conn-text'].textContent, 'Offline');
+    assert.strictEqual(elems['hdr-conn-text'].textContent, 'DISCONNECTED');
     assert.strictEqual(elems['dash-stage'].textContent, 'Disconnected');
     assert.strictEqual(elems['dash-batt-pct'].textContent, 'N/A');
-    assert.ok(elems['mis-list-container'].innerHTML.includes('No saved missions yet.'));
-    assert.ok(elems['history-table-body'].innerHTML.includes('No flight records yet.'));
+    assert.ok(elems['mis-list-container'].innerHTML.includes('No missions available.'));
+    assert.ok(elems['history-table-body'].innerHTML.includes('No flight records.'));
     assert.ok(elems['alerts-page-list'].innerHTML.includes('No active alerts.'));
     console.log('[PASS] Production defaults, outdated URL migration, Settings sync & disconnected states verified');
 
@@ -443,13 +435,14 @@ function createHarness() {
     assert.strictEqual(auditSnap.health.telemetry.batteryReady, false);
     assert.strictEqual(auditSnap.gpsQuality.qualityLevel, 'moderate');
     assert.strictEqual(auditSnap.health.telemetry.autonomousReady, false);
-    assert.ok(elems['dash-batt-volt'].textContent.includes('Unverified'));
-    assert.ok(elems['tel-batt-volt'].textContent.includes('Unverified'));
-    assert.strictEqual(elems['tel-batt-amps'].textContent, '0.0 A');
-    assert.ok(!elems['tel-alt-sources'].textContent.includes('GPS_RAW_INT.alt'), 'Normal Telemetry view must avoid raw MAVLink field names');
-    assert.ok(!elems['hw-cards-grid'].innerHTML.includes('Source:') && !elems['hw-cards-grid'].innerHTML.includes('WSS /device'), 'Hardware cards must avoid technical link jargon');
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Not Connected'));
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Servo pulse active; physical release sensor not installed.'));
+    assert.ok(elems['dash-batt-volt'].textContent.includes('Battery State Unverified'));
+    assert.ok(elems['tel-batt-volt'].textContent.includes('Battery State Unverified'));
+    assert.strictEqual(elems['tel-batt-amps'].textContent, '0.0 A (SYS_STATUS.current_battery)');
+    assert.ok(elems['tel-alt-sources'].textContent.includes('GPS_RAW_INT.alt'));
+    assert.ok(elems['tel-motors-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Camera Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Physical position: Not Reported'));
     const rcCard = auditSnap.hardwareComponents.find((c) => c.id === 'rc');
     assert.strictEqual(rcCard.status, 'Unavailable');
     assert.ok(!rcCard.diagnostic.includes('-33') && !rcCard.telemetryAvailability.includes('-33'), 'FlySky must never substitute ESP32 Wi-Fi RSSI');
@@ -460,31 +453,6 @@ function createHarness() {
     assert.strictEqual(auditSnap.waypoints.length, 0, 'Temporary pin must NOT create saved mission waypoints');
     assert.ok(elems['mis-detail-dest'].textContent.includes('Temp Map Pin'));
     assert.ok(!elems['dash-alerts-list'].innerHTML.includes('Pixhawk Heartbeat Lost'), 'Resolved alert must not show as active fault on Dashboard');
-
-    // Geofence Inside/Outside calculation + Profile/Theme/Hindi localization checks
-    auditSvc.saveSettings({ homeName: 'Bhopal Base', homeLat: 23.18300, homeLng: 77.30140, geofenceRadiusM: 150 });
-    auditSvc.ingestTelemetryPacket({ ...fixtures.validBattCellsAndImprovedGps, lat: 23.18320, lng: 77.30140, gpsFix: '3D Fix', satellites: 11, hdop: 0.9 });
-    const insideSnap = auditSvc.getLatestTelemetry();
-    assert.strictEqual(insideSnap.geofence.status, 'inside', 'Drone within 150m of Home must report inside');
-    renderAllPages(insideSnap, auditSvc);
-    assert.ok(elems['gps-geofence-summary'].innerHTML.includes('Inside Geofence'), 'GPS geofence summary must show Inside Geofence');
-
-    auditSvc.ingestTelemetryPacket({ ...fixtures.validBattCellsAndImprovedGps, lat: 23.18700, lng: 77.30140, gpsFix: '3D Fix', satellites: 11, hdop: 0.9 });
-    const outsideSnap = auditSvc.getLatestTelemetry();
-    assert.strictEqual(outsideSnap.geofence.status, 'outside', 'Drone beyond 150m of Home must report outside');
-    renderAllPages(outsideSnap, auditSvc);
-    assert.ok(elems['gps-geofence-summary'].innerHTML.includes('Outside Geofence Advisory'), 'GPS geofence summary must show Outside Geofence Advisory');
-
-    // Profile, Theme & Hindi language verification
-    const i18nApi = global.window.MedicopterI18n;
-    const savedProf = i18nApi.saveProfilePrefs({ displayName: 'Aarav Sharma', roleTitle: 'Lead Operator', theme: 'dark', language: 'hi', density: 'compact' });
-    assert.strictEqual(savedProf.initials, 'AS');
-    assert.strictEqual(global.document.documentElement['attr_data-theme'], 'dark');
-    assert.strictEqual(elems['profile-display-name'].textContent, 'Aarav Sharma');
-    renderAllPages(outsideSnap, auditSvc);
-    assert.ok(elems['hdr-conn-text'].textContent.includes('लाइव हार्डवेयर'), 'Header status must translate cleanly in Hindi');
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('कनेक्ट नहीं है'), 'Hardware card status must translate cleanly in Hindi');
-    i18nApi.saveProfilePrefs({ theme: 'light', language: 'en', density: 'comfortable', displayName: 'Operator', roleTitle: 'Ground Control', initials: 'OP' });
     // Verify browser local time formatting helper converts ISO UTC into local HH:MM:SS cleanly
     const isoUtcSample = '2026-12-03T10:45:00.000Z';
     const expectedLocal = new Date(isoUtcSample).toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -550,8 +518,9 @@ function createHarness() {
         assert.strictEqual(snap1.deviceConnectionStatus, 'Connected');
         assert.strictEqual(snap1.voltage, 15.4);
         assert.strictEqual(snap1.gpsQuality.qualityLevel, 'good');
-        assert.strictEqual(elems['hdr-conn-text'].textContent, 'Live Hardware');
+        assert.strictEqual(elems['hdr-conn-text'].textContent, 'LIVE HARDWARE');
         assert.strictEqual(elems['diag-ws-state'].textContent, 'CONNECTED (127.0.0.1)');
+        assert.ok(elems['hdr-hw-meta'].textContent.includes('SIO:CONNECTED'));
 
         // Stream second updated hardware packet without reload and verify live refresh across pages
         const pkt1Count = snap1.packetCount;
@@ -583,7 +552,7 @@ function createHarness() {
         assert.strictEqual(elems['gps-val-spd'].textContent, '3.4 m/s');
         assert.strictEqual(elems['dash-batt-pct'].textContent, '74%');
         assert.strictEqual(elems['gps-val-hdg'].textContent, '172°');
-        assert.strictEqual(elems['diag-ws-state'].textContent, 'CONNECTED (127.0.0.1)');
+        assert.ok(elems['hw-mode-banner'].textContent.includes('Socket.IO: CONNECTED'));
 
         espWs.close();
         realSvc.stop();

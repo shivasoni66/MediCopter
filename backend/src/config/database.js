@@ -5,43 +5,6 @@ const { createLogger } = require('../utils/logger');
 
 const log = createLogger('database');
 
-// Single permanent delegating listeners on the process-wide Mongoose singleton:
-// guarantees constant 1 listener per event (never leaks) and prevents Node's
-// EventEmitter 'Unhandled error' crash if Mongoose emits async driver errors during teardown.
-let singletonListenersAttached = false;
-let activeConnectionBinding = null;
-
-function ensureSingletonListeners() {
-    if (singletonListenersAttached) return;
-    singletonListenersAttached = true;
-    mongoose.set('strictQuery', true);
-    mongoose.set('bufferCommands', false);
-
-    mongoose.connection.on('connected', () => {
-        if (activeConnectionBinding && typeof activeConnectionBinding.onConnected === 'function') {
-            activeConnectionBinding.onConnected();
-        }
-    });
-
-    mongoose.connection.on('disconnected', () => {
-        if (activeConnectionBinding && typeof activeConnectionBinding.onDisconnected === 'function') {
-            activeConnectionBinding.onDisconnected();
-        }
-    });
-
-    mongoose.connection.on('error', (err) => {
-        if (activeConnectionBinding && typeof activeConnectionBinding.onError === 'function') {
-            activeConnectionBinding.onError(err);
-        }
-    });
-}
-
-function releaseBinding(binding) {
-    if (binding && activeConnectionBinding === binding) {
-        activeConnectionBinding = null;
-    }
-}
-
 function sanitizeMongoError(err) {
     if (!err) return 'Unknown database error';
     const msg = err.message || String(err);
@@ -57,12 +20,11 @@ function createDatabaseManager(config) {
         updatedAt: new Date().toISOString()
     };
 
-    let ownBinding = null;
+    let boundListeners = false;
     let TelemetrySampleModel = null;
     let reconnectTimer = null;
     let connectPromise = null;
     let isDisconnecting = false;
-    let isResettingClient = false;
 
     const reconnectIntervalMs = Math.max(1000, Number(config.dbReconnectIntervalMs || 15000));
     const canAutoReconnect = config.enableDbReconnect !== undefined
@@ -121,11 +83,12 @@ function createDatabaseManager(config) {
     }
 
     function bindConnectionEvents() {
-        ensureSingletonListeners();
-        if (ownBinding && activeConnectionBinding === ownBinding) return;
+        if (boundListeners) return;
+        boundListeners = true;
+        mongoose.set('strictQuery', true);
+        mongoose.set('bufferCommands', false);
 
-        const onConnected = () => {
-            if (activeConnectionBinding !== ownBinding) return;
+        mongoose.connection.on('connected', () => {
             if (reconnectTimer) {
                 clearTimeout(reconnectTimer);
                 reconnectTimer = null;
@@ -135,10 +98,9 @@ function createDatabaseManager(config) {
             state.lastError = null;
             state.updatedAt = new Date().toISOString();
             log.info('MongoDB connected');
-        };
+        });
 
-        const onDisconnected = () => {
-            if (activeConnectionBinding !== ownBinding || isResettingClient) return;
+        mongoose.connection.on('disconnected', () => {
             state.connected = false;
             state.status = isDisconnecting
                 ? (state.configured ? 'disconnected' : 'unconfigured')
@@ -146,10 +108,9 @@ function createDatabaseManager(config) {
             state.updatedAt = new Date().toISOString();
             log.warn('MongoDB disconnected');
             scheduleReconnect('connection_lost');
-        };
+        });
 
-        const onError = (err) => {
-            if (activeConnectionBinding !== ownBinding || isDisconnecting || isResettingClient) return;
+        mongoose.connection.on('error', (err) => {
             state.connected = false;
             state.status = 'unavailable';
             state.lastError = sanitizeMongoError(err);
@@ -158,10 +119,7 @@ function createDatabaseManager(config) {
             if (mongoose.connection.readyState !== 1) {
                 scheduleReconnect('connection_error');
             }
-        };
-
-        ownBinding = { onConnected, onDisconnected, onError };
-        activeConnectionBinding = ownBinding;
+        });
     }
 
     async function connect() {
@@ -196,25 +154,15 @@ function createDatabaseManager(config) {
                     state.lastError = null;
                     return true;
                 }
-                if (mongoose.connection.readyState === 2 || mongoose.connection.readyState === 3) {
-                    isResettingClient = true;
-                    try {
-                        await mongoose.disconnect().catch(() => { });
-                    } finally {
-                        isResettingClient = false;
-                    }
+                if (mongoose.connection.readyState === 2) {
+                    await mongoose.disconnect().catch(() => { });
                 }
-                if (isDisconnecting) return false;
                 await mongoose.connect(config.mongodbUri, {
                     serverSelectionTimeoutMS: config.dbConnectTimeoutMs,
                     connectTimeoutMS: config.dbConnectTimeoutMs,
                     socketTimeoutMS: Math.max(config.dbConnectTimeoutMs * 2, 20000),
                     heartbeatFrequencyMS: 10000
                 });
-                if (isDisconnecting) {
-                    await mongoose.disconnect().catch(() => { });
-                    return false;
-                }
                 getTelemetrySampleModel();
                 state.connected = true;
                 state.status = 'connected';
@@ -244,17 +192,12 @@ function createDatabaseManager(config) {
             reconnectTimer = null;
         }
         try {
-            if (connectPromise) {
-                await connectPromise.catch(() => { });
-            }
             if (mongoose.connection.readyState !== 0) {
                 await mongoose.disconnect();
             }
         } catch (err) {
             log.warn('Error during MongoDB disconnect', { error: sanitizeMongoError(err) });
         } finally {
-            releaseBinding(ownBinding);
-            ownBinding = null;
             state.connected = false;
             state.status = state.configured ? 'disconnected' : 'unconfigured';
             state.updatedAt = new Date().toISOString();

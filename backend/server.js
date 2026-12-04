@@ -164,25 +164,14 @@ function createBackendApp(configOverrides = {}) {
     });
 
     const staleIntervalMs = Math.min(1000, Math.max(100, Math.floor(config.staleThresholdMs / 3)));
-    let staleCheckInFlight = false;
-    let isStopping = false;
-
     const staleTimer = setInterval(() => {
-        if (staleCheckInFlight || isStopping) return;
-        staleCheckInFlight = true;
-        telemetryService.checkStaleAll()
-            .catch((err) => {
-                log.warn('Stale check error', { error: err.message });
-            })
-            .finally(() => {
-                staleCheckInFlight = false;
-            });
+        telemetryService.checkStaleAll().catch((err) => {
+            log.warn('Stale check error', { error: err.message });
+        });
     }, staleIntervalMs);
     if (staleTimer.unref) staleTimer.unref();
 
-    const onRuntimeServerError = (err) => {
-        log.error('HTTP server runtime error', { error: err.message, code: err.code });
-    };
+    let isStopping = false;
 
     async function start() {
         await dbManager.connect();
@@ -200,8 +189,9 @@ function createBackendApp(configOverrides = {}) {
             httpServer.listen(config.port, config.host);
         });
 
-        httpServer.off('error', onRuntimeServerError);
-        httpServer.on('error', onRuntimeServerError);
+        httpServer.on('error', (err) => {
+            log.error('HTTP server runtime error', { error: err.message, code: err.code });
+        });
 
         const addr = httpServer.address();
         const boundPort = addr && typeof addr === 'object' ? addr.port : config.port;
@@ -219,12 +209,6 @@ function createBackendApp(configOverrides = {}) {
         if (isStopping) return;
         isStopping = true;
         clearInterval(staleTimer);
-        httpServer.off('error', onRuntimeServerError);
-        if (apiLimiter && apiLimiter.store && typeof apiLimiter.store.shutdown === 'function') {
-            try {
-                apiLimiter.store.shutdown();
-            } catch (_) {}
-        }
         await deviceWs.closeAll();
         await dashboardSocket.closeAll();
         await new Promise((resolve) => {

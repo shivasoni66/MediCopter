@@ -6,8 +6,15 @@
 - **GPS + Compass**: u-blox NEO-M8N
 - **Telemetry Bridge**: ESP32 DevKit V1
 - **RC Transmitter**: FlySky FS-i6S
+- **ESCs & Motors**: 4x SimonK 30A one-way PWM ESCs + brushless motors (M1–M4)
 - **Camera**: AI Thinker ESP32-CAM (separate device)
 - **Payload Mechanism**: SG90 servo release
+
+## Motor & RC Signal Mapping (Pixhawk 2.4.8)
+
+- **Motors M1–M4 (`SERVO_OUTPUT_RAW`)**: Under standard ArduCopter quadcopter configuration (`SERVOn_FUNCTION = 33..36`), **MAIN OUT 1–4** (`servo1_raw..servo4_raw` on MAVLink `SERVO_OUTPUT_RAW` `port == 0`) drive the four **SimonK 30A** ESCs.
+- **No SimonK ESC RPM Feedback (`ESC_TELEMETRY_1_TO_4`)**: SimonK 30A ESCs use one-way PWM signaling only and do not provide bi-directional BLHeli/KISS/DShot serial RPM telemetry to Pixhawk (`rpm: null`). `SERVO_OUTPUT_RAW` shows Pixhawk commanded motor PWM outputs only—never inferred RPM or confirmed motor spin.
+- **FlySky FS-i6S RC Link (`RC_CHANNELS` & `SYS_STATUS`)**: Pixhawk reports active RC stick/switch channels via `RC_CHANNELS.chancount` and `chan1_raw..chan18_raw` independently from `RC_CHANNELS.rssi` (`255` = signal strength unavailable). ESP32 Wi-Fi RSSI (`wifiRssiDbm`) is never substituted for FlySky RX RSSI.
 
 ## Pixhawk 2.4.8 TELEM2 → ESP32 DevKit V1
 

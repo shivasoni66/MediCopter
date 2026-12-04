@@ -5,6 +5,8 @@ const {
     bearingToCompass,
     formatTime,
     evaluateGpsQuality,
+    evaluateRcLinkState,
+    evaluateEscMotorsState,
     validateAndNormalizeTelemetry
 } = require('../utils/telemetry-validator');
 const { createLogger } = require('../utils/logger');
@@ -39,12 +41,16 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             lastHeartbeatAt: null,
             lastGpsAt: null,
             lastRcAt: null,
+            lastRcInputAt: null,
+            lastRssiAt: null,
             lastBattVoltAt: null,
             lastBattPctAt: null,
             lastGlobalPosAt: null,
             lastVfrHudAt: null,
             lastBaroAt: null,
             lastServoAt: null,
+            lastValidMotorPwmAt: null,
+            lastEscRpmAt: null,
             lastSampleSavedAt: 0,
             state: {
                 stageIndex: null,
@@ -85,11 +91,18 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 remainingCapacityMah: null,
                 estMinutes: null,
                 rssiDbm: null,
+                rcChannelCount: null,
+                rcValidChannelCount: null,
+                rcChannels: null,
+                rcInputValid: null,
+                rcInputLost: false,
                 satellites: null,
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
                 servoOutputsUs: null,
+                motorOutputsUs: null,
+                motorOutputsValid: false,
                 rpm: null,
                 lat: null,
                 lng: null,
@@ -167,6 +180,33 @@ function createTelemetryService({ config, dbManager, alertService, flightService
 
         const stage = s.stageIndex !== null && STAGES[s.stageIndex] ? STAGES[s.stageIndex] : null;
         const isGpsStale = rec.lastGpsAt !== null && nowMs - rec.lastGpsAt > SUBSYSTEM_STALE_MS;
+        const isRcStale = rec.lastRcAt !== null && nowMs - rec.lastRcAt > SUBSYSTEM_STALE_MS;
+        const isRssiStale = rec.lastRssiAt !== null && nowMs - rec.lastRssiAt > SUBSYSTEM_STALE_MS;
+        const isServoStale = rec.lastValidMotorPwmAt !== null && nowMs - rec.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
+        const isEscRpmStale = rec.lastEscRpmAt !== null && nowMs - rec.lastEscRpmAt > SUBSYSTEM_STALE_MS;
+
+        const rcLink = evaluateRcLinkState({
+            wsOpen: rec.wsConnected,
+            isStale,
+            isRcStale,
+            isRssiStale,
+            hasRcFrame: rec.lastRcAt !== null || s.rcChannelCount !== null || s.rcChannels !== null,
+            rcInputValid: s.rcInputValid,
+            rcInputLost: s.rcInputLost,
+            rcChannelCount: s.rcChannelCount,
+            rcValidChannelCount: s.rcValidChannelCount,
+            rssiDbm: s.rssiDbm
+        });
+
+        const escMotors = evaluateEscMotorsState({
+            wsOpen: rec.wsConnected,
+            isStale,
+            isServoStale,
+            isEscRpmStale,
+            motorOutputsUs: s.motorOutputsUs,
+            hasValidMotorPwm: s.motorOutputsValid,
+            rpm: s.rpm
+        });
         const isLiveGps =
             s.lat !== null &&
             s.lng !== null &&
@@ -216,6 +256,11 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             heartbeatAgeMs: rec.lastHeartbeatAt !== null ? Math.max(0, nowMs - rec.lastHeartbeatAt) : null,
             gpsAgeServerMs: rec.lastGpsAt !== null ? Math.max(0, nowMs - rec.lastGpsAt) : null,
             rcAgeServerMs: rec.lastRcAt !== null ? Math.max(0, nowMs - rec.lastRcAt) : null,
+            rcInputAgeServerMs: rec.lastRcInputAt !== null ? Math.max(0, nowMs - rec.lastRcInputAt) : null,
+            rssiAgeServerMs: rec.lastRssiAt !== null ? Math.max(0, nowMs - rec.lastRssiAt) : null,
+            servoAgeServerMs: rec.lastServoAt !== null ? Math.max(0, nowMs - rec.lastServoAt) : null,
+            motorPwmAgeServerMs: rec.lastValidMotorPwmAt !== null ? Math.max(0, nowMs - rec.lastValidMotorPwmAt) : null,
+            escRpmAgeServerMs: rec.lastEscRpmAt !== null ? Math.max(0, nowMs - rec.lastEscRpmAt) : null,
             battVoltAgeServerMs: rec.lastBattVoltAt !== null ? Math.max(0, nowMs - rec.lastBattVoltAt) : null,
             battPctAgeServerMs: rec.lastBattPctAt !== null ? Math.max(0, nowMs - rec.lastBattPctAt) : null,
             globalPosAgeServerMs: rec.lastGlobalPosAt !== null ? Math.max(0, nowMs - rec.lastGlobalPosAt) : null,
@@ -223,12 +268,16 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             baroAgeServerMs: rec.lastBaroAt !== null ? Math.max(0, nowMs - rec.lastBaroAt) : null,
             lastGpsAt: rec.lastGpsAt,
             lastRcAt: rec.lastRcAt,
+            lastRcInputAt: rec.lastRcInputAt,
+            lastRssiAt: rec.lastRssiAt,
             lastBattVoltAt: rec.lastBattVoltAt,
             lastBattPctAt: rec.lastBattPctAt,
             lastGlobalPosAt: rec.lastGlobalPosAt,
             lastVfrHudAt: rec.lastVfrHudAt,
             lastBaroAt: rec.lastBaroAt,
             lastServoAt: rec.lastServoAt,
+            lastValidMotorPwmAt: rec.lastValidMotorPwmAt,
+            lastEscRpmAt: rec.lastEscRpmAt,
             lastPacketTimeStr: rec.lastPacketAt ? formatTime(new Date(rec.lastPacketAt)) : 'N/A',
             lastTelemetryAt: rec.lastPacketAt ? new Date(rec.lastPacketAt).toISOString() : null,
             lastHeartbeatAt: rec.lastHeartbeatAt ? new Date(rec.lastHeartbeatAt).toISOString() : null,
@@ -290,13 +339,22 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             currentSource: !isStale ? s.currentSource : 'N/A',
             remainingCapacityMah: !isStale ? s.remainingCapacityMah : null,
             estMinutes: !isStale ? s.estMinutes : null,
-            rssiDbm: !isStale ? s.rssiDbm : null,
+            rssiDbm: !isStale && !isRssiStale ? s.rssiDbm : null,
+            rcChannelCount: !isStale && !isRcStale ? s.rcChannelCount : null,
+            rcValidChannelCount: !isStale && !isRcStale ? s.rcValidChannelCount : null,
+            rcChannels: !isStale && !isRcStale && Array.isArray(s.rcChannels) ? [...s.rcChannels] : null,
+            rcInputValid: !isStale && !isRcStale ? s.rcInputValid : null,
+            rcInputLost: !isStale && !isRcStale ? s.rcInputLost : false,
+            rcLink,
             satellites: !isStale && !isGpsStale ? s.satellites : null,
             gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
             hdop: !isStale && !isGpsStale ? s.hdop : null,
             payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
             servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
-            rpm: !isStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
+            motorOutputsUs: !isStale && !isServoStale && Array.isArray(s.motorOutputsUs) ? [...s.motorOutputsUs] : null,
+            motorOutputsValid: !isStale && !isServoStale ? Boolean(s.motorOutputsValid) : false,
+            rpm: !isStale && !isEscRpmStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
+            escMotors,
             trail: [...s.trail],
             altHistory: [...s.altHistory],
             speedHistory: [...s.speedHistory],
@@ -318,6 +376,11 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                     gpsModuleConnected: gpsQuality.moduleStatus,
                     gpsPositionQuality: gpsQuality.qualityLabel,
                     gpsFreshness: gpsQuality.freshness,
+                    rcStatus: rcLink.status,
+                    rcRssiStatus: rcLink.rssiStatus,
+                    escStatus: escMotors.status,
+                    motorPwmStatus: escMotors.motorPwmStatus,
+                    escRpmStatus: escMotors.escRpmStatus,
                     autonomousReady
                 }
             }
@@ -471,8 +534,38 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             rec.lastVfrHudAt = n.vfrHudAgeMs !== null ? nowMs - n.vfrHudAgeMs : nowMs;
         }
         if (n.baroAlt !== null) rec.lastBaroAt = nowMs;
-        if (n.rssiDbm !== null) rec.lastRcAt = nowMs;
-        if (Array.isArray(n.servoOutputsUs)) rec.lastServoAt = nowMs;
+        if (n.hasRssiField) {
+            if (n.rssiDbm !== null) {
+                rec.lastRssiAt = n.rssiAgeMs !== null ? nowMs - n.rssiAgeMs : nowMs;
+                if (!n.hasRcChannelsField) rec.lastRcAt = rec.lastRssiAt;
+            } else {
+                rec.lastRssiAt = null;
+            }
+        }
+        if (n.hasRcChannelsField) {
+            const rcFrameTs = n.rcAgeMs !== null ? nowMs - n.rcAgeMs : nowMs;
+            rec.lastRcAt = rcFrameTs;
+            if (n.rcInputValid === true) {
+                rec.lastRcInputAt = n.rcInputAgeMs !== null ? nowMs - n.rcInputAgeMs : rcFrameTs;
+            }
+        }
+        if (n.hasServoField) {
+            if (Array.isArray(n.servoOutputsUs)) {
+                const srvTs = n.servoAgeMs !== null ? nowMs - n.servoAgeMs : nowMs;
+                rec.lastServoAt = srvTs;
+                rec.lastValidMotorPwmAt = n.motorOutputsValid ? srvTs : null;
+            } else {
+                rec.lastServoAt = null;
+                rec.lastValidMotorPwmAt = null;
+            }
+        }
+        if (n.hasRpmField) {
+            if (Array.isArray(n.rpm)) {
+                rec.lastEscRpmAt = n.escRpmAgeMs !== null ? nowMs - n.escRpmAgeMs : nowMs;
+            } else {
+                rec.lastEscRpmAt = null;
+            }
+        }
 
         const s = rec.state;
         s.source = n.source;
@@ -602,9 +695,22 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         if (n.currentAmps !== null) s.currentSource = n.currentSource || 'SYS_STATUS.current_battery';
         s.remainingCapacityMah = n.remainingCapacityMah;
         s.estMinutes = n.estMinutes;
-        s.rssiDbm = n.rssiDbm;
-        s.servoOutputsUs = n.servoOutputsUs;
-        s.rpm = n.rpm;
+        if (n.hasRssiField) s.rssiDbm = n.rssiDbm;
+        if (n.hasRcChannelsField) {
+            s.rcChannelCount = n.rcChannelCount;
+            s.rcValidChannelCount = n.rcValidChannelCount;
+            s.rcChannels = Array.isArray(n.rcChannels) ? [...n.rcChannels] : null;
+            s.rcInputValid = n.rcInputValid;
+            s.rcInputLost = n.rcInputLost;
+        }
+        if (n.hasServoField) {
+            s.servoOutputsUs = Array.isArray(n.servoOutputsUs) ? [...n.servoOutputsUs] : null;
+            s.motorOutputsUs = Array.isArray(n.motorOutputsUs) ? [...n.motorOutputsUs] : null;
+            s.motorOutputsValid = n.motorOutputsValid;
+        }
+        if (n.hasRpmField) {
+            s.rpm = Array.isArray(n.rpm) ? [...n.rpm] : null;
+        }
         s.payloadStatus = n.payloadStatus;
 
         if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
@@ -717,7 +823,6 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                         relatedHardware: 'ESP32 DevKit V1 Telemetry Bridge'
                     });
                 }
-                if (!rec.wsConnected || rec.connectionState === 'disconnected') continue;
                 const status = buildDeviceStatus(rec, nowMs);
                 emitter.emit('telemetry:stale', {
                     deviceId: rec.deviceId,

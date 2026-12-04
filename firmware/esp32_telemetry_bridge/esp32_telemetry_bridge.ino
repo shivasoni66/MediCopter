@@ -64,6 +64,14 @@ struct TelemetryState {
     bool hasVfrHud = false;
     bool hasBattery = false;
     bool hasRssi = false;
+    bool hasRcFrame = false;
+    bool hasRcInput = false;
+    bool everHadRcInput = false;
+    bool rcInputLost = false;
+    bool hasRcSysStatus = false;
+    bool rcSysPresent = false;
+    bool rcSysEnabled = false;
+    bool rcSysHealthy = true;
     bool hasEscRpm = false;
 
     // Flight & Mode
@@ -121,9 +129,19 @@ struct TelemetryState {
 
     // Link & ESC
     int rssiDbm = 0;
+    unsigned long lastRssiMs = 0;
+    uint8_t rcChannelCount = 0;
+    uint8_t rcValidChannelCount = 0;
+    uint16_t rcChannels[18] = {0};
+    unsigned long lastRcFrameMs = 0;
+    unsigned long lastRcInputMs = 0;
     int rpm[4] = {0, 0, 0, 0};
+    unsigned long lastEscRpmMs = 0;
     uint16_t servoRaw[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t servoPort = 0;
     bool hasServoRaw = false;
+    bool hasMotorPwm = false;
+    unsigned long lastServoRawMs = 0;
 
     // Diagnostics
     uint32_t uartBytesRx = 0;
@@ -387,25 +405,60 @@ static String buildTelemetryJson() {
         doc["gpsVelMs"] = nullptr;
     }
 
+    // Never substitute ESP32 Wi-Fi RSSI for FlySky RX RSSI
     if (snap.hasRssi) {
         doc["rssiDbm"] = snap.rssiDbm;
+        doc["rssiAgeMs"] = snap.lastRssiMs > 0 ? (nowMs - snap.lastRssiMs) : 0;
     } else {
         doc["rssiDbm"] = nullptr;
+        doc["rssiAgeMs"] = nullptr;
+    }
+
+    if (snap.hasRcFrame) {
+        doc["rcChannelCount"] = snap.rcChannelCount;
+        doc["rcValidChannelCount"] = snap.rcValidChannelCount;
+        doc["rcInputValid"] = snap.hasRcInput;
+        doc["rcInputLost"] = snap.rcInputLost;
+        doc["rcAgeMs"] = nowMs - snap.lastRcFrameMs;
+        if (snap.lastRcInputMs > 0) {
+            doc["rcInputAgeMs"] = nowMs - snap.lastRcInputMs;
+        } else {
+            doc["rcInputAgeMs"] = nullptr;
+        }
+        uint8_t emitCh = snap.rcChannelCount <= 18 ? snap.rcChannelCount : 18;
+        JsonArray rcArr = doc["rcChannels"].to<JsonArray>();
+        for (int i = 0; i < emitCh; i++) {
+            rcArr.add(snap.rcChannels[i]);
+        }
+    } else {
+        doc["rcChannelCount"] = nullptr;
+        doc["rcValidChannelCount"] = nullptr;
+        doc["rcInputValid"] = nullptr;
+        doc["rcInputLost"] = snap.rcInputLost ? true : false;
+        doc["rcAgeMs"] = nullptr;
+        doc["rcInputAgeMs"] = nullptr;
+        doc["rcChannels"] = nullptr;
     }
 
     // Never fabricate motor RPM from servo outputs
     if (snap.hasEscRpm) {
         JsonArray rpmArr = doc["rpm"].to<JsonArray>();
         for (int i = 0; i < 4; i++) rpmArr.add(snap.rpm[i]);
+        doc["escRpmAgeMs"] = snap.lastEscRpmMs > 0 ? (nowMs - snap.lastEscRpmMs) : 0;
     } else {
         doc["rpm"] = nullptr;
+        doc["escRpmAgeMs"] = nullptr;
     }
 
     if (snap.hasServoRaw) {
         JsonArray srvArr = doc["servoOutputsUs"].to<JsonArray>();
         for (int i = 0; i < 8; i++) srvArr.add(snap.servoRaw[i]);
+        doc["servoAgeMs"] = snap.lastServoRawMs > 0 ? (nowMs - snap.lastServoRawMs) : 0;
+        doc["motorOutputsValid"] = snap.hasMotorPwm;
     } else {
         doc["servoOutputsUs"] = nullptr;
+        doc["servoAgeMs"] = nullptr;
+        doc["motorOutputsValid"] = nullptr;
     }
 
     if (snap.hasHeartbeat) {
@@ -469,6 +522,15 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
                 g_state.batteryPct = sys.battery_remaining;
                 g_state.batteryPctSource = "SYS_STATUS.battery_remaining";
                 g_state.lastBattPctMs = millis();
+            }
+            // Bit 16 (0x10000): MAV_SYS_STATUS_SENSOR_RC_RECEIVER (conservative failsafe / RC receiver health)
+            g_state.hasRcSysStatus = true;
+            g_state.rcSysPresent = (sys.onboard_control_sensors_present & 0x10000UL) != 0;
+            g_state.rcSysEnabled = (sys.onboard_control_sensors_enabled & 0x10000UL) != 0;
+            g_state.rcSysHealthy = (sys.onboard_control_sensors_health & 0x10000UL) != 0;
+            if (g_state.rcSysPresent && g_state.rcSysEnabled && !g_state.rcSysHealthy) {
+                g_state.hasRcInput = false;
+                g_state.rcInputLost = true;
             }
             break;
         }
@@ -574,9 +636,49 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
         case MAVLINK_MSG_ID_RC_CHANNELS: {
             mavlink_rc_channels_t rc;
             mavlink_msg_rc_channels_decode(&msg, &rc);
+            unsigned long nowMs = millis();
+            g_state.hasRcFrame = true;
+            g_state.lastRcFrameMs = nowMs;
+            g_state.rcChannelCount = rc.chancount;
+
+            const uint16_t rawCh[18] = {
+                rc.chan1_raw, rc.chan2_raw, rc.chan3_raw, rc.chan4_raw,
+                rc.chan5_raw, rc.chan6_raw, rc.chan7_raw, rc.chan8_raw,
+                rc.chan9_raw, rc.chan10_raw, rc.chan11_raw, rc.chan12_raw,
+                rc.chan13_raw, rc.chan14_raw, rc.chan15_raw, rc.chan16_raw,
+                rc.chan17_raw, rc.chan18_raw
+            };
+            uint8_t validCount = 0;
+            uint8_t primaryValidCount = 0;
+            uint8_t limit = rc.chancount <= 18 ? rc.chancount : 18;
+            for (int i = 0; i < 18; i++) {
+                uint16_t val = rawCh[i];
+                g_state.rcChannels[i] = (val == UINT16_MAX) ? 0 : val;
+                if (i < limit && val >= RC_PWM_MIN_US && val <= RC_PWM_MAX_US) {
+                    validCount++;
+                    if (i < RC_MIN_ACTIVE_CHANNELS) {
+                        primaryValidCount++;
+                    }
+                }
+            }
+            g_state.rcValidChannelCount = validCount;
+
+            bool sysReportsFailsafe = g_state.hasRcSysStatus && g_state.rcSysPresent && g_state.rcSysEnabled && !g_state.rcSysHealthy;
+            bool rcFrameValid = (rc.chancount >= RC_MIN_ACTIVE_CHANNELS) && (primaryValidCount >= RC_MIN_ACTIVE_CHANNELS) && !sysReportsFailsafe;
+            if (rcFrameValid) {
+                g_state.hasRcInput = true;
+                g_state.everHadRcInput = true;
+                g_state.rcInputLost = false;
+                g_state.lastRcInputMs = nowMs;
+            } else {
+                g_state.hasRcInput = false;
+                g_state.rcInputLost = (rc.chancount == 0) || (validCount == 0) || g_state.everHadRcInput || sysReportsFailsafe;
+            }
+
             if (rc.rssi != 255) {
                 g_state.hasRssi = true;
                 g_state.rssiDbm = -95 + (int)((rc.rssi / 254.0f) * 50.0f);
+                g_state.lastRssiMs = nowMs;
             } else {
                 g_state.hasRssi = false;
             }
@@ -585,15 +687,28 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
         case MAVLINK_MSG_ID_SERVO_OUTPUT_RAW: {
             mavlink_servo_output_raw_t srv;
             mavlink_msg_servo_output_raw_decode(&msg, &srv);
-            g_state.hasServoRaw = true;
-            g_state.servoRaw[0] = srv.servo1_raw;
-            g_state.servoRaw[1] = srv.servo2_raw;
-            g_state.servoRaw[2] = srv.servo3_raw;
-            g_state.servoRaw[3] = srv.servo4_raw;
-            g_state.servoRaw[4] = srv.servo5_raw;
-            g_state.servoRaw[5] = srv.servo6_raw;
-            g_state.servoRaw[6] = srv.servo7_raw;
-            g_state.servoRaw[7] = srv.servo8_raw;
+            // Filter strictly by MAIN OUT port (port == 0) so AUX outputs do not overwrite M1-M4
+            if (srv.port == MOTOR_SERVO_PORT) {
+                g_state.hasServoRaw = true;
+                g_state.servoPort = srv.port;
+                g_state.lastServoRawMs = millis();
+                g_state.servoRaw[0] = srv.servo1_raw;
+                g_state.servoRaw[1] = srv.servo2_raw;
+                g_state.servoRaw[2] = srv.servo3_raw;
+                g_state.servoRaw[3] = srv.servo4_raw;
+                g_state.servoRaw[4] = srv.servo5_raw;
+                g_state.servoRaw[5] = srv.servo6_raw;
+                g_state.servoRaw[6] = srv.servo7_raw;
+                g_state.servoRaw[7] = srv.servo8_raw;
+
+                uint8_t validMotors = 0;
+                for (int i = 0; i < MOTOR_CHANNEL_COUNT; i++) {
+                    if (g_state.servoRaw[i] >= PWM_VALID_MIN_US && g_state.servoRaw[i] <= PWM_VALID_MAX_US) {
+                        validMotors++;
+                    }
+                }
+                g_state.hasMotorPwm = (validMotors == MOTOR_CHANNEL_COUNT);
+            }
             break;
         }
 #ifdef MAVLINK_MSG_ID_ESC_TELEMETRY_1_TO_4
@@ -601,6 +716,7 @@ static void handleMavlinkMessage(const mavlink_message_t& msg) {
             mavlink_esc_telemetry_1_to_4_t esc;
             mavlink_msg_esc_telemetry_1_to_4_decode(&msg, &esc);
             g_state.hasEscRpm = true;
+            g_state.lastEscRpmMs = millis();
             for (int i = 0; i < 4; i++) g_state.rpm[i] = esc.rpm[i];
             break;
         }

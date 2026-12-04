@@ -24,6 +24,33 @@
 #define BATTERY_CELL_COUNT      0
 #endif
 
+// Pixhawk 2.4.8 Motor Output Channel Mapping (MAVLink SERVO_OUTPUT_RAW)
+// ArduCopter default quadcopter maps M1-M4 (SERVOn_FUNCTION = 33..36) to MAIN OUT 1-4 (port 0).
+// AUX outputs (channels 9-16) arrive with port > 0 and must not overwrite motor PWM state.
+#ifndef MOTOR_SERVO_PORT
+#define MOTOR_SERVO_PORT        0
+#endif
+#ifndef MOTOR_CHANNEL_COUNT
+#define MOTOR_CHANNEL_COUNT     4
+#endif
+#ifndef PWM_VALID_MIN_US
+#define PWM_VALID_MIN_US        800
+#endif
+#ifndef PWM_VALID_MAX_US
+#define PWM_VALID_MAX_US        2200
+#endif
+
+// FlySky FS-i6S RC Input Detection (MAVLink RC_CHANNELS)
+#ifndef RC_MIN_ACTIVE_CHANNELS
+#define RC_MIN_ACTIVE_CHANNELS  4
+#endif
+#ifndef RC_PWM_MIN_US
+#define RC_PWM_MIN_US           800
+#endif
+#ifndef RC_PWM_MAX_US
+#define RC_PWM_MAX_US           2200
+#endif
+
 // USB Serial Debug Console
 #define USB_DEBUG_BAUD          115200
 

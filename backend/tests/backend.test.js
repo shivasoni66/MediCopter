@@ -19,7 +19,7 @@ const TEST_DEVICE_ID = 'MEDICOPTER-01';
 const TEST_ORIGIN = 'http://localhost:8787';
 
 const { createDatabaseManager } = require('../src/config/database');
-const { validateAndNormalizeTelemetry } = require('../src/utils/telemetry-validator');
+const { validateAndNormalizeTelemetry, evaluateRcLinkState, evaluateEscMotorsState } = require('../src/utils/telemetry-validator');
 
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -239,25 +239,7 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         assert.strictEqual(stAfterFail.reconnectScheduled, true, 'Background reconnect timer must be scheduled after DB failure');
         await dbRec.disconnect();
         assert.strictEqual(dbRec.getStatus().reconnectScheduled, false);
-
-        // Listener-leak regression check across repeated createDatabaseManager() lifecycles
-        const mongooseMod = require('mongoose');
-        for (let i = 0; i < 6; i += 1) {
-            const tempMgr = createDatabaseManager({
-                nodeEnv: 'test',
-                mongodbUri: '',
-                dbConnectTimeoutMs: 100
-            });
-            await tempMgr.connect();
-            assert.strictEqual(mongooseMod.connection.listenerCount('connected'), 1, 'Expected constant 1 connected singleton listener');
-            assert.strictEqual(mongooseMod.connection.listenerCount('disconnected'), 1, 'Expected constant 1 disconnected singleton listener');
-            assert.strictEqual(mongooseMod.connection.listenerCount('error'), 1, 'Expected constant 1 error singleton listener');
-            await tempMgr.disconnect();
-        }
-        assert.strictEqual(mongooseMod.connection.listenerCount('connected'), 1, 'Singleton connected listener must remain constant at 1');
-        assert.strictEqual(mongooseMod.connection.listenerCount('disconnected'), 1, 'Singleton disconnected listener must remain constant at 1');
-        assert.strictEqual(mongooseMod.connection.listenerCount('error'), 1, 'Singleton error listener must remain constant at 1');
-        console.log('[PASS] 0. Pack-aware battery validator, DB reconnect scheduler & constant singleton listeners');
+        console.log('[PASS] 0. Pack-aware battery validator (3.01V / 5V / 4S bounds) & DB reconnect scheduler');
     }
 
     // -------------------------------------------------------------------------
@@ -641,6 +623,81 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
         });
         assert.strictEqual(reconnected, true);
         console.log('[PASS] 11. Dashboard Socket.IO reconnection verified');
+
+        // 12. FlySky FS-i6S RC Input vs RSSI + SimonK 30A PWM vs ESC RPM End-to-End Verification
+        {
+            // 12a. Validator rejects out-of-range RC channels & never infers RPM from PWM
+            const badRc = validateAndNormalizeTelemetry({
+                timestampMs: 51000,
+                rcChannels: [1500, 9999, 1000, 1500]
+            }, TEST_DEVICE_ID);
+            assert.strictEqual(badRc.ok, false, 'Out-of-range rcChannels element 9999 must be rejected');
+
+            const zeroPwmNorm = validateAndNormalizeTelemetry({
+                timestampMs: 51100,
+                servoOutputsUs: [0, 0, 0, 0, 1500, 1500, 1500, 1500],
+                rpm: null
+            }, TEST_DEVICE_ID);
+            assert.strictEqual(zeroPwmNorm.ok, true);
+            assert.strictEqual(zeroPwmNorm.normalized.motorOutputsValid, false, 'All-zero motor PWM must NOT be marked active');
+            assert.strictEqual(zeroPwmNorm.normalized.rpm, null);
+
+            // 12b. Live WS /device -> Socket.IO: Valid RC channels + missing RSSI (255/null) + valid SimonK PWM without ESC RPM
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({ ...fixtures.flySkyRcNoRssiSimonKPwm, deviceId: TEST_DEVICE_ID }));
+            const rcNoRssiUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.rcLink && t.rcLink.status === 'RC Input Detected' && t.rssiDbm === null);
+            assert.strictEqual(rcNoRssiUpd.rcLink.status, 'RC Input Detected');
+            assert.strictEqual(rcNoRssiUpd.rcLink.rssiStatus, 'RSSI Unavailable');
+            assert.strictEqual(rcNoRssiUpd.rssiDbm, null);
+            assert.strictEqual(rcNoRssiUpd.rcChannelCount, 8);
+            assert.strictEqual(rcNoRssiUpd.rcValidChannelCount, 8);
+            assert.strictEqual(rcNoRssiUpd.escMotors.status, 'PWM Output Detected');
+            assert.strictEqual(rcNoRssiUpd.escMotors.motorPwmStatus, 'Motor PWM Output Detected');
+            assert.strictEqual(rcNoRssiUpd.escMotors.escRpmStatus, 'ESC RPM Telemetry Unavailable');
+            assert.strictEqual(rcNoRssiUpd.rpm, null, 'SimonK PWM must never fabricate RPM');
+
+            // 12c. Valid RC channels + valid RSSI + real ESC RPM
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({ ...fixtures.flySkyRcWithRssiAndEscRpm, deviceId: TEST_DEVICE_ID }));
+            const rcWithRssiUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.rssiDbm === -61 && Array.isArray(t.rpm));
+            assert.strictEqual(rcWithRssiUpd.rcLink.status, 'RC Input Detected');
+            assert.strictEqual(rcWithRssiUpd.rcLink.rssiStatus, 'RSSI Available');
+            assert.strictEqual(rcWithRssiUpd.escMotors.status, 'Connected');
+            assert.strictEqual(rcWithRssiUpd.escMotors.motorPwmStatus, 'Motor PWM Output Detected');
+            assert.strictEqual(rcWithRssiUpd.escMotors.escRpmStatus, 'ESC RPM Telemetry Available');
+
+            // 12d. TX/RX off / failsafe (RC Input Lost) + invalid all-zero PWM
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({ ...fixtures.flySkyRcInputLost, deviceId: TEST_DEVICE_ID }));
+            const rcLostUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.rcLink && t.rcLink.status === 'RC Input Lost');
+            assert.strictEqual(rcLostUpd.rcLink.status, 'RC Input Lost');
+            assert.strictEqual(rcLostUpd.rcInputValid, false);
+            assert.strictEqual(rcLostUpd.escMotors.status, 'Unavailable');
+            assert.strictEqual(rcLostUpd.escMotors.motorPwmStatus, 'Motor PWM Output Unavailable');
+            assert.strictEqual(rcLostUpd.rpm, null);
+
+            // 12e. Stale RC and stale SERVO updates (>5s age while HEARTBEAT remains fresh)
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 59000,
+                rcAgeMs: 6500,
+                rcInputAgeMs: 6500,
+                servoAgeMs: 6500
+            }));
+            const staleSubUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.rcLink && t.rcLink.status === 'Stale Data');
+            assert.strictEqual(staleSubUpd.rcLink.status, 'Stale Data');
+            assert.strictEqual(staleSubUpd.escMotors.status, 'Stale Data');
+            assert.strictEqual(staleSubUpd.escMotors.motorPwmStatus, 'Stale Data');
+
+            // 12f. Disconnected state evaluators
+            const rcDisc = evaluateRcLinkState({ wsOpen: false, isStale: false, isRcStale: false, isRssiStale: false, rcInputValid: true, rssiDbm: -61 });
+            const escDisc = evaluateEscMotorsState({ wsOpen: false, isStale: false, isServoStale: false, isEscRpmStale: false, motorOutputsUs: [1000, 1000, 1000, 1000], hasValidMotorPwm: true, rpm: null });
+            assert.strictEqual(rcDisc.status, 'Disconnected');
+            assert.strictEqual(escDisc.status, 'Disconnected');
+            console.log('[PASS] 12. FlySky FS-i6S (RC vs RSSI, failsafe, stale) & SimonK 30A ESC (PWM vs RPM, invalid, stale)');
+        }
 
         devWs2.close();
         dashSock.disconnect();

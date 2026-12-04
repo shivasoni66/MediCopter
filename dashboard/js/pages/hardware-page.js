@@ -89,13 +89,25 @@
                 return tr('hw.desc.batt.off', 'Power module not connected.');
 
             case 'rc':
+                if (c.status === 'RC Input Detected') {
+                    if (typeof snap.rssiDbm === 'number') {
+                        return tr('hw.desc.rc.inputWithRssi', 'RC input detected at Pixhawk ({{count}} ch · RSSI {{rssi}} dBm).', {
+                            count: c.rcValidChannelCount || c.rcChannelCount || 4,
+                            rssi: snap.rssiDbm
+                        });
+                    }
+                    return tr('hw.desc.rc.inputNoRssi', 'RC input detected at Pixhawk. Signal strength unavailable.');
+                }
+                if (c.status === 'RC Input Lost') {
+                    return tr('hw.desc.rc.lost', 'No active RC channels received by Pixhawk (transmitter off or failsafe).');
+                }
                 if (c.status === 'Connected') {
                     return typeof snap.rssiDbm === 'number'
                         ? tr('hw.desc.rc.connRssi', 'Radio link active ({{rssi}} dBm).', { rssi: snap.rssiDbm })
                         : tr('hw.desc.rc.conn', 'Radio control link active.');
                 }
-                if (c.status === 'Unavailable') return tr('hw.desc.rc.unavail', 'Radio signal telemetry unavailable.');
-                if (c.status === 'Stale') return tr('hw.desc.rc.stale', 'Radio link updates paused.');
+                if (c.status === 'Unavailable') return tr('hw.desc.rc.unavail', 'RC input and signal strength unavailable.');
+                if (c.status === 'Stale' || c.status === 'Stale Data') return tr('hw.desc.rc.stale', 'RC telemetry updates paused while flight controller remains connected.');
                 return tr('hw.desc.rc.off', 'Transmitter link not connected.');
 
             case 'esc':
@@ -106,8 +118,11 @@
                     }
                     return tr('hw.desc.esc.conn', 'Motor telemetry active.');
                 }
-                if (c.status === 'Unavailable') return tr('hw.desc.esc.unavail', 'Motor telemetry unavailable.');
-                if (c.status === 'Stale') return tr('hw.desc.esc.stale', 'Motor telemetry paused.');
+                if (c.status === 'PWM Output Detected') {
+                    return tr('hw.desc.esc.pwmOnly', 'Pixhawk motor output signals detected. RPM feedback is not supported or not received from the current ESC configuration.');
+                }
+                if (c.status === 'Unavailable') return tr('hw.desc.esc.unavail', 'Motor PWM output and ESC RPM telemetry unavailable.');
+                if (c.status === 'Stale' || c.status === 'Stale Data') return tr('hw.desc.esc.stale', 'Motor output and ESC telemetry updates paused.');
                 return tr('hw.desc.esc.off', 'ESC telemetry not connected.');
 
             case 'camera':
@@ -145,7 +160,60 @@
         if (c.id === 'gps' && i18n && snap && snap.gpsQuality) {
             return i18n.translateGpsQuality(snap.gpsQuality, snap).warning || c.warning;
         }
+        if (c.id === 'rc') {
+            if (/lost|failsafe/i.test(c.warning)) return tr('hw.warn.rcLost', 'Verify FlySky FS-i6S power and receiver bind link.');
+            if (/paused|timed out/i.test(c.warning)) return tr('hw.warn.rcStale', 'RC telemetry updates timed out (>5s).');
+            if (/Weak RF/i.test(c.warning)) return tr('hw.warn.weakRf', 'Weak RF signal');
+        }
+        if (c.id === 'esc' && /paused|timed out/i.test(c.warning)) {
+            return tr('hw.warn.escStale', 'Motor output updates timed out (>5s).');
+        }
         return c.warning;
+    }
+
+    function formatHardwareAvailability(c, snap, escapeHtml) {
+        if (!c || c.status === 'Disconnected') return '';
+        const i18n = global.MedicopterI18n;
+        const tr = i18n ? i18n.t : (_k, fb, v) => String(fb || '').replace(/\{\{(\w+)\}\}/g, (_, n) => (v && v[n] !== undefined ? v[n] : ''));
+
+        if (c.id === 'rc') {
+            const hasRssi = c.rssiStatus === 'RSSI Available' && typeof snap.rssiDbm === 'number';
+            const rssiText = hasRssi
+                ? tr('hw.avail.rssiAvailValue', 'RSSI Available ({{rssi}} dBm)', { rssi: snap.rssiDbm })
+                : tr('hw.avail.rssiUnavailValue', 'RSSI Unavailable');
+            const rssiCls = hasRssi ? 'text-[#16A34A] font-medium' : 'text-[#64748B]';
+            const chInfo = c.status === 'RC Input Detected' && (c.rcValidChannelCount || c.rcChannelCount)
+                ? `<div class="tabular-nums">${escapeHtml(tr('hw.avail.rcChannels', '{{valid}} ch active', { valid: c.rcValidChannelCount || c.rcChannelCount }))}</div>`
+                : '';
+            return `<div class="text-[12px] text-[#64748B] border-t border-[#E2E8F0] pt-2 leading-snug space-y-0.5">
+                <div><span>${escapeHtml(tr('hw.avail.rssiPrefix', 'Signal Strength'))}:</span> <span class="${rssiCls}">${escapeHtml(rssiText)}</span></div>
+                ${chInfo}
+            </div>`;
+        }
+
+        if (c.id === 'esc') {
+            const pwmStateText = c.motorPwmStatus === 'Motor PWM Output Detected'
+                ? tr('hw.avail.detected', 'Detected')
+                : c.motorPwmStatus === 'Stale Data'
+                    ? tr('hw.avail.staleData', 'Stale Data')
+                    : tr('hw.avail.unavailable', 'Unavailable');
+            const rpmStateText = c.escRpmStatus === 'ESC RPM Telemetry Available'
+                ? tr('hw.avail.available', 'Available')
+                : c.escRpmStatus === 'Stale Data'
+                    ? tr('hw.avail.staleData', 'Stale Data')
+                    : tr('hw.avail.unavailable', 'Unavailable');
+            const pwmCls = c.motorPwmStatus === 'Motor PWM Output Detected' ? 'text-[#2563EB] font-medium' : 'text-[#64748B]';
+            const rpmCls = c.escRpmStatus === 'ESC RPM Telemetry Available' ? 'text-[#16A34A] font-medium' : 'text-[#64748B]';
+            const pwmUs = c.motorPwmStatus === 'Motor PWM Output Detected' && Array.isArray(c.motorOutputsUs) && c.motorOutputsUs.length === 4
+                ? ` <span class="font-mono tabular-nums text-[#64748B] whitespace-nowrap">(${escapeHtml(c.motorOutputsUs.join('/'))} µs)</span>`
+                : '';
+            return `<div class="text-[12px] text-[#64748B] border-t border-[#E2E8F0] pt-2 leading-snug space-y-0.5">
+                <div><span>${escapeHtml(tr('hw.avail.pwmPrefix', 'Motor PWM'))}:</span> <span class="${pwmCls}">${escapeHtml(pwmStateText)}</span>${pwmUs}</div>
+                <div><span>${escapeHtml(tr('hw.avail.rpmPrefix', 'ESC RPM'))}:</span> <span class="${rpmCls}">${escapeHtml(rpmStateText)}</span></div>
+            </div>`;
+        }
+
+        return '';
     }
 
     function renderHardwarePage(snap) {
@@ -163,22 +231,26 @@
                     : c.status;
                 const displayStatus = trStatus(effectiveStatus === 'Camera Not Connected' ? 'Not Connected' : effectiveStatus);
                 const warningText = formatHardwareWarning(c, snap);
-                const isOk = effectiveStatus === 'Connected' && !warningText;
+                const isOk = (effectiveStatus === 'Connected' || effectiveStatus === 'RC Input Detected') && !warningText;
+                const isInfo = effectiveStatus === 'PWM Output Detected' && !warningText;
                 const isNeutral =
                     (effectiveStatus === 'Not Reported' || effectiveStatus === 'Unavailable' || effectiveStatus === 'Status Unavailable' || effectiveStatus === 'Camera Not Connected') &&
                     !warningText;
-                const isCrit = effectiveStatus === 'Invalid' || effectiveStatus === 'Disconnected';
+                const isCrit = effectiveStatus === 'Invalid' || effectiveStatus === 'Disconnected' || effectiveStatus === 'RC Input Lost';
                 const isWarn =
                     !isCrit &&
                     (Boolean(warningText) ||
                         effectiveStatus === 'Unverified' ||
                         effectiveStatus === 'Stale' ||
+                        effectiveStatus === 'Stale Data' ||
                         effectiveStatus === 'Waiting for Data' ||
                         effectiveStatus === 'No Fix');
 
-                const dotCls = isOk ? 'bg-[#16A34A]' : isNeutral ? 'bg-[#64748B]' : isWarn ? 'bg-[#D97706]' : 'bg-[#DC2626]';
+                const dotCls = isOk ? 'bg-[#16A34A]' : isInfo ? 'bg-[#2563EB]' : isNeutral ? 'bg-[#64748B]' : isWarn ? 'bg-[#D97706]' : 'bg-[#DC2626]';
                 const badgeCls = isOk
                     ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+                    : isInfo
+                    ? 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
                     : isNeutral
                     ? 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
                     : isWarn
@@ -186,6 +258,7 @@
                     : 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]';
 
                 const description = formatHardwareDescription(c, snap);
+                const availabilityHtml = formatHardwareAvailability(c, snap, escapeHtml);
 
                 return `<div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between gap-3 h-full">
                     <div class="space-y-2.5">
@@ -196,6 +269,7 @@
                             </span>
                         </div>
                         <p class="text-[14px] text-[#475569] leading-relaxed tabular-nums">${escapeHtml(description)}</p>
+                        ${availabilityHtml}
                     </div>
                     ${warningText ? `<div class="text-[12px] font-medium text-[#D97706] bg-[#FFFBEB] border border-[#FDE68A] rounded-[6px] px-2.5 py-1.5 leading-snug">${escapeHtml(warningText)}</div>` : ''}
                 </div>`;

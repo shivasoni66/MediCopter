@@ -6,6 +6,11 @@ const MAX_CELL_VOLTS = 4.4;
 const MIN_MULTICELL_PLAUSIBLE_BATT_V = 6.0; // Minimum 2S dead floor (rejects USB/bench 3.01V-5.99V noise)
 const MIN_PLAUSIBLE_BATT_V = MIN_MULTICELL_PLAUSIBLE_BATT_V;
 const MAX_PLAUSIBLE_BATT_V = 60.0;
+const PWM_VALID_MIN_US = 800;
+const PWM_VALID_MAX_US = 2200;
+const RC_MIN_ACTIVE_CHANNELS = 4;
+const MOTOR_CHANNEL_COUNT = 4;
+const DEFAULT_MOTOR_CHANNEL_INDICES = [0, 1, 2, 3]; // Pixhawk 2.4.8 MAIN OUT 1-4 -> M1-M4
 const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 const VALID_GPS_FIXES = new Set(['No Fix', '2D Fix', '3D Fix', 'DGPS', 'RTK Float', '3D RTK Fix']);
 
@@ -393,6 +398,31 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     const remainingCapacityMah = checkRangeIfPresent(rawInput.remainingCapacityMah, 'remainingCapacityMah', 0, 200000, errors);
     const estMinutes = checkRangeIfPresent(rawInput.estMinutes, 'estMinutes', 0.1, 1440, errors);
     const rssiDbm = checkRangeIfPresent(rawInput.rssiDbm, 'rssiDbm', -120, 0, errors);
+    const rcChannelCountRaw = checkRangeIfPresent(rawInput.rcChannelCount, 'rcChannelCount', 0, 18, errors);
+    const rcValidChannelCountRaw = checkRangeIfPresent(rawInput.rcValidChannelCount, 'rcValidChannelCount', 0, 18, errors);
+
+    if (rawInput.rcInputValid !== undefined && rawInput.rcInputValid !== null && typeof rawInput.rcInputValid !== 'boolean') {
+        errors.push('rcInputValid must be a boolean or null');
+    }
+    if (rawInput.rcInputLost !== undefined && rawInput.rcInputLost !== null && typeof rawInput.rcInputLost !== 'boolean') {
+        errors.push('rcInputLost must be a boolean or null');
+    }
+    if (rawInput.motorOutputsValid !== undefined && rawInput.motorOutputsValid !== null && typeof rawInput.motorOutputsValid !== 'boolean') {
+        errors.push('motorOutputsValid must be a boolean or null');
+    }
+
+    let rcChannels = null;
+    if (rawInput.rcChannels !== undefined && rawInput.rcChannels !== null) {
+        if (
+            !Array.isArray(rawInput.rcChannels) ||
+            rawInput.rcChannels.length > 18 ||
+            !rawInput.rcChannels.every((v) => typeof v === 'number' && Number.isFinite(v) && ((v >= 0 && v <= 3000) || v === UINT16_MAX))
+        ) {
+            errors.push('rcChannels must be null or array of finite RC PWM values [0..3000]');
+        } else {
+            rcChannels = rawInput.rcChannels.map((v) => (v === UINT16_MAX ? 0 : Math.round(v)));
+        }
+    }
 
     // Raw battery voltage may be missing, UINT16_MAX sentinel (65.535V), or implausible low (0.1V)
     const rawCellsInput = rawInput.voltages !== undefined ? rawInput.voltages : rawInput.batteryVoltagesMv !== undefined ? rawInput.batteryVoltagesMv : battObj.voltages;
@@ -483,11 +513,33 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     const hasBatteryData = isValidVoltage || isUnverifiedBattery || batteryPct !== null || currentAmps !== null;
     const hasAttitudeData = roll !== null || pitch !== null || yaw !== null;
     const hasFlightKinematics = altitude !== null || agl !== null || groundSpeed !== null || heading !== null;
+    const hasRcChannelData =
+        rcChannels !== null ||
+        rcChannelCountRaw !== null ||
+        rcValidChannelCountRaw !== null ||
+        typeof rawInput.rcInputValid === 'boolean' ||
+        typeof rawInput.rcInputLost === 'boolean';
+    const hasRcPacketData = hasRcChannelData || rssiDbm !== null;
+    const hasServoPacketData = Array.isArray(servoOutputsUs);
     const hasBridgeMeta = timestampMs !== null;
 
     if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !hasBridgeMeta) {
         return { ok: false, error: 'Telemetry packet rejected: missing valid timestampMs and MAVLink sensor fields.' };
     }
+
+    const rcEval = evaluateRcChannels({
+        rcChannelCount: rcChannelCountRaw,
+        rcValidChannelCount: rcValidChannelCountRaw,
+        rcChannels,
+        rcInputValid: typeof rawInput.rcInputValid === 'boolean' ? rawInput.rcInputValid : null,
+        rcInputLost: typeof rawInput.rcInputLost === 'boolean' ? rawInput.rcInputLost : null
+    });
+    const escEval = evaluateEscOutputs({
+        servoOutputsUs,
+        rpm,
+        motorOutputsValid: typeof rawInput.motorOutputsValid === 'boolean' ? rawInput.motorOutputsValid : null,
+        motorChannelIndices: Array.isArray(options.motorChannelIndices) ? options.motorChannelIndices : DEFAULT_MOTOR_CHANNEL_INDICES
+    });
 
     return {
         ok: true,
@@ -544,8 +596,24 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             remainingCapacityMah: remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null,
             estMinutes: estMinutes !== null ? Math.round(estMinutes) : null,
             rssiDbm: rssiDbm !== null ? Math.round(rssiDbm) : null,
+            hasRssiField: rawInput.rssiDbm !== undefined,
+            rssiAgeMs: validFiniteNumber(rawInput.rssiAgeMs, 0, 600000),
+            rcChannelCount: rcEval.rcChannelCount,
+            rcValidChannelCount: rcEval.rcValidChannelCount,
+            rcChannels: rcEval.rcChannels,
+            rcInputValid: rcEval.rcInputValid,
+            rcInputLost: rcEval.rcInputLost,
+            hasRcChannelsField: rawInput.rcChannels !== undefined || rawInput.rcChannelCount !== undefined || rawInput.rcInputValid !== undefined || rawInput.rcInputLost !== undefined,
+            rcAgeMs: validFiniteNumber(rawInput.rcAgeMs, 0, 600000),
+            rcInputAgeMs: validFiniteNumber(rawInput.rcInputAgeMs, 0, 600000),
             rpm,
+            hasRpmField: rawInput.rpm !== undefined || rawInput.escRpm !== undefined,
+            escRpmAgeMs: validFiniteNumber(rawInput.escRpmAgeMs, 0, 600000),
             servoOutputsUs,
+            motorOutputsUs: escEval.motorOutputsUs,
+            motorOutputsValid: escEval.hasValidMotorPwm,
+            hasServoField: rawInput.servoOutputsUs !== undefined,
+            servoAgeMs: validFiniteNumber(rawInput.servoAgeMs, 0, 600000),
             payloadStatus: typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim() ? rawInput.payloadStatus.trim().slice(0, 64) : 'Not Reported',
             flags: {
                 hasHeartbeatData,
@@ -553,9 +621,149 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
                 hasBatteryData,
                 hasAttitudeData,
                 hasFlightKinematics,
+                hasRcChannelData,
+                hasRcPacketData,
+                hasServoPacketData,
                 hasBridgeMeta
             }
         }
+    };
+}
+
+function evaluateRcChannels({ rcChannelCount, rcValidChannelCount, rcChannels, rcInputValid, rcInputLost }) {
+    const channels = Array.isArray(rcChannels) ? rcChannels : null;
+    const count = rcChannelCount !== null && rcChannelCount !== undefined
+        ? Math.round(rcChannelCount)
+        : (channels ? channels.length : null);
+
+    let validCount = null;
+    let primaryValidCount = 0;
+
+    if (channels !== null) {
+        const limit = count !== null ? Math.min(count, channels.length) : channels.length;
+        validCount = 0;
+        for (let i = 0; i < limit; i++) {
+            const val = channels[i];
+            if (typeof val === 'number' && val >= PWM_VALID_MIN_US && val <= PWM_VALID_MAX_US) {
+                validCount += 1;
+                if (i < RC_MIN_ACTIVE_CHANNELS) primaryValidCount += 1;
+            }
+        }
+    } else if (rcValidChannelCount !== null && rcValidChannelCount !== undefined) {
+        validCount = Math.round(rcValidChannelCount);
+        primaryValidCount = Math.min(validCount, RC_MIN_ACTIVE_CHANNELS);
+    } else if (rcInputValid === true) {
+        validCount = count !== null ? count : RC_MIN_ACTIVE_CHANNELS;
+        primaryValidCount = validCount >= RC_MIN_ACTIVE_CHANNELS ? RC_MIN_ACTIVE_CHANNELS : validCount;
+    }
+
+    const explicitLost =
+        rcInputLost === true ||
+        rcInputValid === false ||
+        count === 0 ||
+        (channels !== null && channels.length > 0 && validCount === 0);
+
+    const hasValidChannels =
+        !explicitLost &&
+        validCount !== null &&
+        validCount >= RC_MIN_ACTIVE_CHANNELS &&
+        primaryValidCount >= RC_MIN_ACTIVE_CHANNELS &&
+        (count === null || count >= RC_MIN_ACTIVE_CHANNELS);
+
+    const hasAnyRcSignalInfo = count !== null || channels !== null || rcInputValid !== null || rcInputLost !== null;
+
+    return {
+        rcChannelCount: count,
+        rcValidChannelCount: validCount,
+        rcChannels: channels,
+        rcInputValid: hasValidChannels ? true : (hasAnyRcSignalInfo ? false : null),
+        rcInputLost: explicitLost
+    };
+}
+
+function evaluateRcLinkState({ wsOpen, isStale, isRcStale, isRssiStale, hasRcFrame, rcInputValid, rcInputLost, rcChannelCount, rcValidChannelCount, rssiDbm }) {
+    const hasFreshRcInput = Boolean(wsOpen && !isStale && !isRcStale && rcInputValid === true && !rcInputLost);
+    const hasFreshRssi = Boolean(wsOpen && !isStale && !isRssiStale && typeof rssiDbm === 'number' && Number.isFinite(rssiDbm));
+    const rssiStatus = !wsOpen
+        ? 'Unavailable'
+        : isStale || (isRssiStale && rssiDbm !== null)
+            ? 'Unavailable'
+            : hasFreshRssi
+                ? 'RSSI Available'
+                : 'RSSI Unavailable';
+
+    let status = 'Unavailable';
+    if (!wsOpen) status = 'Disconnected';
+    else if (isStale || isRcStale) status = 'Stale Data';
+    else if (hasFreshRcInput) status = 'RC Input Detected';
+    else if (rcInputLost) status = 'RC Input Lost';
+    else if (hasFreshRssi) status = 'Connected';
+
+    return {
+        status,
+        hasFreshRcInput,
+        hasFreshRssi,
+        rssiStatus,
+        rcChannelCount: rcChannelCount ?? null,
+        rcValidChannelCount: rcValidChannelCount ?? null,
+        hasRcFrame: Boolean(hasRcFrame)
+    };
+}
+
+function evaluateEscOutputs({ servoOutputsUs, rpm, motorOutputsValid, motorChannelIndices = DEFAULT_MOTOR_CHANNEL_INDICES }) {
+    const canSliceMotors =
+        Array.isArray(servoOutputsUs) &&
+        motorChannelIndices.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < servoOutputsUs.length);
+    const motorOutputsUs = canSliceMotors ? motorChannelIndices.map((idx) => servoOutputsUs[idx]) : null;
+    const hasValidMotorPwm = Boolean(
+        motorOutputsUs &&
+        motorOutputsUs.every((v) => validFiniteNumber(v, PWM_VALID_MIN_US, PWM_VALID_MAX_US) !== null) &&
+        motorOutputsValid !== false
+    );
+    const hasValidEscRpm = Boolean(
+        Array.isArray(rpm) &&
+        rpm.length === MOTOR_CHANNEL_COUNT &&
+        rpm.every((v) => validFiniteNumber(v, 0, 100000) !== null)
+    );
+    return {
+        motorOutputsUs,
+        hasValidMotorPwm,
+        hasValidEscRpm
+    };
+}
+
+function evaluateEscMotorsState({ wsOpen, isStale, isServoStale, isEscRpmStale, motorOutputsUs, hasValidMotorPwm, rpm }) {
+    const hasFreshMotorPwm = Boolean(wsOpen && !isStale && !isServoStale && hasValidMotorPwm && Array.isArray(motorOutputsUs));
+    const hasFreshEscRpm = Boolean(wsOpen && !isStale && !isEscRpmStale && Array.isArray(rpm) && rpm.length === MOTOR_CHANNEL_COUNT);
+
+    const motorPwmStatus = !wsOpen
+        ? 'Unavailable'
+        : isStale || isServoStale
+            ? 'Stale Data'
+            : hasFreshMotorPwm
+                ? 'Motor PWM Output Detected'
+                : 'Motor PWM Output Unavailable';
+
+    const escRpmStatus = !wsOpen
+        ? 'Unavailable'
+        : isStale || isEscRpmStale
+            ? 'Stale Data'
+            : hasFreshEscRpm
+                ? 'ESC RPM Telemetry Available'
+                : 'ESC RPM Telemetry Unavailable';
+
+    let status = 'Unavailable';
+    if (!wsOpen) status = 'Disconnected';
+    else if (isStale || ((isServoStale && !hasFreshEscRpm) || (isEscRpmStale && !hasFreshMotorPwm))) status = 'Stale Data';
+    else if (hasFreshEscRpm) status = 'Connected';
+    else if (hasFreshMotorPwm) status = 'PWM Output Detected';
+
+    return {
+        status,
+        hasFreshMotorPwm,
+        hasFreshEscRpm,
+        motorPwmStatus,
+        escRpmStatus
     };
 }
 
@@ -567,11 +775,20 @@ module.exports = {
     MIN_MULTICELL_PLAUSIBLE_BATT_V,
     MIN_PLAUSIBLE_BATT_V,
     MAX_PLAUSIBLE_BATT_V,
+    PWM_VALID_MIN_US,
+    PWM_VALID_MAX_US,
+    RC_MIN_ACTIVE_CHANNELS,
+    MOTOR_CHANNEL_COUNT,
+    DEFAULT_MOTOR_CHANNEL_INDICES,
     validFiniteNumber,
     bearingToCompass,
     formatTime,
     parseCellVoltagesMv,
     evaluateBatteryVoltage,
     evaluateGpsQuality,
+    evaluateRcChannels,
+    evaluateRcLinkState,
+    evaluateEscOutputs,
+    evaluateEscMotorsState,
     validateAndNormalizeTelemetry
 };

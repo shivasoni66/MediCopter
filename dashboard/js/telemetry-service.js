@@ -26,6 +26,11 @@
     const MIN_MULTICELL_PLAUSIBLE_BATT_V = 6.0;
     const MIN_PLAUSIBLE_BATT_V = MIN_MULTICELL_PLAUSIBLE_BATT_V;
     const MAX_PLAUSIBLE_BATT_V = 60.0;
+    const PWM_VALID_MIN_US = 800;
+    const PWM_VALID_MAX_US = 2200;
+    const RC_MIN_ACTIVE_CHANNELS = 4;
+    const MOTOR_CHANNEL_COUNT = 4;
+    const DEFAULT_MOTOR_CHANNEL_INDICES = [0, 1, 2, 3]; // Pixhawk 2.4.8 MAIN OUT 1-4 -> M1-M4
     const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
     const PROD_CFG = global.MEDICOPTER_CONFIG || {
@@ -249,6 +254,143 @@
             packConfigured: Boolean(validCfgCells),
             packVerified,
             voltageValidationReason: reason
+        };
+    }
+
+    function evaluateRcChannels({ rcChannelCount, rcValidChannelCount, rcChannels, rcInputValid, rcInputLost }) {
+        const channels = Array.isArray(rcChannels) ? rcChannels : null;
+        const count = rcChannelCount !== null && rcChannelCount !== undefined
+            ? Math.round(rcChannelCount)
+            : (channels ? channels.length : null);
+
+        let validCount = null;
+        let primaryValidCount = 0;
+
+        if (channels !== null) {
+            const limit = count !== null ? Math.min(count, channels.length) : channels.length;
+            validCount = 0;
+            for (let i = 0; i < limit; i++) {
+                const val = channels[i];
+                if (typeof val === 'number' && val >= PWM_VALID_MIN_US && val <= PWM_VALID_MAX_US) {
+                    validCount += 1;
+                    if (i < RC_MIN_ACTIVE_CHANNELS) primaryValidCount += 1;
+                }
+            }
+        } else if (rcValidChannelCount !== null && rcValidChannelCount !== undefined) {
+            validCount = Math.round(rcValidChannelCount);
+            primaryValidCount = Math.min(validCount, RC_MIN_ACTIVE_CHANNELS);
+        } else if (rcInputValid === true) {
+            validCount = count !== null ? count : RC_MIN_ACTIVE_CHANNELS;
+            primaryValidCount = validCount >= RC_MIN_ACTIVE_CHANNELS ? RC_MIN_ACTIVE_CHANNELS : validCount;
+        }
+
+        const explicitLost =
+            rcInputLost === true ||
+            rcInputValid === false ||
+            count === 0 ||
+            (channels !== null && channels.length > 0 && validCount === 0);
+
+        const hasValidChannels =
+            !explicitLost &&
+            validCount !== null &&
+            validCount >= RC_MIN_ACTIVE_CHANNELS &&
+            primaryValidCount >= RC_MIN_ACTIVE_CHANNELS &&
+            (count === null || count >= RC_MIN_ACTIVE_CHANNELS);
+
+        const hasAnyRcSignalInfo = count !== null || channels !== null || rcInputValid !== null || rcInputLost !== null;
+
+        return {
+            rcChannelCount: count,
+            rcValidChannelCount: validCount,
+            rcChannels: channels,
+            rcInputValid: hasValidChannels ? true : (hasAnyRcSignalInfo ? false : null),
+            rcInputLost: explicitLost
+        };
+    }
+
+    function evaluateRcLinkState({ wsOpen, isStale, isRcStale, isRssiStale, hasRcFrame, rcInputValid, rcInputLost, rcChannelCount, rcValidChannelCount, rssiDbm }) {
+        const hasFreshRcInput = Boolean(wsOpen && !isStale && !isRcStale && rcInputValid === true && !rcInputLost);
+        const hasFreshRssi = Boolean(wsOpen && !isStale && !isRssiStale && typeof rssiDbm === 'number' && Number.isFinite(rssiDbm));
+        const rssiStatus = !wsOpen
+            ? 'Unavailable'
+            : isStale || (isRssiStale && rssiDbm !== null)
+                ? 'Unavailable'
+                : hasFreshRssi
+                    ? 'RSSI Available'
+                    : 'RSSI Unavailable';
+
+        let status = 'Unavailable';
+        if (!wsOpen) status = 'Disconnected';
+        else if (isStale || isRcStale) status = 'Stale Data';
+        else if (hasFreshRcInput) status = 'RC Input Detected';
+        else if (rcInputLost) status = 'RC Input Lost';
+        else if (hasFreshRssi) status = 'Connected';
+
+        return {
+            status,
+            hasFreshRcInput,
+            hasFreshRssi,
+            rssiStatus,
+            rcChannelCount: rcChannelCount ?? null,
+            rcValidChannelCount: rcValidChannelCount ?? null,
+            hasRcFrame: Boolean(hasRcFrame)
+        };
+    }
+
+    function evaluateEscOutputs({ servoOutputsUs, rpm, motorOutputsValid, motorChannelIndices = DEFAULT_MOTOR_CHANNEL_INDICES }) {
+        const canSliceMotors =
+            Array.isArray(servoOutputsUs) &&
+            motorChannelIndices.every((idx) => Number.isInteger(idx) && idx >= 0 && idx < servoOutputsUs.length);
+        const motorOutputsUs = canSliceMotors ? motorChannelIndices.map((idx) => servoOutputsUs[idx]) : null;
+        const hasValidMotorPwm = Boolean(
+            motorOutputsUs &&
+            motorOutputsUs.every((v) => validFiniteNumber(v, PWM_VALID_MIN_US, PWM_VALID_MAX_US) !== null) &&
+            motorOutputsValid !== false
+        );
+        const hasValidEscRpm = Boolean(
+            Array.isArray(rpm) &&
+            rpm.length === MOTOR_CHANNEL_COUNT &&
+            rpm.every((v) => validFiniteNumber(v, 0, 100000) !== null)
+        );
+        return {
+            motorOutputsUs,
+            hasValidMotorPwm,
+            hasValidEscRpm
+        };
+    }
+
+    function evaluateEscMotorsState({ wsOpen, isStale, isServoStale, isEscRpmStale, motorOutputsUs, hasValidMotorPwm, rpm }) {
+        const hasFreshMotorPwm = Boolean(wsOpen && !isStale && !isServoStale && hasValidMotorPwm && Array.isArray(motorOutputsUs));
+        const hasFreshEscRpm = Boolean(wsOpen && !isStale && !isEscRpmStale && Array.isArray(rpm) && rpm.length === MOTOR_CHANNEL_COUNT);
+
+        const motorPwmStatus = !wsOpen
+            ? 'Unavailable'
+            : isStale || isServoStale
+                ? 'Stale Data'
+                : hasFreshMotorPwm
+                    ? 'Motor PWM Output Detected'
+                    : 'Motor PWM Output Unavailable';
+
+        const escRpmStatus = !wsOpen
+            ? 'Unavailable'
+            : isStale || isEscRpmStale
+                ? 'Stale Data'
+                : hasFreshEscRpm
+                    ? 'ESC RPM Telemetry Available'
+                    : 'ESC RPM Telemetry Unavailable';
+
+        let status = 'Unavailable';
+        if (!wsOpen) status = 'Disconnected';
+        else if (isStale || ((isServoStale && !hasFreshEscRpm) || (isEscRpmStale && !hasFreshMotorPwm))) status = 'Stale Data';
+        else if (hasFreshEscRpm) status = 'Connected';
+        else if (hasFreshMotorPwm) status = 'PWM Output Detected';
+
+        return {
+            status,
+            hasFreshMotorPwm,
+            hasFreshEscRpm,
+            motorPwmStatus,
+            escRpmStatus
         };
     }
 
@@ -523,12 +665,16 @@
             this.lastHeartbeatAt = null;
             this.lastGpsAt = null;
             this.lastRcAt = null;
+            this.lastRcInputAt = null;
+            this.lastRssiAt = null;
             this.lastBattVoltAt = null;
             this.lastBattPctAt = null;
             this.lastGlobalPosAt = null;
             this.lastVfrHudAt = null;
             this.lastBaroAt = null;
             this.lastServoAt = null;
+            this.lastValidMotorPwmAt = null;
+            this.lastEscRpmAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this.connectionError = this._getResolvedSocketUrl()
@@ -594,11 +740,18 @@
                 remainingCapacityMah: null,
                 estMinutes: null,
                 rssiDbm: null,
+                rcChannelCount: null,
+                rcValidChannelCount: null,
+                rcChannels: null,
+                rcInputValid: null,
+                rcInputLost: false,
                 satellites: null,
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
                 servoOutputsUs: null,
+                motorOutputsUs: null,
+                motorOutputsValid: false,
                 rpm: null,
                 lat: null,
                 lng: null,
@@ -1363,12 +1516,16 @@
             this.lastHeartbeatAt = null;
             this.lastGpsAt = null;
             this.lastRcAt = null;
+            this.lastRcInputAt = null;
+            this.lastRssiAt = null;
             this.lastBattVoltAt = null;
             this.lastBattPctAt = null;
             this.lastGlobalPosAt = null;
             this.lastVfrHudAt = null;
             this.lastBaroAt = null;
             this.lastServoAt = null;
+            this.lastValidMotorPwmAt = null;
+            this.lastEscRpmAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this._initTelemetryState();
@@ -1848,12 +2005,44 @@
             s.remainingCapacityMah = snapIn.remainingCapacityMah ?? null;
             s.estMinutes = snapIn.estMinutes ?? null;
             s.rssiDbm = snapIn.rssiDbm ?? null;
+            s.rcChannelCount = typeof snapIn.rcChannelCount === 'number' ? snapIn.rcChannelCount : null;
+            s.rcValidChannelCount = typeof snapIn.rcValidChannelCount === 'number' ? snapIn.rcValidChannelCount : null;
+            s.rcChannels = Array.isArray(snapIn.rcChannels) ? [...snapIn.rcChannels] : null;
+            s.rcInputValid = typeof snapIn.rcInputValid === 'boolean' ? snapIn.rcInputValid : null;
+            s.rcInputLost = Boolean(snapIn.rcInputLost);
+
             if (typeof snapIn.rcAgeServerMs === 'number') this.lastRcAt = recvNow - Math.max(0, snapIn.rcAgeServerMs);
-            else if (s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            else if (s.rcInputValid !== null || s.rcInputLost || s.rssiDbm !== null) this.lastRcAt = this.lastPacketAt;
+            else this.lastRcAt = null;
+
+            if (typeof snapIn.rcInputAgeServerMs === 'number') this.lastRcInputAt = recvNow - Math.max(0, snapIn.rcInputAgeServerMs);
+            else if (s.rcInputValid === true) this.lastRcInputAt = this.lastPacketAt;
+            else this.lastRcInputAt = null;
+
+            if (typeof snapIn.rssiAgeServerMs === 'number') this.lastRssiAt = recvNow - Math.max(0, snapIn.rssiAgeServerMs);
+            else if (s.rssiDbm !== null) this.lastRssiAt = this.lastPacketAt;
+            else this.lastRssiAt = null;
+
             s.servoOutputsUs = Array.isArray(snapIn.servoOutputsUs) ? [...snapIn.servoOutputsUs] : null;
-            if (typeof snapIn.lastServoAt === 'number') this.lastServoAt = snapIn.lastServoAt;
+            s.motorOutputsUs = Array.isArray(snapIn.motorOutputsUs)
+                ? [...snapIn.motorOutputsUs]
+                : (Array.isArray(s.servoOutputsUs) && s.servoOutputsUs.length >= MOTOR_CHANNEL_COUNT ? DEFAULT_MOTOR_CHANNEL_INDICES.map((i) => s.servoOutputsUs[i]) : null);
+            s.motorOutputsValid = typeof snapIn.motorOutputsValid === 'boolean'
+                ? snapIn.motorOutputsValid
+                : Boolean(Array.isArray(s.motorOutputsUs) && s.motorOutputsUs.length === MOTOR_CHANNEL_COUNT && s.motorOutputsUs.every((v) => validFiniteNumber(v, PWM_VALID_MIN_US, PWM_VALID_MAX_US) !== null));
+
+            if (typeof snapIn.servoAgeServerMs === 'number') this.lastServoAt = recvNow - Math.max(0, snapIn.servoAgeServerMs);
             else if (Array.isArray(s.servoOutputsUs)) this.lastServoAt = this.lastPacketAt;
+            else this.lastServoAt = null;
+
+            if (typeof snapIn.motorPwmAgeServerMs === 'number') this.lastValidMotorPwmAt = recvNow - Math.max(0, snapIn.motorPwmAgeServerMs);
+            else if (s.motorOutputsValid) this.lastValidMotorPwmAt = this.lastServoAt || this.lastPacketAt;
+            else this.lastValidMotorPwmAt = null;
+
             s.rpm = Array.isArray(snapIn.rpm) ? [...snapIn.rpm] : null;
+            if (typeof snapIn.escRpmAgeServerMs === 'number') this.lastEscRpmAt = recvNow - Math.max(0, snapIn.escRpmAgeServerMs);
+            else if (Array.isArray(s.rpm)) this.lastEscRpmAt = this.lastPacketAt;
+            else this.lastEscRpmAt = null;
             s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
 
             if (Array.isArray(snapIn.trail)) s.trail = snapIn.trail.map((pt) => [...pt]);
@@ -1969,18 +2158,47 @@
             } = battEval;
 
             const rssiDbm = validFiniteNumber(p.rssiDbm, -120, 0);
+            const rssiAgeMs = validFiniteNumber(p.rssiAgeMs, 0, 600000);
+            const rcChannelCountRaw = validFiniteNumber(p.rcChannelCount, 0, 18);
+            const rcValidChannelCountRaw = validFiniteNumber(p.rcValidChannelCount, 0, 18);
+            const rcChannelsRaw =
+                Array.isArray(p.rcChannels) &&
+                    p.rcChannels.length <= 18 &&
+                    p.rcChannels.every((v) => typeof v === 'number' && Number.isFinite(v) && ((v >= 0 && v <= 3000) || v === UINT16_MAX))
+                    ? p.rcChannels.map((v) => (v === UINT16_MAX ? 0 : Math.round(v)))
+                    : null;
+            const rcEval = evaluateRcChannels({
+                rcChannelCount: rcChannelCountRaw !== null ? Math.round(rcChannelCountRaw) : null,
+                rcValidChannelCount: rcValidChannelCountRaw !== null ? Math.round(rcValidChannelCountRaw) : null,
+                rcChannels: rcChannelsRaw,
+                rcInputValid: typeof p.rcInputValid === 'boolean' ? p.rcInputValid : null,
+                rcInputLost: typeof p.rcInputLost === 'boolean' ? p.rcInputLost : null
+            });
+            const rcAgeMs = validFiniteNumber(p.rcAgeMs, 0, 600000);
+            const rcInputAgeMs = validFiniteNumber(p.rcInputAgeMs, 0, 600000);
             const servoOutputsUs =
                 Array.isArray(p.servoOutputsUs) &&
                     p.servoOutputsUs.length <= 16 &&
                     p.servoOutputsUs.every((v) => validFiniteNumber(v, 0, 3000) !== null)
                     ? p.servoOutputsUs.map((v) => Math.round(v))
                     : null;
+            const servoAgeMs = validFiniteNumber(p.servoAgeMs, 0, 600000);
             const rpm =
                 Array.isArray(p.rpm) &&
                     p.rpm.length === 4 &&
                     p.rpm.every((v) => validFiniteNumber(v, 0, 100000) !== null)
                     ? p.rpm.map((v) => Math.round(v))
                     : null;
+            const escRpmAgeMs = validFiniteNumber(p.escRpmAgeMs, 0, 600000);
+            const escEval = evaluateEscOutputs({
+                servoOutputsUs,
+                rpm,
+                motorOutputsValid: typeof p.motorOutputsValid === 'boolean' ? p.motorOutputsValid : null
+            });
+            const hasRcChannelsField = 'rcChannels' in p || 'rcChannelCount' in p || 'rcInputValid' in p || 'rcInputLost' in p;
+            const hasRssiField = 'rssiDbm' in p;
+            const hasServoField = 'servoOutputsUs' in p;
+            const hasRpmField = 'rpm' in p || 'escRpm' in p;
 
             const hasHeartbeatData = armed !== null || flightMode !== null;
             const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;
@@ -2030,8 +2248,38 @@
                 this.lastVfrHudAt = hudAge !== null ? now - hudAge : now;
             }
             if (baroAlt !== null) this.lastBaroAt = now;
-            if (rssiDbm !== null) this.lastRcAt = now;
-            if (Array.isArray(servoOutputsUs)) this.lastServoAt = now;
+            if (hasRssiField) {
+                if (rssiDbm !== null) {
+                    this.lastRssiAt = rssiAgeMs !== null ? now - rssiAgeMs : now;
+                    if (!hasRcChannelsField) this.lastRcAt = this.lastRssiAt;
+                } else {
+                    this.lastRssiAt = null;
+                }
+            }
+            if (hasRcChannelsField) {
+                const rcFrameTs = rcAgeMs !== null ? now - rcAgeMs : now;
+                this.lastRcAt = rcFrameTs;
+                if (rcEval.rcInputValid === true) {
+                    this.lastRcInputAt = rcInputAgeMs !== null ? now - rcInputAgeMs : rcFrameTs;
+                }
+            }
+            if (hasServoField) {
+                if (Array.isArray(servoOutputsUs)) {
+                    const srvTs = servoAgeMs !== null ? now - servoAgeMs : now;
+                    this.lastServoAt = srvTs;
+                    this.lastValidMotorPwmAt = escEval.hasValidMotorPwm ? srvTs : null;
+                } else {
+                    this.lastServoAt = null;
+                    this.lastValidMotorPwmAt = null;
+                }
+            }
+            if (hasRpmField) {
+                if (Array.isArray(rpm)) {
+                    this.lastEscRpmAt = escRpmAgeMs !== null ? now - escRpmAgeMs : now;
+                } else {
+                    this.lastEscRpmAt = null;
+                }
+            }
 
             const s = this.state;
             s.source = source;
@@ -2150,9 +2398,20 @@
             if (currentAmps !== null) s.currentSource = currSrcIn || 'SYS_STATUS.current_battery';
             s.remainingCapacityMah = remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null;
             s.estMinutes = estMinutes !== null ? Math.round(estMinutes) : null;
-            s.rssiDbm = rssiDbm !== null ? Math.round(rssiDbm) : null;
-            s.servoOutputsUs = servoOutputsUs;
-            s.rpm = rpm;
+            if (hasRssiField) s.rssiDbm = rssiDbm !== null ? Math.round(rssiDbm) : null;
+            if (hasRcChannelsField) {
+                s.rcChannelCount = rcEval.rcChannelCount;
+                s.rcValidChannelCount = rcEval.rcValidChannelCount;
+                s.rcChannels = Array.isArray(rcEval.rcChannels) ? [...rcEval.rcChannels] : null;
+                s.rcInputValid = rcEval.rcInputValid;
+                s.rcInputLost = rcEval.rcInputLost;
+            }
+            if (hasServoField) {
+                s.servoOutputsUs = servoOutputsUs;
+                s.motorOutputsUs = Array.isArray(escEval.motorOutputsUs) ? [...escEval.motorOutputsUs] : null;
+                s.motorOutputsValid = escEval.hasValidMotorPwm;
+            }
+            if (hasRpmField) s.rpm = rpm;
             s.payloadStatus = typeof p.payloadStatus === 'string' && p.payloadStatus.trim() ? p.payloadStatus.trim() : 'Not Reported';
 
             if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
@@ -2374,10 +2633,33 @@
                                 ? 'Unavailable'
                                 : 'Waiting for Data';
 
-            const hasFreshRc = this.lastRcAt !== null && s.rssiDbm !== null && nowMs - this.lastRcAt <= SUBSYSTEM_STALE_MS;
-            const rcStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : hasFreshRc ? 'Connected' : 'Unavailable';
-            const escStatus = !wsOpen ? 'Disconnected' : isStale ? 'Stale' : Array.isArray(s.rpm) ? 'Connected' : 'Unavailable';
-            const servoHasPwm = wsOpen && !isStale && Array.isArray(s.servoOutputsUs) && s.servoOutputsUs.length > 0;
+            const isRcStale = this.lastRcAt !== null && nowMs - this.lastRcAt > SUBSYSTEM_STALE_MS;
+            const isRssiStale = this.lastRssiAt !== null && nowMs - this.lastRssiAt > SUBSYSTEM_STALE_MS;
+            const isServoStale = this.lastValidMotorPwmAt !== null && nowMs - this.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
+            const isEscRpmStale = this.lastEscRpmAt !== null && nowMs - this.lastEscRpmAt > SUBSYSTEM_STALE_MS;
+
+            const rcLink = evaluateRcLinkState({
+                wsOpen,
+                isStale,
+                isRcStale,
+                isRssiStale,
+                hasRcFrame: this.lastRcAt !== null || s.rcChannelCount !== null || s.rcChannels !== null,
+                rcInputValid: s.rcInputValid,
+                rcInputLost: s.rcInputLost,
+                rcChannelCount: s.rcChannelCount,
+                rcValidChannelCount: s.rcValidChannelCount,
+                rssiDbm: s.rssiDbm
+            });
+            const escMotors = evaluateEscMotorsState({
+                wsOpen,
+                isStale,
+                isServoStale,
+                isEscRpmStale,
+                motorOutputsUs: s.motorOutputsUs,
+                hasValidMotorPwm: s.motorOutputsValid,
+                rpm: s.rpm
+            });
+            const servoHasPwm = wsOpen && !isStale && Array.isArray(s.servoOutputsUs) && s.servoOutputsUs.length > 0 && !(this.lastServoAt !== null && nowMs - this.lastServoAt > SUBSYSTEM_STALE_MS);
             const servoPhysicalConfirmed = wsOpen && !isStale && s.payloadStatus !== 'Not Reported';
             const servoCardStatus = servoPhysicalConfirmed
                 ? 'Connected'
@@ -2463,28 +2745,72 @@
                 {
                     id: 'rc',
                     name: 'FlySky FS-i6S Transmitter',
-                    status: rcStatus,
-                    source: 'MAVLink RC_CHANNELS (Radio RSSI)',
-                    connectionState: rcStatus,
-                    telemetryAvailability: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable (never substituted with Wi-Fi RSSI)',
+                    status: rcLink.status,
+                    source: rcLink.hasFreshRcInput || rcLink.hasRcFrame ? 'MAVLink RC_CHANNELS' : 'MAVLink RC_CHANNELS (Radio RSSI)',
+                    connectionState: rcLink.status,
+                    rssiStatus: rcLink.rssiStatus,
+                    rcChannelCount: rcLink.rcChannelCount,
+                    rcValidChannelCount: rcLink.rcValidChannelCount,
+                    telemetryAvailability: !wsOpen
+                        ? 'Disconnected'
+                        : rcLink.status === 'Stale Data'
+                            ? 'Stale Data'
+                            : rcLink.hasFreshRssi
+                                ? `RSSI Available (${s.rssiDbm} dBm)`
+                                : 'RSSI Unavailable',
                     lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
                     lastUpdateMs: this.lastRcAt,
-                    diagnostic: hasFreshRc ? `RC RSSI ${s.rssiDbm} dBm` : 'Unavailable — RC_CHANNELS RSSI / failsafe telemetry not reported by Pixhawk',
-                    warning: hasFreshRc && s.rssiDbm < -80 ? 'Weak RF signal' : null
+                    diagnostic: rcLink.hasFreshRcInput
+                        ? `RC Input Detected (${rcLink.rcValidChannelCount || rcLink.rcChannelCount || 4} ch${rcLink.hasFreshRssi ? ` · RSSI ${s.rssiDbm} dBm` : ' · RSSI Unavailable'})`
+                        : rcLink.status === 'RC Input Lost'
+                            ? 'RC Input Lost — no active RC channels / failsafe at Pixhawk'
+                            : rcLink.status === 'Stale Data'
+                                ? 'Stale Data — RC telemetry updates paused'
+                                : rcLink.hasFreshRssi
+                                    ? `RC RSSI ${s.rssiDbm} dBm`
+                                    : 'Unavailable — no RC channels or signal telemetry reported by Pixhawk',
+                    warning: rcLink.status === 'RC Input Lost'
+                        ? 'RC input lost / failsafe'
+                        : rcLink.status === 'Stale Data'
+                            ? 'RC telemetry updates paused (>5s)'
+                            : rcLink.hasFreshRssi && s.rssiDbm < -80
+                                ? 'Weak RF signal'
+                                : null
                 },
                 {
                     id: 'esc',
                     name: 'ESC & Motors (M1–M4)',
-                    status: escStatus,
-                    source: 'MAVLink ESC_TELEMETRY_1_TO_4',
-                    connectionState: escStatus,
-                    telemetryAvailability: Array.isArray(s.rpm) ? '4-Channel ESC RPM Active' : 'ESC Telemetry Not Connected',
-                    lastUpdate: Array.isArray(s.rpm) ? lastStr : 'N/A',
-                    lastUpdateMs: Array.isArray(s.rpm) ? this.lastPacketAt : null,
-                    diagnostic: Array.isArray(s.rpm)
+                    status: escMotors.status,
+                    source: escMotors.hasFreshEscRpm
+                        ? 'MAVLink ESC_TELEMETRY_1_TO_4'
+                        : escMotors.hasFreshMotorPwm
+                            ? 'MAVLink SERVO_OUTPUT_RAW (MAIN OUT Ch1–Ch4)'
+                            : 'MAVLink ESC_TELEMETRY_1_TO_4 / SERVO_OUTPUT_RAW',
+                    connectionState: escMotors.status,
+                    motorPwmStatus: escMotors.motorPwmStatus,
+                    escRpmStatus: escMotors.escRpmStatus,
+                    motorOutputsUs: escMotors.hasFreshMotorPwm && Array.isArray(s.motorOutputsUs) ? [...s.motorOutputsUs] : null,
+                    telemetryAvailability: !wsOpen
+                        ? 'Disconnected'
+                        : escMotors.status === 'Stale Data'
+                            ? 'Stale Data'
+                            : escMotors.hasFreshEscRpm
+                                ? `${escMotors.hasFreshMotorPwm ? 'Motor PWM Active' : 'Motor PWM Unavailable'} · ESC RPM Available`
+                                : escMotors.hasFreshMotorPwm
+                                    ? 'Motor PWM Output Detected (Ch1–Ch4) · ESC RPM Unavailable'
+                                    : 'Motor PWM Unavailable · ESC RPM Unavailable',
+                    lastUpdate: escMotors.hasFreshEscRpm
+                        ? (this.lastEscRpmAt ? formatTime(new Date(this.lastEscRpmAt)) : lastStr)
+                        : (this.lastValidMotorPwmAt ? formatTime(new Date(this.lastValidMotorPwmAt)) : (this.lastServoAt ? formatTime(new Date(this.lastServoAt)) : 'N/A')),
+                    lastUpdateMs: escMotors.hasFreshEscRpm ? this.lastEscRpmAt : (this.lastValidMotorPwmAt || this.lastServoAt),
+                    diagnostic: escMotors.hasFreshEscRpm
                         ? `Avg ${Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4)} RPM`
-                        : 'RPM Not Available — ESC Telemetry Not Connected',
-                    warning: null
+                        : escMotors.hasFreshMotorPwm
+                            ? `MAIN OUT Ch1–Ch4: ${s.motorOutputsUs.join('/')} us · ESC RPM Unavailable`
+                            : escMotors.status === 'Stale Data'
+                                ? 'Stale Data — motor output updates timed out'
+                                : 'RPM Not Available — ESC Telemetry Not Connected',
+                    warning: escMotors.status === 'Stale Data' ? 'ESC / motor output updates paused (>5s)' : null
                 },
                 {
                     id: 'camera',
@@ -2523,6 +2849,10 @@
             const wsOpen = this.deviceWsOpen;
             const isStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
             const isGpsStale = this.lastGpsAt !== null && nowMs - this.lastGpsAt > SUBSYSTEM_STALE_MS;
+            const isRcStale = this.lastRcAt !== null && nowMs - this.lastRcAt > SUBSYSTEM_STALE_MS;
+            const isRssiStale = this.lastRssiAt !== null && nowMs - this.lastRssiAt > SUBSYSTEM_STALE_MS;
+            const isServoStale = this.lastValidMotorPwmAt !== null && nowMs - this.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
+            const isEscRpmStale = this.lastEscRpmAt !== null && nowMs - this.lastEscRpmAt > SUBSYSTEM_STALE_MS;
             const hasHeartbeat =
                 this.lastHeartbeatAt !== null && nowMs - this.lastHeartbeatAt <= SUBSYSTEM_STALE_MS && (s.flightMode !== null || s.armed !== null);
 
@@ -2605,6 +2935,27 @@
             const batteryReady = hasValidVolt;
             const autonomousReady = Boolean(hasHeartbeat && gpsQuality.autonomousReady && batteryReady);
             const backendHost = parseHostFromUrl(this._getResolvedSocketUrl() || this._getResolvedApiUrl()) || 'Not Configured';
+            const rcLink = evaluateRcLinkState({
+                wsOpen,
+                isStale,
+                isRcStale,
+                isRssiStale,
+                hasRcFrame: this.lastRcAt !== null || s.rcChannelCount !== null || s.rcChannels !== null,
+                rcInputValid: s.rcInputValid,
+                rcInputLost: s.rcInputLost,
+                rcChannelCount: s.rcChannelCount,
+                rcValidChannelCount: s.rcValidChannelCount,
+                rssiDbm: s.rssiDbm
+            });
+            const escMotors = evaluateEscMotorsState({
+                wsOpen,
+                isStale,
+                isServoStale,
+                isEscRpmStale,
+                motorOutputsUs: s.motorOutputsUs,
+                hasValidMotorPwm: s.motorOutputsValid,
+                rpm: s.rpm
+            });
 
             return {
                 settings: { ...this.settings },
@@ -2692,13 +3043,22 @@
                 currentSource: !isStale ? s.currentSource : 'N/A',
                 remainingCapacityMah: !isStale ? s.remainingCapacityMah : null,
                 estMinutes: !isStale ? s.estMinutes : null,
-                rssiDbm: !isStale ? s.rssiDbm : null,
+                rssiDbm: !isStale && !isRssiStale ? s.rssiDbm : null,
+                rcChannelCount: !isStale && !isRcStale ? s.rcChannelCount : null,
+                rcValidChannelCount: !isStale && !isRcStale ? s.rcValidChannelCount : null,
+                rcChannels: !isStale && !isRcStale && Array.isArray(s.rcChannels) ? [...s.rcChannels] : null,
+                rcInputValid: !isStale && !isRcStale ? s.rcInputValid : null,
+                rcInputLost: !isStale && !isRcStale ? s.rcInputLost : false,
+                rcLink,
                 satellites: !isStale && !isGpsStale ? s.satellites : null,
                 gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
                 hdop: !isStale && !isGpsStale ? s.hdop : null,
                 payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
                 servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
-                rpm: !isStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
+                motorOutputsUs: !isStale && !isServoStale && Array.isArray(s.motorOutputsUs) ? [...s.motorOutputsUs] : null,
+                motorOutputsValid: !isStale && !isServoStale ? Boolean(s.motorOutputsValid) : false,
+                rpm: !isStale && !isEscRpmStale && Array.isArray(s.rpm) ? [...s.rpm] : null,
+                escMotors,
                 home,
                 target: s.target ? { ...s.target } : null,
                 waypoints: [...s.waypoints],
@@ -2731,6 +3091,11 @@
                         gpsModuleConnected: gpsQuality.moduleStatus,
                         gpsPositionQuality: gpsQuality.qualityLabel,
                         gpsFreshness: gpsQuality.freshness,
+                        rcStatus: rcLink.status,
+                        rcRssiStatus: rcLink.rssiStatus,
+                        escStatus: escMotors.status,
+                        motorPwmStatus: escMotors.motorPwmStatus,
+                        escRpmStatus: escMotors.escRpmStatus,
                         autonomousReady
                     }
                 },

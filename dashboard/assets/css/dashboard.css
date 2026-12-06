@@ -777,6 +777,10 @@ html[data-theme="dark"] .bg-\[\#F0FDF4\] {
     background-color: var(--status-success-bg);
 }
 
+html[data-theme="dark"] .hover\:bg-\[\#DCFCE7\]:hover {
+    background-color: rgba(22, 163, 74, 0.24);
+}
+
 html[data-theme="dark"] .border-\[\#BBF7D0\] {
     border-color: var(--status-success-border);
 }
@@ -906,4 +910,9 @@ html[data-theme="dark"] #chart-volt .chart-fill {
 html[data-theme="dark"] #profile-modal #profile-role[class],
 html[data-theme="dark"] #profile-modal-avatar {
     border-color: var(--bg-surface-muted);
+}
+
+html[data-theme="dark"] #mc-section-tabs button[aria-selected="true"] {
+    background-color: var(--bg-surface);
+    color: var(--status-info);
 }

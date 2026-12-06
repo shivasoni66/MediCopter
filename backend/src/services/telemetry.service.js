@@ -582,9 +582,10 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         s.gpsVelMs = n.gpsVelMs;
 
         if (n.hasValidGpsFix) {
+            const gpsTs = rec.lastGpsAt || nowMs;
             s.lastKnownCoord = [n.lat, n.lng];
-            s.lastKnownCoordAt = formatTime(new Date(nowMs));
-            s.lastKnownCoordAtMs = nowMs;
+            s.lastKnownCoordAt = formatTime(new Date(gpsTs));
+            s.lastKnownCoordAtMs = gpsTs;
             if (alertService) await alertService.resolveConditionAlert(rec.deviceId, 'gps_fix_lost');
             const lastPt = s.trail[s.trail.length - 1];
             if (!lastPt || haversineMeters(lastPt[0], lastPt[1], n.lat, n.lng) > 2) {

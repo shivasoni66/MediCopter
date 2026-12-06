@@ -9,6 +9,15 @@ function normalizeOrigin(origin) {
     return String(origin || '').trim().replace(/\/+$/, '');
 }
 
+function normalizePrivateKey(rawValue) {
+    let key = String(rawValue || '').trim();
+    if (!key) return '';
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+        key = key.slice(1, -1);
+    }
+    return key.replace(/\\n/g, '\n').trim();
+}
+
 function parseOrigins(rawOrigins) {
     return String(rawOrigins || '')
         .split(',')
@@ -87,6 +96,64 @@ function loadConfig(overrides = {}) {
             : process.env.OPERATOR_SESSION_SECRET || ''
     ).trim();
 
+    const firebaseProjectId = String(
+        overrides.firebaseProjectId !== undefined
+            ? overrides.firebaseProjectId
+            : process.env.FIREBASE_PROJECT_ID || ''
+    ).trim();
+
+    const firebaseClientEmail = String(
+        overrides.firebaseClientEmail !== undefined
+            ? overrides.firebaseClientEmail
+            : process.env.FIREBASE_CLIENT_EMAIL || ''
+    ).trim();
+
+    const firebasePrivateKey = normalizePrivateKey(
+        overrides.firebasePrivateKey !== undefined
+            ? overrides.firebasePrivateKey
+            : process.env.FIREBASE_PRIVATE_KEY || ''
+    );
+
+    const cameraToken = String(
+        overrides.cameraToken !== undefined ? overrides.cameraToken : process.env.CAMERA_TOKEN || ''
+    ).trim();
+
+    const defaultAllowedDevices = parseDeviceIds(
+        overrides.allowedDeviceIds !== undefined
+            ? overrides.allowedDeviceIds
+            : process.env.ALLOWED_DEVICE_IDS,
+        defaultDeviceId
+    );
+
+    const allowedCameraIds = overrides.allowedCameraIds !== undefined
+        ? (Array.isArray(overrides.allowedCameraIds)
+            ? overrides.allowedCameraIds.map((id) => String(id || '').trim()).filter(Boolean)
+            : String(overrides.allowedCameraIds || '').split(',').map((id) => id.trim()).filter(Boolean))
+        : (process.env.ALLOWED_CAMERA_IDS !== undefined
+            ? String(process.env.ALLOWED_CAMERA_IDS || '').split(',').map((id) => id.trim()).filter(Boolean)
+            : (cameraToken ? [...defaultAllowedDevices] : []));
+
+    const cameraMaxFrameBytes = Math.min(
+        262144,
+        Math.max(4096, parsePositiveInt(overrides.cameraMaxFrameBytes, process.env.CAMERA_MAX_FRAME_BYTES, 65536))
+    );
+    const cameraMaxFps = Math.min(
+        15,
+        Math.max(1, parsePositiveInt(overrides.cameraMaxFps, process.env.CAMERA_MAX_FPS, 5))
+    );
+    const cameraStaleThresholdMs = Math.max(
+        1000,
+        parsePositiveInt(overrides.cameraStaleThresholdMs, process.env.CAMERA_STALE_THRESHOLD_MS, 6000)
+    );
+    const cameraHeartbeatTimeoutMs = Math.max(
+        3000,
+        parsePositiveInt(overrides.cameraHeartbeatTimeoutMs, process.env.CAMERA_HEARTBEAT_TIMEOUT_MS, 20000)
+    );
+    const cameraMaxViewers = Math.min(
+        20,
+        Math.max(1, parsePositiveInt(overrides.cameraMaxViewers, process.env.CAMERA_MAX_VIEWERS, 4))
+    );
+
     const nodeEnv = String(overrides.nodeEnv || process.env.NODE_ENV || 'development').trim();
 
     return {
@@ -98,6 +165,16 @@ function loadConfig(overrides = {}) {
         deviceToken,
         operatorToken,
         operatorSessionSecret,
+        firebaseProjectId,
+        firebaseClientEmail,
+        firebasePrivateKey,
+        cameraToken,
+        allowedCameraIds,
+        cameraMaxFrameBytes,
+        cameraMaxFps,
+        cameraStaleThresholdMs,
+        cameraHeartbeatTimeoutMs,
+        cameraMaxViewers,
         operatorSessionTtlMs: parsePositiveInt(
             overrides.operatorSessionTtlMs,
             process.env.OPERATOR_SESSION_TTL_MS,
@@ -131,5 +208,6 @@ function loadConfig(overrides = {}) {
 
 module.exports = {
     loadConfig,
-    normalizeOrigin
+    normalizeOrigin,
+    normalizePrivateKey
 };

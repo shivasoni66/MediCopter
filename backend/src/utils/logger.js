@@ -2,7 +2,7 @@
 
 const SENSITIVE_PATTERNS = [
     /(mongodb(?:\+srv)?:\/\/[^:\s]+:)([^@\s]+)(@)/gi,
-    /((?:bearer|token|password|secret|device_token)\s*[:=]\s*)([^\s,;]+)/gi
+    /((?:bearer|token|password|secret|device_token|camera_token)\s*[:=]\s*)([^\s,;]+)/gi
 ];
 
 function redactSensitive(input) {
@@ -31,7 +31,7 @@ function createLogger(scope = 'medicopter-backend') {
         if (meta && typeof meta === 'object') {
             const safeMeta = {};
             for (const [k, v] of Object.entries(meta)) {
-                if (/token|password|secret|uri|authorization|cookie/i.test(k)) {
+                if (/token|password|secret|uri|authorization|cookie|private_?key|credential/i.test(k)) {
                     safeMeta[k] = '[REDACTED]';
                 } else {
                     safeMeta[k] = typeof v === 'string' ? redactSensitive(v) : v;

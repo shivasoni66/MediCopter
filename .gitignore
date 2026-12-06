@@ -1,6 +1,8 @@
 # Secrets & local credentials
 secrets.h
 **/secrets.h
+camera_secrets.h
+**/camera_secrets.h
 secrets.local.h
 .env
 .env.*

@@ -9,33 +9,55 @@ const rateLimit = require('express-rate-limit');
 
 const { loadConfig, normalizeOrigin } = require('./src/config/environment');
 const { createDatabaseManager } = require('./src/config/database');
+const { createFirebaseManager } = require('./src/config/firebase');
 const { createAlertService } = require('./src/services/alert.service');
 const { createFlightService } = require('./src/services/flight.service');
 const { createTelemetryService } = require('./src/services/telemetry.service');
+const { createDeliveryService } = require('./src/services/delivery.service');
+const { createMedicineRequestService } = require('./src/services/medicine-request.service');
+const { createCameraService } = require('./src/services/camera.service');
 const { createDeviceWebSocketServer } = require('./src/websocket/device-websocket');
+const { createCameraWebSocketServer } = require('./src/websocket/camera-websocket');
 const { createDashboardSocket } = require('./src/websocket/dashboard-socket');
+const { createPatientSocket } = require('./src/websocket/patient-socket');
 const { createTelemetryController } = require('./src/controllers/telemetry.controller');
 const { createMissionController } = require('./src/controllers/mission.controller');
 const { createFlightController } = require('./src/controllers/flight.controller');
 const { createAlertController } = require('./src/controllers/alert.controller');
+const { createPatientAuthController } = require('./src/controllers/patient-auth.controller');
+const { createPatientDeliveryController } = require('./src/controllers/patient-delivery.controller');
+const { createOperatorDeliveryController } = require('./src/controllers/operator-delivery.controller');
+const { createPatientMedicineRequestController } = require('./src/controllers/patient-medicine-request.controller');
+const { createOperatorMedicineRequestController } = require('./src/controllers/operator-medicine-request.controller');
+const { createCameraController } = require('./src/controllers/camera.controller');
 const { createHealthRoutes } = require('./src/routes/health.routes');
 const { createAuthRoutes } = require('./src/routes/auth.routes');
+const { createPatientAuthRoutes } = require('./src/routes/patient-auth.routes');
+const { createPatientDeliveriesRoutes } = require('./src/routes/patient-deliveries.routes');
+const { createOperatorDeliveriesRoutes } = require('./src/routes/operator-deliveries.routes');
+const { createPatientMedicineRequestsRoutes } = require('./src/routes/patient-medicine-requests.routes');
+const { createOperatorMedicineRequestsRoutes } = require('./src/routes/operator-medicine-requests.routes');
+const { createCamerasRoutes } = require('./src/routes/cameras.routes');
 const { createTelemetryRoutes } = require('./src/routes/telemetry.routes');
 const { createMissionsRoutes } = require('./src/routes/missions.routes');
 const { createFlightsRoutes } = require('./src/routes/flights.routes');
 const { createAlertsRoutes } = require('./src/routes/alerts.routes');
 const { createRequireOperatorAuth } = require('./src/middleware/operator-auth');
+const { createRequirePatientAuth } = require('./src/middleware/patient-auth');
 const { requireDatabase, notFoundHandler, errorHandler } = require('./src/middleware/error-handler');
 const { createLogger } = require('./src/utils/logger');
 
 const log = createLogger('server');
 
-function createBackendApp(configOverrides = {}) {
+function createBackendApp(configOverrides = {}, deps = {}) {
     const config = loadConfig(configOverrides);
     const emitter = new EventEmitter();
     emitter.setMaxListeners(50);
 
     const dbManager = createDatabaseManager(config);
+    const firebaseManager = createFirebaseManager(config, {
+        firebaseAuthOverride: deps.firebaseAuth || null
+    });
 
     const alertService = createAlertService({
         dbManager,
@@ -56,6 +78,15 @@ function createBackendApp(configOverrides = {}) {
         flightService,
         emitter
     });
+
+    const deliveryService = createDeliveryService({
+        config,
+        telemetryService,
+        emitter
+    });
+
+    const medicineRequestService = createMedicineRequestService({ emitter });
+    const cameraService = createCameraService({ config, emitter });
 
     const app = express();
     app.disable('x-powered-by');
@@ -97,10 +128,33 @@ function createBackendApp(configOverrides = {}) {
 
     const requireDb = requireDatabase(dbManager);
     const requireOperatorAuth = createRequireOperatorAuth(config);
+    const requirePatientAuth = createRequirePatientAuth({ config, dbManager, firebaseManager });
     const telemetryController = createTelemetryController({ config, telemetryService });
     const missionController = createMissionController({ config, emitter });
     const flightController = createFlightController({ flightService });
     const alertController = createAlertController({ alertService });
+    const patientAuthController = createPatientAuthController();
+    const patientDeliveryController = createPatientDeliveryController({ deliveryService });
+    const operatorDeliveryController = createOperatorDeliveryController({ deliveryService });
+    const patientMedicineRequestController = createPatientMedicineRequestController({ medicineRequestService });
+    const operatorMedicineRequestController = createOperatorMedicineRequestController({ medicineRequestService });
+    const cameraController = createCameraController({ cameraService });
+
+    const patientAuthLimiter = rateLimit({
+        windowMs: config.rateLimitWindowMs,
+        max: Math.min(config.rateLimitMax, 60),
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { ok: false, error: 'Too many patient authentication attempts; slow down.', code: 'RATE_LIMITED' }
+    });
+
+    const patientRequestSubmitLimiter = rateLimit({
+        windowMs: config.rateLimitWindowMs,
+        max: Math.min(config.rateLimitMax, 30),
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { ok: false, error: 'Too many medicine requests submitted; please wait briefly before trying again.', code: 'RATE_LIMITED' }
+    });
 
     app.get('/', (req, res) => {
         res.status(200).json({
@@ -112,12 +166,31 @@ function createBackendApp(configOverrides = {}) {
             readiness: '/health/ready',
             authStatus: '/api/auth/status',
             deviceWebSocket: '/device',
+            cameraWebSocket: '/camera',
             dashboardSocketIo: '/socket.io'
         });
     });
 
     app.use('/', createHealthRoutes({ dbManager, telemetryService }));
     app.use('/api/auth', createAuthRoutes({ config }));
+    app.use('/api/patient/auth', patientAuthLimiter, createPatientAuthRoutes({ patientAuthController, requirePatientAuth }));
+    app.use('/api/patient/deliveries', createPatientDeliveriesRoutes({ patientDeliveryController, requireDb, requirePatientAuth }));
+    app.use('/api/patient/medicine-requests', createPatientMedicineRequestsRoutes({
+        patientMedicineRequestController,
+        requireDb,
+        requirePatientAuth,
+        submitLimiter: patientRequestSubmitLimiter
+    }));
+    app.use('/api/deliveries', createOperatorDeliveriesRoutes({ operatorDeliveryController, requireDb, requireOperatorAuth }));
+    app.use('/api/medicine-requests', createOperatorMedicineRequestsRoutes({
+        operatorMedicineRequestController,
+        requireDb,
+        requireOperatorAuth
+    }));
+    app.use('/api/cameras', createCamerasRoutes({
+        cameraController,
+        requireOperatorAuth
+    }));
     app.use('/api', createTelemetryRoutes({ telemetryController, requireOperatorAuth }));
     app.use('/api/missions', createMissionsRoutes({ missionController, requireDb, requireOperatorAuth }));
     app.use('/api/flights', createFlightsRoutes({ flightController, requireDb, requireOperatorAuth }));
@@ -142,6 +215,7 @@ function createBackendApp(configOverrides = {}) {
     httpServer.keepAliveTimeout = 65000;
 
     const deviceWs = createDeviceWebSocketServer({ config, telemetryService, alertService });
+    const cameraWs = createCameraWebSocketServer({ config, cameraService, emitter });
 
     httpServer.on('upgrade', (request, socket, head) => {
         let pathname = '/';
@@ -153,6 +227,8 @@ function createBackendApp(configOverrides = {}) {
         }
         if (pathname === '/device') {
             deviceWs.handleUpgrade(request, socket, head);
+        } else if (pathname === '/camera') {
+            cameraWs.handleUpgrade(request, socket, head);
         }
     });
 
@@ -160,14 +236,29 @@ function createBackendApp(configOverrides = {}) {
         httpServer,
         config,
         telemetryService,
+        cameraService,
         emitter
     });
 
-    const staleIntervalMs = Math.min(1000, Math.max(100, Math.floor(config.staleThresholdMs / 3)));
+    const patientSocket = createPatientSocket({
+        io: dashboardSocket.io,
+        config,
+        dbManager,
+        firebaseManager,
+        deliveryService,
+        telemetryService,
+        emitter
+    });
+
+    const staleIntervalMs = Math.min(
+        1000,
+        Math.max(100, Math.floor(Math.min(config.staleThresholdMs, config.cameraStaleThresholdMs) / 3))
+    );
     const staleTimer = setInterval(() => {
         telemetryService.checkStaleAll().catch((err) => {
             log.warn('Stale check error', { error: err.message });
         });
+        cameraService.checkStaleAll();
     }, staleIntervalMs);
     if (staleTimer.unref) staleTimer.unref();
 
@@ -210,12 +301,15 @@ function createBackendApp(configOverrides = {}) {
         isStopping = true;
         clearInterval(staleTimer);
         await deviceWs.closeAll();
+        await cameraWs.closeAll();
+        await patientSocket.closeAll();
         await dashboardSocket.closeAll();
         await new Promise((resolve) => {
             if (!httpServer.listening) return resolve();
             httpServer.close(() => resolve());
         });
         await dbManager.disconnect();
+        await firebaseManager.close();
         log.info('MEDICOPTER backend stopped cleanly');
     }
 
@@ -225,11 +319,16 @@ function createBackendApp(configOverrides = {}) {
         config,
         emitter,
         dbManager,
+        firebaseManager,
         telemetryService,
+        deliveryService,
+        cameraService,
         alertService,
         flightService,
         deviceWs,
+        cameraWs,
         dashboardSocket,
+        patientSocket,
         start,
         stop
     };

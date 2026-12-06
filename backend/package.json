@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node tests/backend.test.js"
+    "test": "node tests/backend.test.js && node tests/patient-auth.test.js && node tests/patient-delivery.test.js && node tests/medicine-requests.test.js && node tests/camera-relay.test.js"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -17,6 +17,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
+    "firebase-admin": "^14.5.1",
     "helmet": "^8.0.0",
     "mongoose": "^8.9.5",
     "socket.io": "^4.8.1",

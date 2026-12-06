@@ -22,7 +22,7 @@
         return s;
     }
 
-    function renderHeaderAndChrome(snap) {
+    function renderHeaderAndChrome(snap, opts = {}) {
         document.getElementById('hdr-drone-title').textContent = snap.settings.droneName || 'MEDICOPTER';
         document.getElementById('hdr-drone-id').textContent = snap.settings.droneId || 'MEDICOPTER-01';
 
@@ -71,16 +71,33 @@
             if (sideBadge) sideBadge.classList.add('hidden');
         }
 
-        const authBanner = document.getElementById('auth-required-banner');
-        const authBannerText = document.getElementById('auth-required-banner-text');
-        if (authBanner) {
-            const showAuth = Boolean(snap.operatorAuthRequired && !snap.backendConnected);
-            authBanner.classList.toggle('hidden', !showAuth);
-            if (showAuth && authBannerText) {
-                authBannerText.textContent = snap.connectionError || tr(
-                    'hdr.authRequiredDefault',
-                    'Operator authentication is required by the backend to stream live Socket.IO telemetry. Sign in under Settings with your OPERATOR_TOKEN.'
-                );
+        const medReqCount = Number(snap.medicineRequestPendingCount || 0);
+        ['mc-tab-medreq-badge', 'sidebar-medreq-badge'].forEach((badgeId) => {
+            const badgeEl = document.getElementById(badgeId);
+            if (!badgeEl) return;
+            if (medReqCount > 0) {
+                badgeEl.textContent = medReqCount;
+                badgeEl.classList.remove('hidden');
+            } else {
+                badgeEl.classList.add('hidden');
+            }
+        });
+
+        const opAuthBadge = document.getElementById('hdr-operator-auth-badge');
+        const opAuthIcon = document.getElementById('hdr-operator-auth-icon');
+        const opAuthText = document.getElementById('hdr-operator-auth-text');
+        if (opAuthBadge) {
+            const signedIn = Boolean(snap && snap.operatorAuthenticated);
+            if (signedIn) {
+                opAuthBadge.className = 'inline-flex items-center gap-1.5 h-8 px-3 bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#16A34A] border border-[#BBF7D0] rounded-[8px] text-[12px] font-semibold transition-colors whitespace-nowrap';
+                opAuthBadge.title = tr('hdr.opAuth.signedInTitle', 'Operator session active — click to open Settings');
+                if (opAuthIcon) opAuthIcon.textContent = 'verified_user';
+                if (opAuthText) opAuthText.textContent = tr('hdr.opAuth.signedIn', 'Operator Signed In');
+            } else {
+                opAuthBadge.className = 'inline-flex items-center gap-1.5 h-8 px-3 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A] rounded-[8px] text-[12px] font-semibold transition-colors whitespace-nowrap';
+                opAuthBadge.title = tr('hdr.opAuth.signInTitle', 'Open Settings to sign in as operator');
+                if (opAuthIcon) opAuthIcon.textContent = 'lock';
+                if (opAuthText) opAuthText.textContent = tr('hdr.opAuth.signIn', 'Operator Sign In');
             }
         }
     }

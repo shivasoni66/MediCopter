@@ -7,7 +7,11 @@ const { createLogger } = require('../utils/logger');
 
 const log = createLogger('dashboard-socket');
 
-function createDashboardSocket({ httpServer, config, telemetryService, emitter }) {
+function cameraRoomName(deviceId) {
+    return `camera:${deviceId}`;
+}
+
+function createDashboardSocket({ httpServer, config, telemetryService, cameraService = null, emitter }) {
     const io = new Server(httpServer, {
         path: '/socket.io',
         cors: {
@@ -47,7 +51,8 @@ function createDashboardSocket({ httpServer, config, telemetryService, emitter }
         'mission:update',
         'flight:completed',
         'alert:new',
-        'alert:resolved'
+        'alert:resolved',
+        'medicine-request:updated'
     ];
 
     const handlers = new Map();
@@ -55,6 +60,49 @@ function createDashboardSocket({ httpServer, config, telemetryService, emitter }
         const fn = (payload) => io.emit(evt, payload);
         handlers.set(evt, fn);
         emitter.on(evt, fn);
+    }
+
+    const cameraStatusHandler = (payload) => io.emit('camera:status', payload);
+    const cameraFrameHandler = (payload) => {
+        if (!payload || !payload.deviceId || !payload.frame) return;
+        const room = cameraRoomName(payload.deviceId);
+        const roomSet = io.sockets && io.sockets.adapter && io.sockets.adapter.rooms
+            ? io.sockets.adapter.rooms.get(room)
+            : null;
+        if (!roomSet || roomSet.size === 0) return;
+        io.to(room).emit('camera:frame', {
+            ...(payload.meta || {}),
+            deviceId: payload.deviceId,
+            frame: payload.frame
+        });
+    };
+    handlers.set('camera:status', cameraStatusHandler);
+    emitter.on('camera:status', cameraStatusHandler);
+    handlers.set('camera:frame', cameraFrameHandler);
+    emitter.on('camera:frame', cameraFrameHandler);
+
+    function countActiveCameraViewers() {
+        let total = 0;
+        for (const s of io.sockets.sockets.values()) {
+            if (s.data && s.data.subscribedCameraId) total += 1;
+        }
+        return total;
+    }
+
+    function countCameraViewersForDevice(deviceId) {
+        let count = 0;
+        for (const s of io.sockets.sockets.values()) {
+            if (s.data && s.data.subscribedCameraId === deviceId) count += 1;
+        }
+        return count;
+    }
+
+    function unsubscribeSocketCamera(socket) {
+        if (!cameraService || !socket.data || !socket.data.subscribedCameraId) return;
+        const prevId = socket.data.subscribedCameraId;
+        socket.data.subscribedCameraId = null;
+        socket.leave(cameraRoomName(prevId));
+        cameraService.setViewerCount(prevId, countCameraViewersForDevice(prevId));
     }
 
     io.on('connection', (socket) => {
@@ -90,7 +138,78 @@ function createDashboardSocket({ httpServer, config, telemetryService, emitter }
             });
         });
 
+        socket.on('camera:request_list', () => {
+            if (!cameraService) {
+                socket.emit('camera:list', { cameraConfigured: false, cameras: [] });
+                return;
+            }
+            socket.emit('camera:list', cameraService.getCameraList());
+        });
+
+        socket.on('camera:subscribe', (reqPayload) => {
+            if (!cameraService) {
+                socket.emit('camera:error', { code: 'CAMERA_UNAVAILABLE', error: 'Camera service is unavailable.' });
+                return;
+            }
+            const deviceId =
+                reqPayload && typeof reqPayload.deviceId === 'string' && reqPayload.deviceId.trim()
+                    ? reqPayload.deviceId.trim()
+                    : config.defaultDeviceId;
+
+            if (!cameraService.hasCamera(deviceId)) {
+                socket.emit('camera:error', {
+                    code: 'CAMERA_NOT_FOUND',
+                    deviceId,
+                    error: `Camera '${deviceId}' is not registered or configured.`
+                });
+                return;
+            }
+
+            if (socket.data.subscribedCameraId === deviceId) {
+                const st = cameraService.getCameraStatus(deviceId);
+                if (st) socket.emit('camera:status', { cameraConfigured: cameraService.cameraConfigured, camera: st });
+                return;
+            }
+
+            const alreadySubscribedHere = Boolean(socket.data.subscribedCameraId);
+            const activeTotal = countActiveCameraViewers() - (alreadySubscribedHere ? 1 : 0);
+            if (activeTotal >= cameraService.maxViewers) {
+                socket.emit('camera:error', {
+                    code: 'VIEWER_CAPACITY_REACHED',
+                    deviceId,
+                    error: `Viewer limit reached (${cameraService.maxViewers} concurrent operator streams max).`
+                });
+                return;
+            }
+
+            unsubscribeSocketCamera(socket);
+            socket.data.subscribedCameraId = deviceId;
+            socket.join(cameraRoomName(deviceId));
+            cameraService.setViewerCount(deviceId, countCameraViewersForDevice(deviceId));
+
+            const status = cameraService.getCameraStatus(deviceId);
+            if (status) {
+                socket.emit('camera:status', {
+                    cameraConfigured: cameraService.cameraConfigured,
+                    camera: status
+                });
+            }
+            const latest = cameraService.getLatestFrame(deviceId);
+            if (latest) {
+                socket.emit('camera:frame', {
+                    ...latest.meta,
+                    deviceId,
+                    frame: latest.frame
+                });
+            }
+        });
+
+        socket.on('camera:unsubscribe', () => {
+            unsubscribeSocketCamera(socket);
+        });
+
         socket.on('disconnect', (reason) => {
+            unsubscribeSocketCamera(socket);
             log.debug('Dashboard client disconnected', { socketId: socket.id, reason });
         });
     });

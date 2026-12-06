@@ -627,6 +627,17 @@
             this.deviceWsOpen = false;
             this.connectionState = this._getResolvedSocketUrl() ? 'connecting' : 'disconnected';
             this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
+            this.medicineRequestPendingCount = 0;
+            this.medicineRequestVersion = 0;
+            this.cameraConfigured = false;
+            this.cameras = [];
+            this.selectedCameraId = this.settings.droneId || 'MEDICOPTER-01';
+            this.cameraSubscribedId = null;
+            this.cameraViewerActive = false;
+            this.cameraSourceMode = 'wss';
+            this.cameraError = null;
+            this._cameraFrameListeners = new Set();
+            this._lastCameraFrameMeta = null;
 
             const savedOpSession = safeSessionGet(OPERATOR_SESSION_KEY, null);
             const savedExpiryMs = savedOpSession && savedOpSession.expiresAt ? Date.parse(savedOpSession.expiresAt) : NaN;
@@ -636,8 +647,9 @@
             }
             this._operatorToken = options.operatorToken || (!isSavedExpired && savedOpSession && savedOpSession.token) || '';
             this.operatorSessionExpiresAt = (!isSavedExpired && savedOpSession && savedOpSession.expiresAt) || null;
-            this.operatorAuthenticated = Boolean(this._operatorToken);
+            this.operatorAuthenticated = false;
             this.operatorAuthRequired = false;
+            this._operatorExpiryTimer = null;
 
             this._alertSeq = 1;
             const hasBackend = Boolean(this._getResolvedApiUrl());
@@ -1111,6 +1123,63 @@
             return String(this._operatorToken || '').trim();
         }
 
+        _clearOperatorSessionTimer() {
+            if (this._operatorExpiryTimer) {
+                clearTimeout(this._operatorExpiryTimer);
+                this._operatorExpiryTimer = null;
+            }
+        }
+
+        _scheduleOperatorSessionCheck() {
+            this._clearOperatorSessionTimer();
+            if (!this.operatorAuthenticated || !this.operatorSessionExpiresAt) return;
+            const expMs = Date.parse(this.operatorSessionExpiresAt);
+            if (!Number.isFinite(expMs)) return;
+            const delayMs = Math.max(1000, expMs - Date.now() + 500);
+            if (delayMs > 2147483000) return;
+            this._operatorExpiryTimer = setTimeout(() => {
+                this._operatorExpiryTimer = null;
+                this.verifyOperatorSession().catch(() => { });
+            }, delayMs);
+        }
+
+        _applyAuthStatusPayload(data) {
+            if (!data || typeof data !== 'object') return;
+            const serverAuthenticated = Boolean(data.authenticated && this._getOperatorAuthToken());
+            const authConfigured = Boolean(data.authConfigured);
+            if (serverAuthenticated) {
+                this.operatorAuthenticated = true;
+                this.operatorAuthRequired = false;
+                this._scheduleOperatorSessionCheck();
+                return;
+            }
+            if (this._operatorToken || this.operatorAuthenticated) {
+                this._operatorToken = '';
+                this.operatorSessionExpiresAt = null;
+                safeSessionSet(OPERATOR_SESSION_KEY, null);
+                this._stopBackendConnection();
+                this.backendConnected = false;
+                this.deviceWsOpen = false;
+                this.telemetryValid = false;
+            }
+            this.operatorAuthenticated = false;
+            this.operatorAuthRequired = authConfigured;
+            this._clearOperatorSessionTimer();
+        }
+
+        async verifyOperatorSession() {
+            const apiUrl = this._getResolvedApiUrl();
+            if (!apiUrl || !this._fetch) {
+                return { ok: false, unconfigured: true };
+            }
+            const res = await this._apiRequest('/api/auth/status');
+            if (res.ok && res.data) {
+                this._applyAuthStatusPayload(res.data);
+                this._emit();
+            }
+            return res;
+        }
+
         async loginOperator(rawToken, apiUrlOverride = '') {
             const tokenInput = String(rawToken || '').trim();
             const apiUrl = normalizeHttpBaseUrl(apiUrlOverride || this._getResolvedApiUrl() || this._getResolvedSocketUrl());
@@ -1128,6 +1197,11 @@
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok || !data.sessionToken) {
+                    if (res.status === 401 && !this._operatorToken) {
+                        this.operatorAuthenticated = false;
+                        this.operatorAuthRequired = true;
+                        this._emit();
+                    }
                     return {
                         ok: false,
                         status: res.status,
@@ -1138,10 +1212,12 @@
                 this.operatorSessionExpiresAt = data.expiresAt || null;
                 this.operatorAuthenticated = true;
                 this.operatorAuthRequired = false;
+                this.medicineRequestVersion += 1;
                 safeSessionSet(OPERATOR_SESSION_KEY, {
                     token: data.sessionToken,
                     expiresAt: data.expiresAt || null
                 });
+                this._scheduleOperatorSessionCheck();
                 this._addLog('Auth', 'Operator session authenticated cleanly.');
                 this._emit();
                 if (this._getResolvedSocketUrl()) {
@@ -1156,6 +1232,12 @@
         }
 
         logoutOperator() {
+            this.unsubscribeCamera();
+            this._clearOperatorSessionTimer();
+            this.cameraConfigured = false;
+            this.cameras = [];
+            this.cameraError = null;
+            this._lastCameraFrameMeta = null;
             this._operatorToken = '';
             this.operatorSessionExpiresAt = null;
             this.operatorAuthenticated = false;
@@ -1199,13 +1281,19 @@
             const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 if (res.status === 401) {
+                    const hadSession = Boolean(this._operatorToken || this.operatorAuthenticated || this.backendConnected);
+                    this._clearOperatorSessionTimer();
                     this.operatorAuthenticated = false;
                     this.operatorAuthRequired = true;
-                    this.connectionError = data.error || 'Operator authentication required — sign in under Settings.';
-                    if (data.code === 'OPERATOR_SESSION_EXPIRED' || data.code === 'OPERATOR_AUTH_INVALID') {
-                        this._operatorToken = '';
-                        this.operatorSessionExpiresAt = null;
-                        safeSessionSet(OPERATOR_SESSION_KEY, null);
+                    this._operatorToken = '';
+                    this.operatorSessionExpiresAt = null;
+                    safeSessionSet(OPERATOR_SESSION_KEY, null);
+                    this.connectionError = 'Operator sign-in required. Open Settings to sign in.';
+                    if (hadSession && this.socket) {
+                        this._stopBackendConnection();
+                        this.backendConnected = false;
+                        this.deviceWsOpen = false;
+                        this.telemetryValid = false;
                     }
                     this._emit();
                 }
@@ -1224,15 +1312,21 @@
             if (!apiUrl || !this._fetch) return;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
 
-            const [healthRes, devRes, latestRes, histRes, misRes, fltRes, altRes] = await Promise.allSettled([
+            const [authRes, healthRes, devRes, latestRes, histRes, misRes, fltRes, altRes, reqSummaryRes] = await Promise.allSettled([
+                this._apiRequest('/api/auth/status'),
                 this._apiRequest('/api/health'),
                 this._apiRequest(`/api/devices/${droneId}/status`),
                 this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
                 this._apiRequest(`/api/telemetry/history?deviceId=${droneId}&limit=40`),
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
                 this._apiRequest(`/api/flights?deviceId=${droneId}`),
-                this._apiRequest(`/api/alerts?deviceId=${droneId}`)
+                this._apiRequest(`/api/alerts?deviceId=${droneId}`),
+                this._getOperatorAuthToken() ? this._apiRequest('/api/medicine-requests?limit=1') : Promise.resolve({ ok: false })
             ]);
+
+            if (authRes.status === 'fulfilled' && authRes.value.ok && authRes.value.data) {
+                this._applyAuthStatusPayload(authRes.value.data);
+            }
 
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
                 this.databaseStatus = healthRes.value.data.database;
@@ -1283,7 +1377,188 @@
                     }
                 });
             }
+            if (reqSummaryRes && reqSummaryRes.status === 'fulfilled' && reqSummaryRes.value.ok && reqSummaryRes.value.data.summary) {
+                this.medicineRequestPendingCount = Number(reqSummaryRes.value.data.summary.pending_review || 0);
+            }
             this._emit();
+        }
+
+        subscribeCameraFrames(listener) {
+            if (typeof listener !== 'function') return () => { };
+            this._cameraFrameListeners.add(listener);
+            return () => this._cameraFrameListeners.delete(listener);
+        }
+
+        _emitCameraFrame(framePayload) {
+            this._cameraFrameListeners.forEach((fn) => {
+                try {
+                    fn(framePayload);
+                } catch (_) { }
+            });
+        }
+
+        _applyCameraList(data) {
+            if (!data || typeof data !== 'object') return;
+            this.cameraConfigured = Boolean(data.cameraConfigured);
+            this.cameras = Array.isArray(data.cameras) ? data.cameras.map((c) => ({ ...c })) : [];
+            if (this.cameras.length === 1) {
+                this.selectedCameraId = this.cameras[0].deviceId;
+                return;
+            }
+            const hasSelected = this.cameras.some((c) => c.deviceId === this.selectedCameraId);
+            if (!hasSelected) {
+                const preferred = this.cameras.find((c) => c.deviceId === this.settings.droneId) || this.cameras[0];
+                this.selectedCameraId = preferred ? preferred.deviceId : (this.settings.droneId || 'MEDICOPTER-01');
+            }
+        }
+
+        _applyCameraStatus(payload) {
+            if (!payload || typeof payload !== 'object') return;
+            if (Object.prototype.hasOwnProperty.call(payload, 'cameraConfigured')) {
+                this.cameraConfigured = Boolean(payload.cameraConfigured);
+            }
+            const cam = payload.camera;
+            if (!cam || !cam.deviceId) return;
+            const idx = this.cameras.findIndex((c) => c.deviceId === cam.deviceId);
+            if (idx >= 0) this.cameras[idx] = { ...cam };
+            else this.cameras.push({ ...cam });
+            if (cam.deviceId === this.selectedCameraId && cam.state !== 'live') {
+                this._lastCameraFrameMeta = null;
+                this._emitCameraFrame(null);
+            }
+        }
+
+        async fetchCameras() {
+            if (!this._getOperatorAuthToken()) {
+                return { ok: false, status: 401, error: 'Operator authentication required.' };
+            }
+            const res = await this._apiRequest('/api/cameras');
+            if (res.ok && res.data) {
+                this.operatorAuthRequired = false;
+                this.cameraError = null;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this._applyCameraList(res.data);
+                this._emit();
+            } else if (!res.unconfigured && res.status !== 401) {
+                this.cameraConfigured = false;
+                this.cameras = [];
+                this.cameraError = res.status === 404
+                    ? 'Backend WSS camera relay (/api/cameras, /camera) is not deployed on this server (HTTP 404). Open dashboard locally over HTTP and select Local Camera (mDNS), or deploy the updated backend.'
+                    : (res.error || 'Unable to query backend camera relay.');
+                this._emit();
+            }
+            return res;
+        }
+
+        subscribeCamera(deviceId) {
+            const targetId = String(deviceId || this.selectedCameraId || '').trim();
+            if (!targetId) return false;
+            if (!this.operatorAuthenticated || !this._getOperatorAuthToken()) {
+                this._emit();
+                return false;
+            }
+            if (!this.socket || !this.socket.connected) {
+                this._emit();
+                return false;
+            }
+            if (this.cameraSubscribedId === targetId) {
+                return true;
+            }
+            this.cameraSubscribedId = targetId;
+            this.cameraError = null;
+            this.socket.emit('camera:subscribe', { deviceId: targetId });
+            this._emit();
+            return true;
+        }
+
+        unsubscribeCamera() {
+            this.cameraViewerActive = false;
+            const prev = this.cameraSubscribedId;
+            this.cameraSubscribedId = null;
+            this._lastCameraFrameMeta = null;
+            if (prev && this.socket && this.socket.connected) {
+                try {
+                    this.socket.emit('camera:unsubscribe', { deviceId: prev });
+                } catch (_) { }
+            }
+            this._emitCameraFrame(null);
+            this._emit();
+        }
+
+        getLocalCameraStreamUrl() {
+            const cfg = (typeof global !== 'undefined' && global.MEDICOPTER_CONFIG) || {};
+            return typeof cfg.LOCAL_CAMERA_STREAM_URL === 'string' ? cfg.LOCAL_CAMERA_STREAM_URL.trim() : '';
+        }
+
+        setCameraSourceMode(mode) {
+            const nextMode = mode === 'local_http' ? 'local_http' : 'wss';
+            if (this.cameraSourceMode === nextMode) return;
+            this.cameraSourceMode = nextMode;
+            this.cameraError = null;
+            if (nextMode === 'local_http') {
+                const prevSub = this.cameraSubscribedId;
+                this.cameraSubscribedId = null;
+                this._lastCameraFrameMeta = null;
+                if (prevSub && this.socket && this.socket.connected) {
+                    try {
+                        this.socket.emit('camera:unsubscribe', { deviceId: prevSub });
+                    } catch (_) { }
+                }
+                this._emitCameraFrame(null);
+                this._emit();
+                return;
+            }
+            if (this.cameraViewerActive) {
+                this.enterLiveVideoView().catch(() => { });
+            } else {
+                this._emit();
+            }
+        }
+
+        async enterLiveVideoView() {
+            this.cameraViewerActive = true;
+            this.cameraError = null;
+            if (this.cameraSourceMode === 'local_http') {
+                this._emit();
+                return;
+            }
+            if (!this._getOperatorAuthToken()) {
+                this._emit();
+                return;
+            }
+            const res = await this.fetchCameras();
+            if (this.cameraViewerActive && this.cameraSourceMode === 'wss' && res.ok && this.cameraConfigured && this.selectedCameraId) {
+                this.subscribeCamera(this.selectedCameraId);
+            }
+        }
+
+        selectCamera(deviceId) {
+            const cleanId = String(deviceId || '').trim();
+            if (!cleanId) return;
+            const prevSubscribed = this.cameraSubscribedId;
+            this.selectedCameraId = cleanId;
+            this.cameraError = null;
+            this._lastCameraFrameMeta = null;
+            this._emitCameraFrame(null);
+            if (this.cameraViewerActive && prevSubscribed !== cleanId) {
+                this.cameraSubscribedId = null;
+                this.subscribeCamera(cleanId);
+            } else {
+                this._emit();
+            }
+        }
+
+        async reconnectCameraStream() {
+            this.cameraError = null;
+            if (this.cameraSubscribedId && this.socket && this.socket.connected) {
+                try {
+                    this.socket.emit('camera:unsubscribe', { deviceId: this.cameraSubscribedId });
+                } catch (_) { }
+            }
+            this.cameraSubscribedId = null;
+            this._lastCameraFrameMeta = null;
+            this._emitCameraFrame(null);
+            await this.enterLiveVideoView();
         }
 
         // Operator Mission CRUD (Persists to MongoDB via REST when backend API URL is configured)
@@ -1425,6 +1700,52 @@
             return true;
         }
 
+        async fetchMedicineRequests({ status, search, dateFrom, dateTo, page = 1, limit = 20 } = {}) {
+            const params = new URLSearchParams();
+            params.set('page', String(page));
+            params.set('limit', String(limit));
+            if (status && status !== 'all') params.set('status', String(status));
+            if (search && String(search).trim()) params.set('search', String(search).trim());
+            if (dateFrom) {
+                const startIso = new Date(`${dateFrom}T00:00:00.000Z`).toISOString();
+                params.set('dateFrom', startIso);
+            }
+            if (dateTo) {
+                const endIso = new Date(`${dateTo}T23:59:59.999Z`).toISOString();
+                params.set('dateTo', endIso);
+            }
+            const res = await this._apiRequest(`/api/medicine-requests?${params.toString()}`);
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                if (res.data && res.data.summary) {
+                    this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
+                }
+                this._emit();
+            }
+            return res;
+        }
+
+        async fetchMedicineRequestById(requestId) {
+            return this._apiRequest(`/api/medicine-requests/${encodeURIComponent(String(requestId || '').trim())}`);
+        }
+
+        async updateMedicineRequestStatus(requestId, { status, note } = {}) {
+            const body = { status };
+            if (typeof note === 'string' && note.trim()) body.note = note.trim();
+            const res = await this._apiRequest(`/api/medicine-requests/${encodeURIComponent(String(requestId || '').trim())}/status`, {
+                method: 'PATCH',
+                body: JSON.stringify(body)
+            });
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this.medicineRequestVersion += 1;
+                this._emit();
+            }
+            return res;
+        }
+
         _upsertMission(mission) {
             if (!mission || !mission.id) return;
             const idx = this.missions.findIndex((m) => m.id === mission.id);
@@ -1491,6 +1812,7 @@
         }
 
         stop() {
+            this._clearOperatorSessionTimer();
             this._stopBackendConnection();
             if (this.staleTimer) {
                 clearInterval(this.staleTimer);
@@ -1554,6 +1876,7 @@
                 this.socket = null;
             }
             this.ws = null;
+            this.cameraSubscribedId = null;
         }
 
         _checkStaleNow(nowMs = Date.now()) {
@@ -1767,9 +2090,18 @@
                     this.backendConnected = true;
                     this.socketStatusLabel = 'CONNECTED';
                     this.connectionError = null;
+                    if (this._getOperatorAuthToken()) {
+                        this.operatorAuthenticated = true;
+                        this.operatorAuthRequired = false;
+                        this._scheduleOperatorSessionCheck();
+                    }
                     this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
                     sock.emit('device:request_status', { deviceId: this.settings.droneId });
                     this._hydrateFromBackendRest().catch(() => { });
+                    if (this.cameraViewerActive && this._getOperatorAuthToken()) {
+                        this.cameraSubscribedId = null;
+                        this.enterLiveVideoView().catch(() => { });
+                    }
                     this._emit();
                 });
 
@@ -1778,6 +2110,16 @@
                     this.socketStatusLabel = 'DISCONNECTED';
                     this.deviceWsOpen = false;
                     this.telemetryValid = false;
+                    this.cameraSubscribedId = null;
+                    this._lastCameraFrameMeta = null;
+                    this.cameras = this.cameras.map((cam) => ({
+                        ...cam,
+                        connected: false,
+                        streaming: false,
+                        measuredFps: 0,
+                        state: this.cameraConfigured ? 'offline' : 'no_camera_configured'
+                    }));
+                    this._emitCameraFrame(null);
                     this.connectionState = 'disconnected';
                     this.connectionError = `Backend disconnected (${reason || 'network'}). Auto-reconnecting...`;
                     this._addLog('Backend', `Socket.IO disconnected (${reason || 'unknown'}).`);
@@ -1791,14 +2133,15 @@
                     this.telemetryValid = false;
                     const errMsg = (err && err.message) || 'Unreachable';
                     if (/unauthorized|authentication required|session expired|operator auth/i.test(errMsg)) {
+                        this._clearOperatorSessionTimer();
                         this.operatorAuthenticated = false;
                         this.operatorAuthRequired = true;
                         this._operatorToken = '';
                         this.operatorSessionExpiresAt = null;
                         safeSessionSet(OPERATOR_SESSION_KEY, null);
-                        this.connectionError = `Operator authentication required (${errMsg}). Open Settings and sign in with your OPERATOR_TOKEN.`;
+                        this.connectionError = 'Operator sign-in required. Open Settings to sign in.';
                     } else {
-                        this.connectionError = `Backend connection error: ${errMsg}`;
+                        this.connectionError = 'Unable to reach backend service right now.';
                     }
                     this._emit();
                 });
@@ -1846,6 +2189,67 @@
                 sock.on('alert:resolved', (evt) => {
                     const alert = evt && evt.alert ? evt.alert : evt;
                     this._upsertRemoteAlert(alert);
+                    this._emit();
+                });
+
+                sock.on('medicine-request:updated', () => {
+                    this.medicineRequestVersion += 1;
+                    if (this._getOperatorAuthToken()) {
+                        this._apiRequest('/api/medicine-requests?limit=1').then((res) => {
+                            if (res && res.ok && res.data && res.data.summary) {
+                                this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
+                                this._emit();
+                            }
+                        }).catch(() => {});
+                    }
+                    this._emit();
+                });
+
+                sock.on('camera:list', (payload) => {
+                    this._applyCameraList(payload);
+                    this._emit();
+                });
+
+                sock.on('camera:status', (payload) => {
+                    this._applyCameraStatus(payload);
+                    this._emit();
+                });
+
+                sock.on('camera:error', (payload) => {
+                    this.cameraError = payload && payload.error ? payload.error : 'Camera stream unavailable.';
+                    this._emit();
+                });
+
+                sock.on('camera:frame', (payload) => {
+                    if (!this.cameraViewerActive || !payload || payload.deviceId !== this.selectedCameraId) {
+                        return;
+                    }
+                    this.cameraError = null;
+                    const idx = this.cameras.findIndex((c) => c.deviceId === payload.deviceId);
+                    if (idx >= 0) {
+                        this.cameras[idx] = {
+                            ...this.cameras[idx],
+                            connected: true,
+                            streaming: true,
+                            state: 'live',
+                            lastFrameAt: payload.timestampMs ? new Date(payload.timestampMs).toISOString() : new Date().toISOString(),
+                            resolution: payload.resolution || this.cameras[idx].resolution || null,
+                            measuredFps: typeof payload.fps === 'number' ? payload.fps : this.cameras[idx].measuredFps,
+                            isTestStream: Boolean(payload.isTestFrame)
+                        };
+                    }
+                    this._lastCameraFrameMeta = {
+                        deviceId: payload.deviceId,
+                        seq: payload.seq || 0,
+                        timestampMs: payload.timestampMs || Date.now(),
+                        width: payload.width || null,
+                        height: payload.height || null,
+                        resolution: payload.resolution || null,
+                        fps: typeof payload.fps === 'number' ? payload.fps : 0,
+                        byteLength: payload.byteLength || 0,
+                        isTestFrame: Boolean(payload.isTestFrame)
+                    };
+                    this._emitCameraFrame(payload);
                     this._emit();
                 });
 
@@ -3106,6 +3510,20 @@
                 activeMissionId: this.activeMissionId,
                 activeMission: this._getActiveMission(),
                 flightHistory: [...this.flightHistory],
+                medicineRequestPendingCount: this.medicineRequestPendingCount,
+                medicineRequestVersion: this.medicineRequestVersion,
+                camera: {
+                    configured: this.cameraConfigured,
+                    sourceMode: this.cameraSourceMode,
+                    localStreamUrl: this.getLocalCameraStreamUrl(),
+                    selectedCameraId: this.selectedCameraId,
+                    subscribedId: this.cameraSubscribedId,
+                    viewerActive: this.cameraViewerActive,
+                    cameras: this.cameras.map((c) => ({ ...c })),
+                    activeCamera: this.cameras.find((c) => c.deviceId === this.selectedCameraId) || null,
+                    frameMeta: this._lastCameraFrameMeta ? { ...this._lastCameraFrameMeta } : null,
+                    error: this.cameraError
+                },
                 hardwareComponents: this._buildHardwareComponents(nowMs, isStale, isGpsStale, gpsQuality, {
                     effectiveVoltageStatus,
                     batteryValidationMsg: voltageValidationMsg,

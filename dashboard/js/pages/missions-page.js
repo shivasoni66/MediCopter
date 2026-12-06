@@ -48,42 +48,6 @@
             })
             .join('');
 
-        const ackEl = document.getElementById('cmd-ack-banner');
-        const readyIssues = [];
-        if (snap.gpsQuality.qualityLevel !== 'good') {
-            readyIssues.push(`GPS: ${trQual.label} (${snap.satellites ?? 'N/A'} ${tr('common.na', 'sats') === 'N/A' ? 'sats' : 'उपग्रह'}, HDOP ${typeof snap.hdop === 'number' ? snap.hdop.toFixed(2) : 'N/A'})`);
-        }
-        if (!snap.health.telemetry.batteryReady) {
-            readyIssues.push(
-                snap.voltageStatus === 'invalid'
-                    ? `${tr('dash.kpi.battery', 'Battery')}: ${tr('dash.voltInvalid', 'Invalid Reading ({{v}} V)', { v: snap.voltageRawRejected })}`
-                    : snap.voltageStatus === 'unverified'
-                        ? tr('dash.voltUnverified', '{{v}} V · Battery State Unverified', { v: typeof snap.voltage === 'number' ? snap.voltage.toFixed(1) : 'N/A' })
-                        : `${tr('dash.kpi.battery', 'Battery')}: ${tr('dash.voltUnavailable', 'Voltage N/A')}`
-            );
-        }
-
-        if (snap.commandAck) {
-            ackEl.classList.remove('hidden');
-            const cls =
-                snap.commandAck.status === 'REJECTED'
-                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
-                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#D97706]';
-            ackEl.className = `p-3.5 rounded-[8px] border text-[13px] flex items-center justify-between gap-2 ${cls}`;
-            ackEl.innerHTML = `<span><strong>[${escapeHtml(snap.commandAck.status)}]</strong> ${escapeHtml(snap.commandAck.message)}</span><span class="font-mono text-[12px] shrink-0">${escapeHtml(snap.commandAck.time)}</span>`;
-        } else {
-            ackEl.classList.remove('hidden');
-            ackEl.className = 'p-3.5 rounded-[8px] border text-[13px] bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] font-medium';
-            const readyText = readyIssues.length
-                ? tr('mis.cmd.blockedSuffix', ' · Autonomous Readiness Blocked ({{reasons}})', { reasons: readyIssues.join(' | ') })
-                : '';
-            ackEl.textContent = tr(
-                'mis.cmd.bannerIdle',
-                'Manual Flight Control — Use FlySky FS-i6S (Telemetry-only mode: RTL, takeoff, brake & servo commands disabled in browser v1.0){{ready}}.',
-                { ready: readyText }
-            );
-        }
-
         ['btn-start-mission', 'btn-pause-hold', 'btn-rth', 'btn-estop', 'btn-reset-mission', 'btn-toggle-payload'].forEach((id) => {
             const btn = document.getElementById(id);
             if (!btn) return;

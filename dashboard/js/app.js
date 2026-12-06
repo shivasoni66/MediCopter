@@ -5,7 +5,7 @@
 (function (global) {
     'use strict';
 
-    const ROUTES = ['dashboard', 'gps', 'telemetry', 'missions', 'hardware', 'history', 'alerts', 'settings'];
+    const ROUTES = ['dashboard', 'gps', 'telemetry', 'missions', 'live-video', 'hardware', 'history', 'alerts', 'settings'];
 
     function initApp() {
         const telemetry = new global.MedicopterTelemetryService();
@@ -23,11 +23,133 @@
         };
 
         let currentRoute = 'dashboard';
+        let activeMissionSection = 'operations';
         let latestSnap = telemetry.getLatestTelemetry();
 
         const historyState = { historySearch: '', historyFilter: 'all', selectedFlightId: null };
         const alertState = { alertFilter: 'all', selectedAlertId: null };
+        const medReqState = {
+            items: [],
+            summary: null,
+            total: 0,
+            page: 1,
+            limit: 20,
+            statusFilter: 'all',
+            searchQuery: '',
+            dateFrom: '',
+            dateTo: '',
+            loading: false,
+            error: null,
+            authError: false,
+            lastFetchedAt: null,
+            selectedRequestId: null,
+            selectedDetail: null,
+            pendingAction: null,
+            updating: false,
+            actionFeedback: null,
+            seenVersion: 0
+        };
+        let medReqSearchTimer = null;
         let editingMissionId = null;
+
+        async function loadMedicineRequests() {
+            if (medReqState.loading) return;
+            medReqState.loading = true;
+            medReqState.error = null;
+            medReqState.authError = false;
+            if (currentRoute === 'missions' && activeMissionSection === 'medicine-requests') {
+                Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+            }
+
+            const res = await telemetry.fetchMedicineRequests({
+                status: medReqState.statusFilter,
+                search: medReqState.searchQuery,
+                dateFrom: medReqState.dateFrom,
+                dateTo: medReqState.dateTo,
+                page: medReqState.page,
+                limit: medReqState.limit
+            });
+
+            medReqState.loading = false;
+            medReqState.seenVersion = latestSnap ? (latestSnap.medicineRequestVersion || 0) : medReqState.seenVersion;
+
+            if (!res.ok) {
+                if (res.status === 401 || res.status === 403) {
+                    medReqState.authError = true;
+                    medReqState.items = [];
+                    medReqState.summary = null;
+                    medReqState.total = 0;
+                    medReqState.lastFetchedAt = null;
+                    medReqState.selectedRequestId = null;
+                    medReqState.selectedDetail = null;
+                    medReqState.pendingAction = null;
+                } else {
+                    medReqState.error = res.error || 'Failed to load medicine requests.';
+                }
+            } else if (res.data) {
+                medReqState.items = Array.isArray(res.data.requests) ? res.data.requests : [];
+                medReqState.total = Number(res.data.total || 0);
+                medReqState.summary = res.data.summary || medReqState.summary;
+                medReqState.lastFetchedAt = new Date().toISOString();
+                if (medReqState.selectedRequestId) {
+                    const updatedMatch = medReqState.items.find((r) => r.requestId === medReqState.selectedRequestId);
+                    if (updatedMatch) medReqState.selectedDetail = updatedMatch;
+                }
+            }
+            if (currentRoute === 'missions' && activeMissionSection === 'medicine-requests') {
+                Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+            }
+        }
+
+        async function openMedicineRequestDetail(requestId) {
+            medReqState.selectedRequestId = requestId;
+            medReqState.pendingAction = null;
+            medReqState.actionFeedback = null;
+            medReqState.selectedDetail = medReqState.items.find((r) => r.requestId === requestId) || null;
+            Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+
+            const res = await telemetry.fetchMedicineRequestById(requestId);
+            if (res.ok && res.data && res.data.request && medReqState.selectedRequestId === requestId) {
+                medReqState.selectedDetail = res.data.request;
+                Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+            }
+        }
+
+        async function executeMedicineRequestStatusUpdate(requestId, targetStatus, noteText) {
+            if (medReqState.updating) return;
+            medReqState.updating = true;
+            medReqState.actionFeedback = null;
+            Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+
+            const res = await telemetry.updateMedicineRequestStatus(requestId, {
+                status: targetStatus,
+                note: noteText
+            });
+
+            medReqState.updating = false;
+            medReqState.pendingAction = null;
+
+            if (!res.ok) {
+                medReqState.actionFeedback = {
+                    ok: false,
+                    message: res.error || 'Could not update request status.'
+                };
+                Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                return;
+            }
+
+            const updated = res.data && res.data.request ? res.data.request : null;
+            if (updated) {
+                medReqState.selectedDetail = updated;
+                const noteEl = document.getElementById('medreq-action-note');
+                if (noteEl) noteEl.value = '';
+            }
+            medReqState.actionFeedback = {
+                ok: true,
+                message: tr('medreq.action.success', 'Request {{id}} updated cleanly.', { id: requestId })
+            };
+            await loadMedicineRequests();
+        }
 
         // Shared Single Leaflet Map Instance (reparented between Dashboard & GPS page)
         const mapCardEl = document.getElementById('shared-map-card');
@@ -770,21 +892,110 @@
         }
 
         function parseRouteFromHash() {
-            const raw = (global.location.hash || '').replace(/^#\/?/, '').split('?')[0].toLowerCase();
-            return ROUTES.includes(raw) ? raw : 'dashboard';
+            const cleaned = (global.location.hash || '').replace(/^#\/?/, '');
+            const [rawPath, rawQuery = ''] = cleaned.split('?');
+            const pathKey = rawPath.toLowerCase();
+            if (pathKey === 'medicine-requests') {
+                return { route: 'missions', section: 'medicine-requests' };
+            }
+            if (pathKey === 'missions') {
+                const params = new URLSearchParams(rawQuery);
+                const sec = (params.get('section') || '').toLowerCase();
+                return {
+                    route: 'missions',
+                    section: sec === 'medicine-requests' ? 'medicine-requests' : 'operations'
+                };
+            }
+            return {
+                route: ROUTES.includes(pathKey) ? pathKey : 'dashboard',
+                section: null
+            };
         }
 
-        function navigateTo(route) {
+        function syncMissionSectionDom() {
+            const opsPanel = document.getElementById('mc-section-operations');
+            const medPanel = document.getElementById('page-medicine-requests');
+            if (opsPanel) opsPanel.classList.toggle('hidden', activeMissionSection !== 'operations');
+            if (medPanel) medPanel.classList.toggle('hidden', activeMissionSection !== 'medicine-requests');
+
+            const tabs = [
+                { id: 'mc-tab-operations', section: 'operations' },
+                { id: 'mc-tab-medicine-requests', section: 'medicine-requests' }
+            ];
+            tabs.forEach(({ id, section }) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                const isActive = activeMissionSection === section;
+                el.setAttribute('aria-selected', isActive ? 'true' : 'false');
+                el.className = isActive
+                    ? 'h-9 px-3.5 rounded-[8px] bg-white text-[#2563EB] shadow-sm text-[13px] font-semibold inline-flex items-center gap-2 transition-colors'
+                    : 'h-9 px-3.5 rounded-[8px] text-[#64748B] hover:text-[#1E293B] text-[13px] font-medium inline-flex items-center gap-2 transition-colors';
+            });
+        }
+
+        function setMissionSection(section, { updateHash = true } = {}) {
+            const normalized = section === 'medicine-requests' ? 'medicine-requests' : 'operations';
+            activeMissionSection = normalized;
+            syncMissionSectionDom();
+            if (updateHash && currentRoute === 'missions') {
+                const targetHash = normalized === 'medicine-requests'
+                    ? '#/missions?section=medicine-requests'
+                    : '#/missions';
+                if (global.location.hash !== targetHash) {
+                    global.location.hash = targetHash;
+                    return;
+                }
+            }
+            if (normalized === 'medicine-requests' && currentRoute === 'missions') {
+                loadMedicineRequests();
+            }
+            renderCurrentPage(latestSnap);
+        }
+
+        function navigateTo(route, { section = null, restoreMissionSection = false } = {}) {
+            if (route === 'medicine-requests') {
+                route = 'missions';
+                section = 'medicine-requests';
+            }
             if (!ROUTES.includes(route)) route = 'dashboard';
-            if (global.location.hash !== `#/${route}`) {
-                global.location.hash = `#/${route}`;
+            let targetHash = `#/${route}`;
+            if (route === 'missions') {
+                const chosen = section || (restoreMissionSection ? activeMissionSection : 'operations');
+                activeMissionSection = chosen === 'medicine-requests' ? 'medicine-requests' : 'operations';
+                targetHash = activeMissionSection === 'medicine-requests'
+                    ? '#/missions?section=medicine-requests'
+                    : '#/missions';
+            }
+            if (global.location.hash !== targetHash) {
+                global.location.hash = targetHash;
             } else {
-                activateRoute(route);
+                activateRoute({ route, section: route === 'missions' ? activeMissionSection : null });
             }
         }
 
-        function activateRoute(route) {
+        function activateRoute(targetState) {
+            const parsed = typeof targetState === 'string'
+                ? { route: targetState, section: null }
+                : (targetState || { route: 'dashboard', section: null });
+            let route = parsed.route;
+            if (!ROUTES.includes(route)) route = 'dashboard';
+            const prevRoute = currentRoute;
             currentRoute = route;
+
+            if (prevRoute === 'live-video' && route !== 'live-video') {
+                if (typeof telemetry.unsubscribeCamera === 'function') {
+                    telemetry.unsubscribeCamera();
+                }
+                if (typeof Pages.cleanupLiveVideoViewer === 'function') {
+                    Pages.cleanupLiveVideoViewer();
+                }
+            }
+
+            if (route === 'missions' && parsed.section) {
+                activeMissionSection = parsed.section === 'medicine-requests' ? 'medicine-requests' : 'operations';
+            }
+            syncMissionSectionDom();
+
             ROUTES.forEach((r) => {
                 const pageEl = document.getElementById(`page-${r}`);
                 if (pageEl) pageEl.classList.toggle('hidden', r !== route);
@@ -793,8 +1004,8 @@
             document.querySelectorAll('.nav-item').forEach((btn) => {
                 const active = btn.dataset.route === route;
                 btn.className = active
-                    ? 'nav-item flex items-center justify-between px-3 h-10 rounded-[8px] bg-[#EFF6FF] text-[#2563EB] font-semibold transition-colors text-left w-full'
-                    : 'nav-item flex items-center justify-between px-3 h-10 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full';
+                    ? 'nav-item flex items-center justify-between px-3 min-h-10 py-1.5 rounded-[8px] bg-[#EFF6FF] text-[#2563EB] font-semibold transition-colors text-left w-full gap-2'
+                    : 'nav-item flex items-center justify-between px-3 min-h-10 py-1.5 rounded-[8px] text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#1E293B] font-medium transition-colors text-left w-full gap-2';
                 const icon = btn.querySelector('.material-symbols-outlined');
                 if (icon) {
                     icon.className = active
@@ -833,6 +1044,14 @@
             }
 
             if (global.innerWidth < 768) toggleSidebar(false);
+            if (route === 'missions' && activeMissionSection === 'medicine-requests') {
+                loadMedicineRequests();
+            }
+            if (route === 'live-video' && prevRoute !== 'live-video') {
+                if (typeof telemetry.enterLiveVideoView === 'function') {
+                    telemetry.enterLiveVideoView();
+                }
+            }
             renderCurrentPage(latestSnap);
         }
 
@@ -842,7 +1061,17 @@
 
         function renderCurrentPage(snap) {
             if (!snap) return;
-            renderHeaderAndChrome(snap);
+            renderHeaderAndChrome(snap, { route: currentRoute });
+            if (snap.operatorAuthRequired && !snap.operatorAuthenticated && medReqState.lastFetchedAt) {
+                medReqState.items = [];
+                medReqState.summary = null;
+                medReqState.total = 0;
+                medReqState.lastFetchedAt = null;
+                medReqState.selectedRequestId = null;
+                medReqState.selectedDetail = null;
+                medReqState.pendingAction = null;
+                medReqState.authError = true;
+            }
             if (profileCtrl) profileCtrl.updateConnectionStatus(snap);
             if (currentRoute === 'dashboard') {
                 Pages.renderDashboardPage(snap);
@@ -852,7 +1081,19 @@
             } else if (currentRoute === 'telemetry') {
                 Pages.renderTelemetryPage(snap);
             } else if (currentRoute === 'missions') {
-                Pages.renderMissionsPage(snap, telemetry.getStages());
+                if (activeMissionSection === 'medicine-requests') {
+                    if ((snap.medicineRequestVersion || 0) !== medReqState.seenVersion && !medReqState.loading) {
+                        medReqState.seenVersion = snap.medicineRequestVersion || 0;
+                        loadMedicineRequests();
+                    }
+                    Pages.renderMedicineRequestsPage(snap, medReqState);
+                } else {
+                    Pages.renderMissionsPage(snap, telemetry.getStages());
+                }
+            } else if (currentRoute === 'live-video') {
+                if (typeof Pages.renderLiveVideoPage === 'function') {
+                    Pages.renderLiveVideoPage(snap);
+                }
             } else if (currentRoute === 'hardware') {
                 Pages.renderHardwarePage(snap);
             } else if (currentRoute === 'history') {
@@ -866,7 +1107,15 @@
 
         function bindAllHandlers() {
             document.querySelectorAll('.nav-item').forEach((btn) => {
-                btn.addEventListener('click', () => navigateTo(btn.dataset.route));
+                btn.addEventListener('click', () => {
+                    const targetRoute = btn.dataset.route;
+                    navigateTo(targetRoute, { restoreMissionSection: targetRoute === 'missions' });
+                });
+            });
+            document.querySelectorAll('[data-mc-section]').forEach((tabBtn) => {
+                tabBtn.addEventListener('click', () => {
+                    setMissionSection(tabBtn.dataset.mcSection, { updateHash: true });
+                });
             });
             document.getElementById('open-sidebar-btn').addEventListener('click', () => toggleSidebar(true));
             document.getElementById('close-sidebar-btn').addEventListener('click', () => toggleSidebar(false));
@@ -879,7 +1128,7 @@
             document.getElementById('btn-alerts-shortcut').addEventListener('click', () => navigateTo('alerts'));
 
             const rtlModal = document.getElementById('rtl-modal');
-            document.querySelectorAll('#open-rtl-modal-btn, .open-rtl-modal-btn').forEach((b) => {
+            document.querySelectorAll('.open-rtl-modal-btn').forEach((b) => {
                 b.addEventListener('click', () => rtlModal.classList.remove('hidden'));
             });
             document.getElementById('close-modal-btn').addEventListener('click', () => rtlModal.classList.add('hidden'));
@@ -1221,6 +1470,144 @@
                 });
             });
             document.getElementById('btn-alerts-mark-all').addEventListener('click', () => telemetry.markAllAlertsRead());
+
+            // Medicine Requests page controls
+            const medReqRefreshBtn = document.getElementById('btn-medreq-refresh');
+            if (medReqRefreshBtn) medReqRefreshBtn.addEventListener('click', () => loadMedicineRequests());
+            const medReqRetryBtn = document.getElementById('btn-medreq-retry');
+            if (medReqRetryBtn) medReqRetryBtn.addEventListener('click', () => loadMedicineRequests());
+            const medReqStatusFilter = document.getElementById('medreq-filter-status');
+            if (medReqStatusFilter) {
+                medReqStatusFilter.addEventListener('change', () => {
+                    medReqState.statusFilter = medReqStatusFilter.value || 'all';
+                    medReqState.page = 1;
+                    loadMedicineRequests();
+                });
+            }
+            const medReqSearchInput = document.getElementById('medreq-filter-search');
+            if (medReqSearchInput) {
+                medReqSearchInput.addEventListener('input', () => {
+                    medReqState.searchQuery = medReqSearchInput.value.trim();
+                    medReqState.page = 1;
+                    clearTimeout(medReqSearchTimer);
+                    medReqSearchTimer = setTimeout(() => loadMedicineRequests(), 250);
+                });
+            }
+            const medReqDateFrom = document.getElementById('medreq-filter-date-from');
+            if (medReqDateFrom) {
+                medReqDateFrom.addEventListener('change', () => {
+                    medReqState.dateFrom = medReqDateFrom.value || '';
+                    medReqState.page = 1;
+                    loadMedicineRequests();
+                });
+            }
+            const medReqDateTo = document.getElementById('medreq-filter-date-to');
+            if (medReqDateTo) {
+                medReqDateTo.addEventListener('change', () => {
+                    medReqState.dateTo = medReqDateTo.value || '';
+                    medReqState.page = 1;
+                    loadMedicineRequests();
+                });
+            }
+            const medReqClearFiltersBtn = document.getElementById('btn-medreq-clear-filters');
+            if (medReqClearFiltersBtn) {
+                medReqClearFiltersBtn.addEventListener('click', () => {
+                    medReqState.statusFilter = 'all';
+                    medReqState.searchQuery = '';
+                    medReqState.dateFrom = '';
+                    medReqState.dateTo = '';
+                    medReqState.page = 1;
+                    if (medReqStatusFilter) medReqStatusFilter.value = 'all';
+                    if (medReqSearchInput) medReqSearchInput.value = '';
+                    if (medReqDateFrom) medReqDateFrom.value = '';
+                    if (medReqDateTo) medReqDateTo.value = '';
+                    loadMedicineRequests();
+                });
+            }
+            const medReqPrevBtn = document.getElementById('btn-medreq-prev');
+            if (medReqPrevBtn) {
+                medReqPrevBtn.addEventListener('click', () => {
+                    if (medReqState.page > 1) {
+                        medReqState.page -= 1;
+                        loadMedicineRequests();
+                    }
+                });
+            }
+            const medReqNextBtn = document.getElementById('btn-medreq-next');
+            if (medReqNextBtn) {
+                medReqNextBtn.addEventListener('click', () => {
+                    const totalPages = Math.max(1, Math.ceil((medReqState.total || 0) / medReqState.limit));
+                    if (medReqState.page < totalPages) {
+                        medReqState.page += 1;
+                        loadMedicineRequests();
+                    }
+                });
+            }
+            const medReqTableBody = document.getElementById('medreq-table-body');
+            if (medReqTableBody) {
+                medReqTableBody.addEventListener('click', (e) => {
+                    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-medreq-view]') : e.target;
+                    const reqId = btn && btn.getAttribute ? btn.getAttribute('data-medreq-view') : null;
+                    if (reqId) openMedicineRequestDetail(reqId);
+                });
+            }
+            const medReqCloseDetailBtn = document.getElementById('btn-medreq-close-detail');
+            if (medReqCloseDetailBtn) {
+                medReqCloseDetailBtn.addEventListener('click', () => {
+                    medReqState.selectedRequestId = null;
+                    medReqState.selectedDetail = null;
+                    medReqState.pendingAction = null;
+                    medReqState.actionFeedback = null;
+                    Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                });
+            }
+            const medReqActionsBtns = document.getElementById('medreq-actions-buttons');
+            if (medReqActionsBtns) {
+                medReqActionsBtns.addEventListener('click', (e) => {
+                    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-medreq-action]') : e.target;
+                    const targetStatus = btn && btn.getAttribute ? btn.getAttribute('data-medreq-action') : null;
+                    if (!targetStatus || !medReqState.selectedRequestId) return;
+                    const noteEl = document.getElementById('medreq-action-note');
+                    const noteVal = noteEl ? noteEl.value.trim() : '';
+
+                    if (targetStatus === 'rejected' && !noteVal) {
+                        medReqState.actionFeedback = {
+                            ok: false,
+                            message: tr('medreq.action.rejectReasonRequired', 'Please enter a rejection reason in Operator Review Note before rejecting.')
+                        };
+                        medReqState.pendingAction = null;
+                        Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                        return;
+                    }
+
+                    if (targetStatus === 'under_review') {
+                        executeMedicineRequestStatusUpdate(medReqState.selectedRequestId, targetStatus, noteVal);
+                    } else {
+                        medReqState.actionFeedback = null;
+                        medReqState.pendingAction = {
+                            requestId: medReqState.selectedRequestId,
+                            status: targetStatus
+                        };
+                        Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                    }
+                });
+            }
+            const medReqConfirmCancel = document.getElementById('btn-medreq-confirm-cancel');
+            if (medReqConfirmCancel) {
+                medReqConfirmCancel.addEventListener('click', () => {
+                    medReqState.pendingAction = null;
+                    Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                });
+            }
+            const medReqConfirmSubmit = document.getElementById('btn-medreq-confirm-submit');
+            if (medReqConfirmSubmit) {
+                medReqConfirmSubmit.addEventListener('click', () => {
+                    if (!medReqState.pendingAction) return;
+                    const noteEl = document.getElementById('medreq-action-note');
+                    const noteVal = noteEl ? noteEl.value.trim() : '';
+                    executeMedicineRequestStatusUpdate(medReqState.pendingAction.requestId, medReqState.pendingAction.status, noteVal);
+                });
+            }
             document.getElementById('alerts-page-list').addEventListener('click', (e) => {
                 const readBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-read-alert]') : e.target;
                 const detBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-detail-alert]') : e.target;
@@ -1234,9 +1621,9 @@
                 }
             });
 
-            const bannerSettingsBtn = document.getElementById('btn-banner-goto-settings');
-            if (bannerSettingsBtn) {
-                bannerSettingsBtn.addEventListener('click', () => {
+            const opAuthBadgeBtn = document.getElementById('hdr-operator-auth-badge');
+            if (opAuthBadgeBtn) {
+                opAuthBadgeBtn.addEventListener('click', () => {
                     navigateTo('settings');
                     setTimeout(() => {
                         const tokEl = document.getElementById('set-operator-token');
@@ -1462,6 +1849,44 @@
                 });
             }
 
+            const camSourceEl = document.getElementById('cam-source-mode');
+            if (camSourceEl) {
+                camSourceEl.addEventListener('change', () => {
+                    const nextMode = camSourceEl.value === 'local_http' ? 'local_http' : 'wss';
+                    if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
+                    if (typeof telemetry.setCameraSourceMode === 'function') {
+                        telemetry.setCameraSourceMode(nextMode);
+                    }
+                });
+            }
+            const camSelectEl = document.getElementById('cam-select');
+            if (camSelectEl) {
+                camSelectEl.addEventListener('change', () => {
+                    const chosen = camSelectEl.value || '';
+                    if (typeof telemetry.selectCamera === 'function') {
+                        telemetry.selectCamera(chosen);
+                    }
+                });
+            }
+            const camReconnectBtn = document.getElementById('btn-cam-reconnect');
+            if (camReconnectBtn) {
+                camReconnectBtn.addEventListener('click', () => {
+                    if (latestSnap && latestSnap.camera && latestSnap.camera.sourceMode === 'local_http') {
+                        if (typeof Pages.reconnectLocalCameraStream === 'function') {
+                            Pages.reconnectLocalCameraStream(latestSnap);
+                        }
+                        return;
+                    }
+                    if (typeof telemetry.reconnectCameraStream === 'function') {
+                        telemetry.reconnectCameraStream();
+                    }
+                });
+            }
+            const camFullscreenBtn = document.getElementById('btn-cam-fullscreen');
+            if (camFullscreenBtn && typeof Pages.toggleLiveVideoFullscreen === 'function') {
+                camFullscreenBtn.addEventListener('click', () => Pages.toggleLiveVideoFullscreen());
+            }
+
             document.addEventListener('keydown', (e) => {
                 if (e.key === 'Escape') {
                     rtlModal.classList.add('hidden');
@@ -1472,9 +1897,20 @@
         }
 
         global.addEventListener('hashchange', () => activateRoute(parseRouteFromHash()));
-        global.addEventListener('beforeunload', cleanupDroneMarkerHandlers);
+        global.addEventListener('beforeunload', () => {
+            cleanupDroneMarkerHandlers();
+            if (typeof telemetry.unsubscribeCamera === 'function') telemetry.unsubscribeCamera();
+            if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
+        });
         initMapOnce();
         bindAllHandlers();
+        if (typeof telemetry.subscribeCameraFrames === 'function' && typeof Pages.handleIncomingCameraFrame === 'function') {
+            telemetry.subscribeCameraFrames((framePayload) => {
+                if (currentRoute === 'live-video') {
+                    Pages.handleIncomingCameraFrame(framePayload);
+                }
+            });
+        }
         telemetry.subscribe((snap) => {
             latestSnap = snap;
             renderCurrentPage(snap);

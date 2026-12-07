@@ -67,7 +67,15 @@ This contract defines the wire protocol between **ESP32 DevKit V1** (`firmware/e
   "escRpmAgeMs": "<uint32_ms | null>",
   "armed": "<boolean | null>",
   "flightMode": "<string | null>",
-  "stageIndex": "<int_0_6 | null>"
+  "stageIndex": "<int_0_6 | null>",
+  "payload": {
+    "medicineStatus": "PRESENT | ABSENT | UNKNOWN",
+    "sensorConnected": "<boolean>",
+    "sensorValid": "<boolean>",
+    "sensorMode": "disabled | digital_with_sense | analog_window | digital_explicit | unconfigured",
+    "sampleAgeMs": "<uint32_ms | null>",
+    "changedAgoMs": "<uint32_ms | null>"
+  }
 }
 ```
 

@@ -148,6 +148,16 @@ struct TelemetryState {
     uint32_t mavPacketsValid = 0;
     uint32_t mavPacketsInvalid = 0;
     unsigned long lastValidMavMs = 0;
+
+    // Payload IR Presence Sensor State
+    IrMedicineStatus irStatus = IR_STATUS_UNKNOWN;
+    bool irSensorConnected = false;
+    bool irSensorValid = false;
+    bool irHasChanged = false;
+    unsigned long irLastSampledMs = 0;
+    unsigned long irLastChangedMs = 0;
+    unsigned long irLastTransmittedMs = 0;
+
     bool dirty = false;
 };
 
@@ -230,10 +240,189 @@ static const char* rssiQualityLabel(int rssi) {
     return "Weak";
 }
 
+static const char* irStatusToString(IrMedicineStatus st) {
+    switch (st) {
+        case IR_STATUS_PRESENT: return "PRESENT";
+        case IR_STATUS_ABSENT:  return "ABSENT";
+        default:                return "UNKNOWN";
+    }
+}
+
+static const char* irModeToString() {
+#if !IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED
+    return "disabled";
+#elif IR_SENSOR_MODE == IR_MODE_DIGITAL_WITH_SENSE
+    return "digital_with_sense";
+#elif IR_SENSOR_MODE == IR_MODE_ANALOG_WINDOW
+    return "analog_window";
+#elif IR_SENSOR_MODE == IR_MODE_DIGITAL_EXPLICIT
+    return "digital_explicit";
+#else
+    return "disabled";
+#endif
+}
+
+struct IrDebouncerState {
+    bool initialized = false;
+    bool initializedCandidate = false;
+    IrMedicineStatus candidateStatus = IR_STATUS_UNKNOWN;
+    bool candidateConnected = false;
+    bool candidateValid = false;
+    unsigned long candidateSinceMs = 0;
+    unsigned long lastSampleAtMs = 0;
+    int lastAnalogPresentMv = -1;
+};
+
+static IrDebouncerState g_irDebouncer;
+
+static void initIrPayloadSensor() {
+#if !IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED
+    Serial.println("[IR] Payload sensor disabled (IR_SENSOR_ENABLED=0) -> medicineStatus=UNKNOWN");
+#else
+#if IR_SENSOR_MODE == IR_MODE_DIGITAL_WITH_SENSE
+    pinMode(IR_SENSE_PIN, IR_SENSE_ACTIVE_LOW ? INPUT_PULLUP : INPUT_PULLDOWN);
+#endif
+#if IR_SENSOR_MODE == IR_MODE_ANALOG_WINDOW
+    analogReadResolution(12);
+    analogSetPinAttenuation(IR_SENSOR_PIN, ADC_11db);
+    Serial.printf("[IR] Initialized analog_window on GPIO%d (valid %d..%d mV, activeLow=%d)\n",
+                  IR_SENSOR_PIN, IR_ADC_VALID_MIN_MV, IR_ADC_VALID_MAX_MV, IR_ACTIVE_LOW);
+#else
+    pinMode(IR_SENSOR_PIN, IR_USE_INTERNAL_PULLUP ? INPUT_PULLUP : INPUT);
+    Serial.printf("[IR] Initialized %s on GPIO%d (sense=%d, activeLow=%d, debounce=%dms)\n",
+                  irModeToString(), IR_SENSOR_PIN, IR_SENSE_PIN, IR_ACTIVE_LOW, IR_DEBOUNCE_MS);
+#endif
+#endif
+}
+
+static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, bool& outValid) {
+#if !IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED
+    outStatus = IR_STATUS_UNKNOWN;
+    outConnected = false;
+    outValid = false;
+#elif IR_SENSOR_MODE == IR_MODE_DIGITAL_WITH_SENSE
+    const int senseLevel = digitalRead(IR_SENSE_PIN);
+    const bool plugged = IR_SENSE_ACTIVE_LOW ? (senseLevel == LOW) : (senseLevel == HIGH);
+    if (!plugged) {
+        outStatus = IR_STATUS_UNKNOWN;
+        outConnected = false;
+        outValid = false;
+        return;
+    }
+    const int rawLevel = digitalRead(IR_SENSOR_PIN);
+    const bool detected = IR_ACTIVE_LOW ? (rawLevel == LOW) : (rawLevel == HIGH);
+    outConnected = true;
+    outValid = true;
+    outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#elif IR_SENSOR_MODE == IR_MODE_ANALOG_WINDOW
+    const uint32_t mv = analogReadMilliVolts(IR_SENSOR_PIN);
+    if (mv < IR_ADC_VALID_MIN_MV || mv > IR_ADC_VALID_MAX_MV) {
+        outStatus = IR_STATUS_UNKNOWN;
+        outConnected = false;
+        outValid = false;
+        return;
+    }
+    outConnected = true;
+    outValid = true;
+    const int lowThresh = IR_ADC_PRESENT_MV - (IR_ADC_HYSTERESIS_MV / 2);
+    const int highThresh = IR_ADC_PRESENT_MV + (IR_ADC_HYSTERESIS_MV / 2);
+    bool detected = false;
+    if (IR_ACTIVE_LOW) {
+        if (g_irDebouncer.lastAnalogPresentMv == 1) detected = ((int)mv <= highThresh);
+        else detected = ((int)mv <= lowThresh);
+    } else {
+        if (g_irDebouncer.lastAnalogPresentMv == 1) detected = ((int)mv >= lowThresh);
+        else detected = ((int)mv >= highThresh);
+    }
+    g_irDebouncer.lastAnalogPresentMv = detected ? 1 : 0;
+    outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#elif IR_SENSOR_MODE == IR_MODE_DIGITAL_EXPLICIT
+    const int rawLevel = digitalRead(IR_SENSOR_PIN);
+    const bool detected = IR_ACTIVE_LOW ? (rawLevel == LOW) : (rawLevel == HIGH);
+    outConnected = true;
+    outValid = true;
+    outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#else
+    outStatus = IR_STATUS_UNKNOWN;
+    outConnected = false;
+    outValid = false;
+#endif
+}
+
+static void updateIrPayloadSensor(unsigned long nowMs) {
+    if (!g_stateMutex) return;
+    if (g_irDebouncer.initialized && (nowMs - g_irDebouncer.lastSampleAtMs < IR_SAMPLE_INTERVAL_MS)) {
+        return;
+    }
+    g_irDebouncer.lastSampleAtMs = nowMs;
+
+    IrMedicineStatus rawStatus = IR_STATUS_UNKNOWN;
+    bool rawConnected = false;
+    bool rawValid = false;
+    sampleRawIrSensor(rawStatus, rawConnected, rawValid);
+
+    if (!g_irDebouncer.initializedCandidate ||
+        rawStatus != g_irDebouncer.candidateStatus ||
+        rawConnected != g_irDebouncer.candidateConnected ||
+        rawValid != g_irDebouncer.candidateValid) {
+        g_irDebouncer.initializedCandidate = true;
+        g_irDebouncer.candidateStatus = rawStatus;
+        g_irDebouncer.candidateConnected = rawConnected;
+        g_irDebouncer.candidateValid = rawValid;
+        g_irDebouncer.candidateSinceMs = nowMs;
+    }
+
+    if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(10)) != pdTRUE) return;
+
+    if (!IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED) {
+        g_state.irStatus = IR_STATUS_UNKNOWN;
+        g_state.irSensorConnected = false;
+        g_state.irSensorValid = false;
+        g_irDebouncer.initialized = true;
+        xSemaphoreGive(g_stateMutex);
+        return;
+    }
+
+    if (rawConnected && rawValid) {
+        g_state.irLastSampledMs = nowMs;
+    }
+
+    if (nowMs - g_irDebouncer.candidateSinceMs >= IR_DEBOUNCE_MS || !g_irDebouncer.initialized) {
+        const bool firstInit = !g_irDebouncer.initialized;
+        g_irDebouncer.initialized = true;
+        const bool stateChanged =
+            (g_state.irStatus != g_irDebouncer.candidateStatus) ||
+            (g_state.irSensorConnected != g_irDebouncer.candidateConnected) ||
+            (g_state.irSensorValid != g_irDebouncer.candidateValid);
+
+        if (stateChanged || (firstInit && g_irDebouncer.candidateValid)) {
+            g_state.irStatus = g_irDebouncer.candidateStatus;
+            g_state.irSensorConnected = g_irDebouncer.candidateConnected;
+            g_state.irSensorValid = g_irDebouncer.candidateValid;
+            g_state.irHasChanged = true;
+            g_state.irLastChangedMs = nowMs;
+            g_state.dirty = true;
+            Serial.printf("[IR] Medicine state -> %s (connected=%s valid=%s)\n",
+                          irStatusToString(g_state.irStatus),
+                          g_state.irSensorConnected ? "true" : "false",
+                          g_state.irSensorValid ? "true" : "false");
+        }
+    }
+
+    if (g_state.irSensorConnected && g_state.irSensorValid &&
+        (nowMs - g_state.irLastTransmittedMs >= IR_KEEPALIVE_MS)) {
+        g_state.dirty = true;
+    }
+
+    xSemaphoreGive(g_stateMutex);
+}
+
 // Build JSON matching backend/contracts/telemetry-websocket.md and Render /device WS API
 static String buildTelemetryJson() {
     TelemetryState snap;
+    unsigned long nowMs = millis();
     if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        g_state.irLastTransmittedMs = nowMs;
         snap = g_state;
         g_state.dirty = false;
         xSemaphoreGive(g_stateMutex);
@@ -244,7 +433,6 @@ static String buildTelemetryJson() {
     JsonDocument doc;
     doc["deviceId"] = DEVICE_ID;
     doc["source"] = "esp32_mavlink_bridge";
-    unsigned long nowMs = millis();
     doc["timestampMs"] = nowMs;
     if (WiFi.status() == WL_CONNECTED) {
         doc["wifiRssiDbm"] = WiFi.RSSI();
@@ -470,6 +658,26 @@ static String buildTelemetryJson() {
         doc["armed"] = nullptr;
         doc["flightMode"] = nullptr;
         doc["stageIndex"] = nullptr;
+    }
+
+    JsonObject pl = doc["payload"].to<JsonObject>();
+    pl["medicineStatus"] = irStatusToString(snap.irStatus);
+    pl["sensorConnected"] = snap.irSensorConnected;
+    pl["sensorValid"] = snap.irSensorValid;
+    pl["sensorMode"] = irModeToString();
+    if (snap.irLastSampledMs > 0) {
+        pl["sampleAgeMs"] = (unsigned long)(nowMs - snap.irLastSampledMs);
+    } else {
+        pl["sampleAgeMs"] = nullptr;
+    }
+    if (snap.irHasChanged && snap.irLastChangedMs > 0) {
+        pl["changedAgoMs"] = (unsigned long)(nowMs - snap.irLastChangedMs);
+    } else {
+        pl["changedAgoMs"] = nullptr;
+    }
+    if (snap.irSensorConnected && snap.irSensorValid) {
+        if (snap.irStatus == IR_STATUS_PRESENT) doc["payloadStatus"] = "Medicine Present";
+        else if (snap.irStatus == IR_STATUS_ABSENT) doc["payloadStatus"] = "Medicine Absent";
     }
 
     String out;
@@ -969,6 +1177,8 @@ void setup() {
     Serial.printf("[UART2] Initialized on RX=GPIO%d TX=GPIO%d @ %d baud (8N1)\n",
                   PIXHAWK_RX_PIN, PIXHAWK_TX_PIN, PIXHAWK_UART_BAUD);
 
+    initIrPayloadSensor();
+
     // Wi-Fi Station Mode
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);
@@ -1002,6 +1212,7 @@ void setup() {
 void loop() {
     esp_task_wdt_reset();
 
+    updateIrPayloadSensor(millis());
     handleWifiStateMachine();
 
 #if BRIDGE_MODE == BRIDGE_MODE_CLOUD

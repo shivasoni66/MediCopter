@@ -168,6 +168,41 @@
                 })
                 .join('');
         }
+
+        // Medicine Payload Status (6th Overview KPI Card)
+        const pl = snap.payload || {};
+        const wsOpen = Boolean(snap.health && snap.health.connection && snap.health.connection.wsOpen);
+        const sensorOnline = Boolean(wsOpen && pl.sensorConnected && pl.sensorValid && !pl.isStale);
+        const medCode = (sensorOnline && (pl.medicineStatus === 'PRESENT' || pl.medicineStatus === 'ABSENT'))
+            ? pl.medicineStatus
+            : 'UNKNOWN';
+
+        const statusTextEl = document.getElementById('dash-ir-status-text');
+        const sensorStateEl = document.getElementById('dash-ir-sensor-state');
+        const lastUpdEl = document.getElementById('dash-ir-last-updated');
+
+        if (medCode === 'PRESENT') {
+            statusTextEl.textContent = tr('dash.ir.present', 'MEDICINE PRESENT');
+            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#16A34A] mt-2 leading-tight';
+        } else if (medCode === 'ABSENT') {
+            statusTextEl.textContent = tr('dash.ir.absent', 'MEDICINE ABSENT');
+            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#D97706] mt-2 leading-tight';
+        } else {
+            statusTextEl.textContent = tr('dash.ir.unavailable', 'SENSOR UNAVAILABLE');
+            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#64748B] mt-2 leading-tight';
+        }
+
+        if (sensorOnline) {
+            sensorStateEl.textContent = tr('common.connected', 'Connected');
+            sensorStateEl.className = 'font-medium text-[#16A34A]';
+        } else {
+            sensorStateEl.textContent = tr('common.disconnected', 'Disconnected');
+            sensorStateEl.className = 'font-medium text-[#64748B]';
+        }
+
+        lastUpdEl.textContent = pl.lastUpdatedAt
+            ? formatLocalTime(pl.lastUpdatedAt)
+            : (pl.lastUpdatedTimeStr || tr('common.na', 'N/A'));
     }
 
     global.MedicopterPages = global.MedicopterPages || {};

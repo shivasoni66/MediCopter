@@ -13,6 +13,16 @@ Wireless MAVLink-to-WebSocket bridge connecting **Pixhawk 2.4.8 (TELEM2)** to th
 > Do **not** connect Pixhawk 5V to ESP32 3.3V. Power the ESP32 via USB or a regulated 5V BEC to `VIN`/`5V`.
 > Keep the separate **AI Thinker ESP32-CAM** independent from this bridge.
 
+### Optional IR Medicine Presence Sensor (Stage 1)
+
+| IR Signal | ESP32 DevKit V1 Pin | Notes |
+|---|---|---|
+| Sensor Output (`DO` or `AO`) | **GPIO33 (`ADC1_CH5`)** | Safe non-strapping pin (works with Wi-Fi active); `3.3V` max input (`10kΩ/20kΩ` divider if `5V` output) |
+| Connector / Power Sense | **GPIO25** | Used in `IR_MODE_DIGITAL_WITH_SENSE` with external pull-down so unplugged sensor reads `UNKNOWN` |
+| Sensor Ground | **GND** | Common ground required |
+
+Set `IR_SENSOR_ENABLED` to `1` in `bridge_config.h` (or `secrets.h`) only after physically wiring and verifying sensor voltage and polarity (`IR_ACTIVE_LOW`). Until enabled, `payload.medicineStatus` remains `"UNKNOWN"`.
+
 ## 2. Required Arduino IDE Libraries
 
 Install **ESP32 Board Support** (`esp32` by Espressif Systems, v3.x) in Arduino IDE Board Manager, then install these libraries via **Library Manager**:

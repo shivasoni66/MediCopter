@@ -687,6 +687,7 @@
             this.lastServoAt = null;
             this.lastValidMotorPwmAt = null;
             this.lastEscRpmAt = null;
+            this.lastPayloadSensorAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this.connectionError = this._getResolvedSocketUrl()
@@ -761,6 +762,16 @@
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
+                payload: {
+                    medicineStatus: 'UNKNOWN',
+                    sensorConnected: false,
+                    sensorValid: false,
+                    sensorMode: 'unconfigured',
+                    lastChangedAt: null,
+                    lastChangedAtMs: null,
+                    lastUpdatedAt: null,
+                    lastUpdatedAtMs: null
+                },
                 servoOutputsUs: null,
                 motorOutputsUs: null,
                 motorOutputsValid: false,
@@ -1855,6 +1866,7 @@
             this.lastServoAt = null;
             this.lastValidMotorPwmAt = null;
             this.lastEscRpmAt = null;
+            this.lastPayloadSensorAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this._initTelemetryState();
@@ -2457,6 +2469,39 @@
             else this.lastEscRpmAt = null;
             s.payloadStatus = snapIn.payloadStatus || 'Not Reported';
 
+            if (snapIn.payload && typeof snapIn.payload === 'object') {
+                const plIn = snapIn.payload;
+                const plConnected = Boolean(plIn.sensorConnected);
+                const plValid = Boolean(plConnected && plIn.sensorValid && plIn.medicineStatus !== 'UNKNOWN');
+                const plStatus = plValid && (plIn.medicineStatus === 'PRESENT' || plIn.medicineStatus === 'ABSENT')
+                    ? plIn.medicineStatus
+                    : 'UNKNOWN';
+                const updatedMs = typeof plIn.lastUpdatedAtMs === 'number' && Number.isFinite(plIn.lastUpdatedAtMs)
+                    ? plIn.lastUpdatedAtMs
+                    : (typeof plIn.lastUpdatedAt === 'string' && Number.isFinite(Date.parse(plIn.lastUpdatedAt)) ? Date.parse(plIn.lastUpdatedAt) : null);
+                const changedMs = typeof plIn.lastChangedAtMs === 'number' && Number.isFinite(plIn.lastChangedAtMs)
+                    ? plIn.lastChangedAtMs
+                    : (typeof plIn.lastChangedAt === 'string' && Number.isFinite(Date.parse(plIn.lastChangedAt)) ? Date.parse(plIn.lastChangedAt) : null);
+
+                if (plConnected && plValid && !plIn.isStale) {
+                    this.lastPayloadSensorAt = typeof plIn.sampleAgeMs === 'number'
+                        ? recvNow - Math.max(0, plIn.sampleAgeMs)
+                        : (updatedMs !== null ? updatedMs : this.lastPacketAt);
+                } else {
+                    this.lastPayloadSensorAt = null;
+                }
+                s.payload = {
+                    medicineStatus: plStatus,
+                    sensorConnected: plConnected,
+                    sensorValid: plValid,
+                    sensorMode: typeof plIn.sensorMode === 'string' ? plIn.sensorMode : 'unconfigured',
+                    lastChangedAt: changedMs !== null ? new Date(changedMs).toISOString() : null,
+                    lastChangedAtMs: changedMs,
+                    lastUpdatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : null,
+                    lastUpdatedAtMs: updatedMs
+                };
+            }
+
             if (Array.isArray(snapIn.trail)) s.trail = snapIn.trail.map((pt) => [...pt]);
             if (Array.isArray(snapIn.altHistory)) s.altHistory = [...snapIn.altHistory];
             if (Array.isArray(snapIn.speedHistory)) s.speedHistory = [...snapIn.speedHistory];
@@ -2611,6 +2656,43 @@
             const hasRssiField = 'rssiDbm' in p;
             const hasServoField = 'servoOutputsUs' in p;
             const hasRpmField = 'rpm' in p || 'escRpm' in p;
+            const hasPayloadField = 'payload' in p && p.payload !== null && p.payload !== undefined;
+            let parsedPayload = null;
+            if (hasPayloadField) {
+                const rawPl = p.payload;
+                const forbidden = ['__proto__', 'constructor', 'prototype'];
+                const validPlObj =
+                    rawPl &&
+                    typeof rawPl === 'object' &&
+                    !Array.isArray(rawPl) &&
+                    !forbidden.some((k) => Object.prototype.hasOwnProperty.call(rawPl, k));
+                const rawMed = validPlObj && typeof rawPl.medicineStatus === 'string'
+                    ? rawPl.medicineStatus.trim().toUpperCase()
+                    : validPlObj && rawPl.medicineStatus === undefined
+                        ? 'UNKNOWN'
+                        : null;
+                const medOk = rawMed === 'PRESENT' || rawMed === 'ABSENT' || rawMed === 'UNKNOWN';
+                const connOk = validPlObj && (rawPl.sensorConnected === undefined || typeof rawPl.sensorConnected === 'boolean');
+                const validOk = validPlObj && (rawPl.sensorValid === undefined || typeof rawPl.sensorValid === 'boolean');
+                const ageOk = validPlObj && (rawPl.sampleAgeMs === undefined || rawPl.sampleAgeMs === null || validFiniteNumber(rawPl.sampleAgeMs, 0, 86400000) !== null);
+                if (!validPlObj || !medOk || !connOk || !validOk || !ageOk) {
+                    this.connectionError = 'Telemetry packet rejected: invalid payload IR sensor fields.';
+                    this._emit();
+                    return false;
+                }
+                const plConn = rawPl.sensorConnected !== undefined ? Boolean(rawPl.sensorConnected) : (rawPl.sensorValid === true);
+                const plValid = rawPl.sensorValid !== undefined
+                    ? Boolean(rawPl.sensorValid && plConn && rawMed !== 'UNKNOWN')
+                    : Boolean(plConn && (rawMed === 'PRESENT' || rawMed === 'ABSENT'));
+                parsedPayload = {
+                    medicineStatus: plValid ? rawMed : 'UNKNOWN',
+                    sensorConnected: plConn,
+                    sensorValid: plValid,
+                    sensorMode: typeof rawPl.sensorMode === 'string' && rawPl.sensorMode.trim() ? rawPl.sensorMode.trim().slice(0, 32) : 'unconfigured',
+                    sampleAgeMs: rawPl.sampleAgeMs !== undefined && rawPl.sampleAgeMs !== null ? Math.round(rawPl.sampleAgeMs) : null,
+                    changedAgoMs: validFiniteNumber(rawPl.changedAgoMs, 0, 86400000)
+                };
+            }
 
             const hasHeartbeatData = armed !== null || flightMode !== null;
             const hasGpsPacketData = gpsFixRaw !== null || satellites !== null || hasValidGpsFix;
@@ -2619,7 +2701,7 @@
             const hasFlightKinematics = altitude !== null || agl !== null || groundSpeed !== null || heading !== null;
             const hasBridgeMeta = timestampMs !== null;
 
-            if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !hasBridgeMeta) {
+            if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !parsedPayload && !hasBridgeMeta) {
                 this.connectionError = 'Telemetry packet rejected: out-of-range or missing valid fields.';
                 this._emit();
                 return false;
@@ -2824,7 +2906,45 @@
                 s.motorOutputsValid = escEval.hasValidMotorPwm;
             }
             if (hasRpmField) s.rpm = rpm;
-            s.payloadStatus = typeof p.payloadStatus === 'string' && p.payloadStatus.trim() ? p.payloadStatus.trim() : 'Not Reported';
+            s.payloadStatus = typeof p.payloadStatus === 'string' && p.payloadStatus.trim()
+                ? p.payloadStatus.trim()
+                : (parsedPayload && parsedPayload.sensorConnected && parsedPayload.sensorValid
+                    ? (parsedPayload.medicineStatus === 'PRESENT' ? 'Medicine Present' : parsedPayload.medicineStatus === 'ABSENT' ? 'Medicine Absent' : 'Not Reported')
+                    : 'Not Reported');
+            if (parsedPayload) {
+                if (parsedPayload.sensorConnected && parsedPayload.sensorValid) {
+                    const sampleTs = parsedPayload.sampleAgeMs !== null ? Math.max(0, now - parsedPayload.sampleAgeMs) : now;
+                    const prevSt = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
+                    const changedTs = parsedPayload.changedAgoMs !== null
+                        ? Math.max(0, now - parsedPayload.changedAgoMs)
+                        : (prevSt !== parsedPayload.medicineStatus || !(s.payload && s.payload.lastChangedAtMs) ? sampleTs : s.payload.lastChangedAtMs);
+                    this.lastPayloadSensorAt = sampleTs;
+                    s.payload = {
+                        medicineStatus: parsedPayload.medicineStatus,
+                        sensorConnected: true,
+                        sensorValid: true,
+                        sensorMode: parsedPayload.sensorMode,
+                        lastChangedAt: new Date(changedTs).toISOString(),
+                        lastChangedAtMs: changedTs,
+                        lastUpdatedAt: new Date(sampleTs).toISOString(),
+                        lastUpdatedAtMs: sampleTs
+                    };
+                } else {
+                    const prevSt = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
+                    const changedNow = prevSt !== 'UNKNOWN';
+                    this.lastPayloadSensorAt = null;
+                    s.payload = {
+                        medicineStatus: 'UNKNOWN',
+                        sensorConnected: false,
+                        sensorValid: false,
+                        sensorMode: parsedPayload.sensorMode,
+                        lastChangedAt: changedNow ? new Date(now).toISOString() : (s.payload ? s.payload.lastChangedAt : null),
+                        lastChangedAtMs: changedNow ? now : (s.payload ? s.payload.lastChangedAtMs : null),
+                        lastUpdatedAt: s.payload ? s.payload.lastUpdatedAt : null,
+                        lastUpdatedAtMs: s.payload ? s.payload.lastUpdatedAtMs : null
+                    };
+                }
+            }
 
             if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
             if (s.groundSpeed !== null) s.speedHistory = [...s.speedHistory.slice(-39), s.groundSpeed];
@@ -3255,6 +3375,34 @@
             ];
         }
 
+        _evaluatePayloadState(nowMs, wsOpen, isStale) {
+            const s = this.state;
+            const payloadAgeMs = this.lastPayloadSensorAt !== null ? Math.max(0, nowMs - this.lastPayloadSensorAt) : null;
+            const isPayloadStale = this.lastPayloadSensorAt !== null && payloadAgeMs > SUBSYSTEM_STALE_MS;
+            const payloadOnline = Boolean(
+                wsOpen &&
+                !isStale &&
+                s.payload &&
+                s.payload.sensorConnected &&
+                s.payload.sensorValid &&
+                !isPayloadStale &&
+                s.payload.medicineStatus !== 'UNKNOWN'
+            );
+            return {
+                medicineStatus: payloadOnline ? s.payload.medicineStatus : 'UNKNOWN',
+                sensorConnected: Boolean(payloadOnline),
+                sensorValid: Boolean(payloadOnline),
+                sensorMode: !isStale && wsOpen && s.payload ? s.payload.sensorMode : 'unconfigured',
+                isStale: Boolean(isStale || isPayloadStale),
+                lastChangedAt: s.payload ? s.payload.lastChangedAt : null,
+                lastChangedAtMs: s.payload ? s.payload.lastChangedAtMs : null,
+                lastUpdatedAt: s.payload ? s.payload.lastUpdatedAt : null,
+                lastUpdatedAtMs: s.payload ? s.payload.lastUpdatedAtMs : null,
+                lastUpdatedTimeStr: s.payload && s.payload.lastUpdatedAtMs ? formatTime(new Date(s.payload.lastUpdatedAtMs)) : 'N/A',
+                sampleAgeMs: payloadAgeMs
+            };
+        }
+
         getSnapshot() {
             const nowMs = Date.now();
             const s = this.state;
@@ -3265,6 +3413,8 @@
             const isRssiStale = this.lastRssiAt !== null && nowMs - this.lastRssiAt > SUBSYSTEM_STALE_MS;
             const isServoStale = this.lastValidMotorPwmAt !== null && nowMs - this.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
             const isEscRpmStale = this.lastEscRpmAt !== null && nowMs - this.lastEscRpmAt > SUBSYSTEM_STALE_MS;
+            const effectivePayload = this._evaluatePayloadState(nowMs, wsOpen, isStale);
+            const payloadOnline = effectivePayload.sensorConnected && effectivePayload.sensorValid;
             const hasHeartbeat =
                 this.lastHeartbeatAt !== null && nowMs - this.lastHeartbeatAt <= SUBSYSTEM_STALE_MS && (s.flightMode !== null || s.armed !== null);
 
@@ -3465,7 +3615,10 @@
                 satellites: !isStale && !isGpsStale ? s.satellites : null,
                 gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
                 hdop: !isStale && !isGpsStale ? s.hdop : null,
-                payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
+                payloadStatus: !isStale && (payloadOnline || (s.payloadStatus !== 'Medicine Present' && s.payloadStatus !== 'Medicine Absent'))
+                    ? s.payloadStatus
+                    : 'Not Reported',
+                payload: effectivePayload,
                 servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
                 motorOutputsUs: !isStale && !isServoStale && Array.isArray(s.motorOutputsUs) ? [...s.motorOutputsUs] : null,
                 motorOutputsValid: !isStale && !isServoStale ? Boolean(s.motorOutputsValid) : false,

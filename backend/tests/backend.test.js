@@ -699,7 +699,118 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
             console.log('[PASS] 12. FlySky FS-i6S (RC vs RSSI, failsafe, stale) & SimonK 30A ESC (PWM vs RPM, invalid, stale)');
         }
 
-        devWs2.close();
+        // 13. IR Medicine Payload Sensor validation, Socket.IO forwarding, disconnect & staleness
+        {
+            const validPresent = validateAndNormalizeTelemetry({
+                timestampMs: 60000,
+                payload: {
+                    medicineStatus: 'PRESENT',
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: 'digital_with_sense',
+                    sampleAgeMs: 40
+                }
+            }, TEST_DEVICE_ID);
+            assert.strictEqual(validPresent.ok, true);
+            assert.strictEqual(validPresent.normalized.payload.medicineStatus, 'PRESENT');
+            assert.strictEqual(validPresent.normalized.payload.sensorConnected, true);
+
+            // Disconnected sensor must never report ABSENT
+            const disconnectedClaimingAbsent = validateAndNormalizeTelemetry({
+                timestampMs: 60050,
+                payload: {
+                    medicineStatus: 'ABSENT',
+                    sensorConnected: false,
+                    sensorValid: true,
+                    sensorMode: 'digital_with_sense'
+                }
+            }, TEST_DEVICE_ID);
+            assert.strictEqual(disconnectedClaimingAbsent.ok, true);
+            assert.strictEqual(disconnectedClaimingAbsent.normalized.payload.medicineStatus, 'UNKNOWN');
+            assert.strictEqual(disconnectedClaimingAbsent.normalized.payload.sensorConnected, false);
+            assert.strictEqual(disconnectedClaimingAbsent.normalized.payload.sensorValid, false);
+
+            // Malformed payload sensor fields must be rejected cleanly
+            assert.strictEqual(validateAndNormalizeTelemetry({ timestampMs: 60100, payload: 'bad' }, TEST_DEVICE_ID).ok, false);
+            assert.strictEqual(validateAndNormalizeTelemetry({ timestampMs: 60100, payload: { medicineStatus: 'INVALID_STATE' } }, TEST_DEVICE_ID).ok, false);
+            assert.strictEqual(validateAndNormalizeTelemetry({ timestampMs: 60100, payload: { medicineStatus: 'PRESENT', sensorConnected: 'yes' } }, TEST_DEVICE_ID).ok, false);
+            assert.strictEqual(validateAndNormalizeTelemetry({ timestampMs: 60100, payload: { medicineStatus: 'PRESENT', lastUpdatedAt: 'not-a-timestamp' } }, TEST_DEVICE_ID).ok, false);
+
+            // Live WS -> Socket.IO PRESENT -> ABSENT -> stale -> disconnected
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 61000,
+                payload: {
+                    medicineStatus: 'PRESENT',
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: 'digital_with_sense',
+                    sampleAgeMs: 25
+                }
+            }));
+            const irPresentUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.medicineStatus === 'PRESENT');
+            assert.strictEqual(irPresentUpd.payload.sensorConnected, true);
+            assert.strictEqual(irPresentUpd.payload.sensorValid, true);
+            assert.ok(typeof irPresentUpd.payload.lastUpdatedAt === 'string');
+            assert.ok(typeof irPresentUpd.payload.lastChangedAt === 'string');
+
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 61500,
+                payload: {
+                    medicineStatus: 'ABSENT',
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: 'digital_with_sense',
+                    sampleAgeMs: 20,
+                    changedAgoMs: 20
+                }
+            }));
+            const irAbsentUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.medicineStatus === 'ABSENT');
+            assert.strictEqual(irAbsentUpd.payloadStatus, 'Medicine Absent');
+
+            // Stale sensor reading (>5s age) degrades medicineStatus cleanly to UNKNOWN
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 68000,
+                payload: {
+                    medicineStatus: 'ABSENT',
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: 'digital_with_sense',
+                    sampleAgeMs: 6500
+                }
+            }));
+            const irStaleUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.isStale === true && t.payload.medicineStatus === 'UNKNOWN');
+            assert.strictEqual(irStaleUpd.payload.sensorConnected, false);
+            assert.strictEqual(irStaleUpd.payload.sensorValid, false);
+
+            // Restoring fresh PRESENT then disconnecting WS must drop back to UNKNOWN
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 69000,
+                payload: { medicineStatus: 'PRESENT', sensorConnected: true, sensorValid: true, sensorMode: 'analog_window', sampleAgeMs: 10 }
+            }));
+            await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.medicineStatus === 'PRESENT');
+
+            devWs2.close();
+            await waitForEvent(dashEvents, 'device:status', (d) => d.wsConnected === false);
+            const afterDiscSnap = (await (await fetch(`${baseUrl}/api/telemetry/latest`, { headers: opAuthHeaders })).json()).telemetry;
+            assert.strictEqual(afterDiscSnap.payload.medicineStatus, 'UNKNOWN');
+            assert.strictEqual(afterDiscSnap.payload.sensorConnected, false);
+            assert.strictEqual(afterDiscSnap.payload.sensorValid, false);
+            console.log('[PASS] 13. IR Payload Sensor validation, Socket.IO PRESENT/ABSENT/stale/disconnect transitions verified');
+        }
+
+        if (devWs2.readyState === WebSocket.OPEN) devWs2.close();
         dashSock.disconnect();
     } finally {
         await appInstance.stop();

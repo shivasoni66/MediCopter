@@ -271,6 +271,12 @@
         'dash.noActiveAlerts': 'No active alerts.',
         'dash.resolvedHistorySingle': '1 resolved event in Alerts History',
         'dash.resolvedHistoryPlural': '{{count}} resolved events in Alerts History',
+        'dash.payloadCardTitle': 'Medicine Payload Status',
+        'dash.ir.present': 'MEDICINE PRESENT',
+        'dash.ir.absent': 'MEDICINE ABSENT',
+        'dash.ir.unavailable': 'SENSOR UNAVAILABLE',
+        'dash.ir.sensorLabel': 'IR Sensor',
+        'dash.ir.updatedLabel': 'Last Updated',
 
         // Flight Stages & Quality Labels
         'stage.waitingPixhawk': 'Waiting for Pixhawk',
@@ -980,6 +986,12 @@
         'dash.noActiveAlerts': 'कोई सक्रिय अलर्ट नहीं।',
         'dash.resolvedHistorySingle': 'अलर्ट इतिहास में 1 हल की गई घटना',
         'dash.resolvedHistoryPlural': 'अलर्ट इतिहास में {{count}} हल की गई घटनाएँ',
+        'dash.payloadCardTitle': 'दवा पेलोड स्थिति',
+        'dash.ir.present': 'MEDICINE PRESENT',
+        'dash.ir.absent': 'MEDICINE ABSENT',
+        'dash.ir.unavailable': 'SENSOR UNAVAILABLE',
+        'dash.ir.sensorLabel': 'IR सेंसर',
+        'dash.ir.updatedLabel': 'अंतिम अपडेट',
 
         // Flight Stages & Quality Labels
         'stage.waitingPixhawk': 'Pixhawk की प्रतीक्षा है',

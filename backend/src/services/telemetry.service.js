@@ -51,6 +51,8 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             lastServoAt: null,
             lastValidMotorPwmAt: null,
             lastEscRpmAt: null,
+            lastPayloadSensorAt: null,
+            payloadStaleEmitted: false,
             lastSampleSavedAt: 0,
             state: {
                 stageIndex: null,
@@ -100,6 +102,16 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 gpsFix: 'No Fix',
                 hdop: null,
                 payloadStatus: 'Not Reported',
+                payload: {
+                    medicineStatus: 'UNKNOWN',
+                    sensorConnected: false,
+                    sensorValid: false,
+                    sensorMode: 'unconfigured',
+                    lastChangedAt: null,
+                    lastChangedAtMs: null,
+                    lastUpdatedAt: null,
+                    lastUpdatedAtMs: null
+                },
                 servoOutputsUs: null,
                 motorOutputsUs: null,
                 motorOutputsValid: false,
@@ -184,6 +196,30 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         const isRssiStale = rec.lastRssiAt !== null && nowMs - rec.lastRssiAt > SUBSYSTEM_STALE_MS;
         const isServoStale = rec.lastValidMotorPwmAt !== null && nowMs - rec.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
         const isEscRpmStale = rec.lastEscRpmAt !== null && nowMs - rec.lastEscRpmAt > SUBSYSTEM_STALE_MS;
+        const payloadAgeMs = rec.lastPayloadSensorAt !== null ? Math.max(0, nowMs - rec.lastPayloadSensorAt) : null;
+        const isPayloadStale = rec.lastPayloadSensorAt !== null && payloadAgeMs > SUBSYSTEM_STALE_MS;
+        const payloadOnline = Boolean(
+            rec.wsConnected &&
+            !isStale &&
+            s.payload &&
+            s.payload.sensorConnected &&
+            s.payload.sensorValid &&
+            !isPayloadStale &&
+            s.payload.medicineStatus !== 'UNKNOWN'
+        );
+        const effectivePayload = {
+            medicineStatus: payloadOnline ? s.payload.medicineStatus : 'UNKNOWN',
+            sensorConnected: Boolean(payloadOnline),
+            sensorValid: Boolean(payloadOnline),
+            sensorMode: !isStale && rec.wsConnected && s.payload ? s.payload.sensorMode : 'unconfigured',
+            isStale: Boolean(isStale || isPayloadStale),
+            lastChangedAt: s.payload ? s.payload.lastChangedAt : null,
+            lastChangedAtMs: s.payload ? s.payload.lastChangedAtMs : null,
+            lastUpdatedAt: s.payload ? s.payload.lastUpdatedAt : null,
+            lastUpdatedAtMs: s.payload ? s.payload.lastUpdatedAtMs : null,
+            lastUpdatedTimeStr: s.payload && s.payload.lastUpdatedAtMs ? formatTime(new Date(s.payload.lastUpdatedAtMs)) : 'N/A',
+            sampleAgeMs: payloadAgeMs
+        };
 
         const rcLink = evaluateRcLinkState({
             wsOpen: rec.wsConnected,
@@ -349,7 +385,10 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             satellites: !isStale && !isGpsStale ? s.satellites : null,
             gpsFix: isStale || isGpsStale ? 'Stale' : effectiveConn === 'disconnected' ? 'No Fix' : s.gpsFix,
             hdop: !isStale && !isGpsStale ? s.hdop : null,
-            payloadStatus: !isStale ? s.payloadStatus : 'Not Reported',
+            payloadStatus: !isStale && (payloadOnline || (s.payloadStatus !== 'Medicine Present' && s.payloadStatus !== 'Medicine Absent'))
+                ? s.payloadStatus
+                : 'Not Reported',
+            payload: effectivePayload,
             servoOutputsUs: !isStale && Array.isArray(s.servoOutputsUs) ? [...s.servoOutputsUs] : null,
             motorOutputsUs: !isStale && !isServoStale && Array.isArray(s.motorOutputsUs) ? [...s.motorOutputsUs] : null,
             motorOutputsValid: !isStale && !isServoStale ? Boolean(s.motorOutputsValid) : false,
@@ -713,6 +752,54 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             s.rpm = Array.isArray(n.rpm) ? [...n.rpm] : null;
         }
         s.payloadStatus = n.payloadStatus;
+        if (n.payload) {
+            if (n.payload.sensorConnected && n.payload.sensorValid) {
+                const sampleTs = n.payload.sampleAgeMs !== null
+                    ? Math.max(0, nowMs - n.payload.sampleAgeMs)
+                    : (n.payload.lastUpdatedAtMs !== null ? Math.min(nowMs, n.payload.lastUpdatedAtMs) : nowMs);
+                const prevMedStatus = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
+                const changedTs = n.payload.changedAgoMs !== null
+                    ? Math.max(0, nowMs - n.payload.changedAgoMs)
+                    : n.payload.lastChangedAtMs !== null
+                        ? Math.min(nowMs, n.payload.lastChangedAtMs)
+                        : (prevMedStatus !== n.payload.medicineStatus || !(s.payload && s.payload.lastChangedAtMs)
+                            ? sampleTs
+                            : s.payload.lastChangedAtMs);
+
+                rec.lastPayloadSensorAt = sampleTs;
+                rec.payloadStaleEmitted = false;
+                s.payload = {
+                    medicineStatus: n.payload.medicineStatus,
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: n.payload.sensorMode,
+                    lastChangedAt: changedTs !== null ? new Date(changedTs).toISOString() : null,
+                    lastChangedAtMs: changedTs,
+                    lastUpdatedAt: new Date(sampleTs).toISOString(),
+                    lastUpdatedAtMs: sampleTs
+                };
+            } else {
+                const prevStatus = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
+                const prevUpdatedAt = s.payload ? s.payload.lastUpdatedAt : null;
+                const prevUpdatedAtMs = s.payload ? s.payload.lastUpdatedAtMs : null;
+                const prevChangedAt = s.payload ? s.payload.lastChangedAt : null;
+                const prevChangedAtMs = s.payload ? s.payload.lastChangedAtMs : null;
+                const changedNow = prevStatus !== 'UNKNOWN';
+
+                rec.lastPayloadSensorAt = null;
+                rec.payloadStaleEmitted = false;
+                s.payload = {
+                    medicineStatus: 'UNKNOWN',
+                    sensorConnected: false,
+                    sensorValid: false,
+                    sensorMode: n.payload.sensorMode,
+                    lastChangedAt: changedNow ? new Date(nowMs).toISOString() : prevChangedAt,
+                    lastChangedAtMs: changedNow ? nowMs : prevChangedAtMs,
+                    lastUpdatedAt: prevUpdatedAt,
+                    lastUpdatedAtMs: prevUpdatedAtMs
+                };
+            }
+        }
 
         if (s.altitude !== null) s.altHistory = [...s.altHistory.slice(-39), s.altitude];
         if (s.groundSpeed !== null) s.speedHistory = [...s.speedHistory.slice(-39), s.groundSpeed];
@@ -843,6 +930,11 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                     message: `No valid autopilot HEARTBEAT received from ${rec.deviceId} for ${Math.round((nowMs - rec.lastHeartbeatAt) / 1000)}s.`,
                     relatedHardware: 'Pixhawk 2.4.8 Flight Controller'
                 });
+            }
+
+            if (rec.lastPayloadSensorAt !== null && !rec.payloadStaleEmitted && nowMs - rec.lastPayloadSensorAt > SUBSYSTEM_STALE_MS) {
+                rec.payloadStaleEmitted = true;
+                emitter.emit('telemetry:update', buildSnapshot(rec, nowMs));
             }
         }
     }

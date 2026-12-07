@@ -13,6 +13,7 @@ const MOTOR_CHANNEL_COUNT = 4;
 const DEFAULT_MOTOR_CHANNEL_INDICES = [0, 1, 2, 3]; // Pixhawk 2.4.8 MAIN OUT 1-4 -> M1-M4
 const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 const VALID_GPS_FIXES = new Set(['No Fix', '2D Fix', '3D Fix', 'DGPS', 'RTK Float', '3D RTK Fix']);
+const VALID_MEDICINE_STATUSES = new Set(['PRESENT', 'ABSENT', 'UNKNOWN']);
 
 const STAGES = [
     { id: 'standby', label: 'Standby', mode: 'STANDBY' },
@@ -41,6 +42,104 @@ function checkRangeIfPresent(val, fieldName, min, max, errors) {
         return null;
     }
     return val;
+}
+
+function checkTimestampIfPresent(val, fieldName, errors) {
+    if (val === undefined || val === null) return null;
+    if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val < 0 || val > Number.MAX_SAFE_INTEGER) {
+            errors.push(`${fieldName} must be a valid epoch timestamp`);
+            return null;
+        }
+        return Math.round(val);
+    }
+    if (typeof val === 'string' && val.trim()) {
+        const parsedMs = Date.parse(val.trim());
+        if (!Number.isFinite(parsedMs) || parsedMs < 0) {
+            errors.push(`${fieldName} must be a valid ISO timestamp`);
+            return null;
+        }
+        return Math.round(parsedMs);
+    }
+    errors.push(`${fieldName} must be a valid timestamp or null`);
+    return null;
+}
+
+function validatePayloadSensor(rawPayload, errors) {
+    if (rawPayload === undefined || rawPayload === null) {
+        return null;
+    }
+    if (typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+        errors.push('payload must be a plain object');
+        return null;
+    }
+    if (['__proto__', 'constructor', 'prototype'].some((k) => Object.prototype.hasOwnProperty.call(rawPayload, k))) {
+        errors.push('Invalid keys in telemetry payload sensor object');
+        return null;
+    }
+
+    let rawStatus = rawPayload.medicineStatus;
+    if (rawStatus !== undefined && rawStatus !== null) {
+        if (typeof rawStatus !== 'string') {
+            errors.push('payload.medicineStatus must be a string');
+            return null;
+        }
+        rawStatus = rawStatus.trim().toUpperCase();
+        if (!VALID_MEDICINE_STATUSES.has(rawStatus)) {
+            errors.push(`payload.medicineStatus '${rawStatus}' must be PRESENT, ABSENT, or UNKNOWN`);
+            return null;
+        }
+    } else {
+        rawStatus = 'UNKNOWN';
+    }
+
+    let sensorConnected = false;
+    if (rawPayload.sensorConnected !== undefined && rawPayload.sensorConnected !== null) {
+        if (typeof rawPayload.sensorConnected !== 'boolean') {
+            errors.push('payload.sensorConnected must be boolean');
+            return null;
+        }
+        sensorConnected = rawPayload.sensorConnected;
+    } else if (rawPayload.sensorValid === true) {
+        sensorConnected = true;
+    }
+
+    let sensorValid = false;
+    if (rawPayload.sensorValid !== undefined && rawPayload.sensorValid !== null) {
+        if (typeof rawPayload.sensorValid !== 'boolean') {
+            errors.push('payload.sensorValid must be boolean');
+            return null;
+        }
+        sensorValid = rawPayload.sensorValid;
+    } else if (rawPayload.sensorConnected === true && (rawStatus === 'PRESENT' || rawStatus === 'ABSENT')) {
+        sensorValid = true;
+    }
+
+    const sensorMode =
+        typeof rawPayload.sensorMode === 'string' && rawPayload.sensorMode.trim()
+            ? rawPayload.sensorMode.trim().slice(0, 32)
+            : 'unconfigured';
+
+    const sampleAgeMs = checkRangeIfPresent(rawPayload.sampleAgeMs, 'payload.sampleAgeMs', 0, 86400000, errors);
+    const changedAgoMs = checkRangeIfPresent(rawPayload.changedAgoMs, 'payload.changedAgoMs', 0, 86400000, errors);
+    const lastUpdatedAtMs = checkTimestampIfPresent(rawPayload.lastUpdatedAt, 'payload.lastUpdatedAt', errors);
+    const lastChangedAtMs = checkTimestampIfPresent(rawPayload.lastChangedAt, 'payload.lastChangedAt', errors);
+
+    // Never allow a disconnected or invalid sensor to report PRESENT or ABSENT
+    const effectiveConnected = Boolean(sensorConnected);
+    const effectiveValid = Boolean(effectiveConnected && sensorValid && rawStatus !== 'UNKNOWN');
+    const medicineStatus = effectiveValid ? rawStatus : 'UNKNOWN';
+
+    return {
+        medicineStatus,
+        sensorConnected: effectiveConnected,
+        sensorValid: effectiveValid,
+        sensorMode,
+        sampleAgeMs: sampleAgeMs !== null ? Math.round(sampleAgeMs) : null,
+        changedAgoMs: changedAgoMs !== null ? Math.round(changedAgoMs) : null,
+        lastUpdatedAtMs,
+        lastChangedAtMs
+    };
 }
 
 function bearingToCompass(deg) {
@@ -476,6 +575,7 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     }
 
     const stageIndex = checkRangeIfPresent(rawInput.stageIndex, 'stageIndex', 0, STAGES.length - 1, errors);
+    const payloadEval = validatePayloadSensor(rawInput.payload, errors);
 
     if (errors.length > 0) {
         return { ok: false, error: errors.join('; ') };
@@ -536,9 +636,10 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         typeof rawInput.rcInputLost === 'boolean';
     const hasRcPacketData = hasRcChannelData || rssiDbm !== null;
     const hasServoPacketData = Array.isArray(servoOutputsUs);
+    const hasPayloadSensorData = Boolean(payloadEval);
     const hasBridgeMeta = timestampMs !== null;
 
-    if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !hasBridgeMeta) {
+    if (!hasHeartbeatData && !hasGpsPacketData && !hasBatteryData && !isImplausibleLowVoltage && !hasAttitudeData && !hasFlightKinematics && !hasPayloadSensorData && !hasBridgeMeta) {
         return { ok: false, error: 'Telemetry packet rejected: missing valid timestampMs and MAVLink sensor fields.' };
     }
 
@@ -555,6 +656,16 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         motorOutputsValid: typeof rawInput.motorOutputsValid === 'boolean' ? rawInput.motorOutputsValid : null,
         motorChannelIndices: Array.isArray(options.motorChannelIndices) ? options.motorChannelIndices : DEFAULT_MOTOR_CHANNEL_INDICES
     });
+
+    const explicitPayloadStatus =
+        typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim()
+            ? rawInput.payloadStatus.trim().slice(0, 64)
+            : null;
+    const derivedPayloadStatus =
+        explicitPayloadStatus ||
+        (payloadEval && payloadEval.sensorConnected && payloadEval.sensorValid
+            ? (payloadEval.medicineStatus === 'PRESENT' ? 'Medicine Present' : payloadEval.medicineStatus === 'ABSENT' ? 'Medicine Absent' : 'Not Reported')
+            : 'Not Reported');
 
     return {
         ok: true,
@@ -629,7 +740,8 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             motorOutputsValid: escEval.hasValidMotorPwm,
             hasServoField: rawInput.servoOutputsUs !== undefined,
             servoAgeMs: validFiniteNumber(rawInput.servoAgeMs, 0, 86400000),
-            payloadStatus: typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim() ? rawInput.payloadStatus.trim().slice(0, 64) : 'Not Reported',
+            payloadStatus: derivedPayloadStatus,
+            payload: payloadEval,
             flags: {
                 hasHeartbeatData,
                 hasGpsPacketData,
@@ -639,6 +751,7 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
                 hasRcChannelData,
                 hasRcPacketData,
                 hasServoPacketData,
+                hasPayloadSensorData,
                 hasBridgeMeta
             }
         }
@@ -795,6 +908,7 @@ module.exports = {
     RC_MIN_ACTIVE_CHANNELS,
     MOTOR_CHANNEL_COUNT,
     DEFAULT_MOTOR_CHANNEL_INDICES,
+    VALID_MEDICINE_STATUSES,
     validFiniteNumber,
     bearingToCompass,
     formatTime,

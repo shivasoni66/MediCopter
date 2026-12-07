@@ -62,6 +62,59 @@
 #define PIXHAWK_RX_PIN          16
 #define PIXHAWK_TX_PIN          17
 
+// IR Medicine Payload Detection Sensor (Optional / Disabled Until Physically Wired)
+// - Keeps GPIO16/GPIO17 (Pixhawk TELEM2 UART2) untouched.
+// - Recommends GPIO33 (ADC1_CH5, non-strapping, safe while Wi-Fi STA is active)
+//   and optional GPIO25 for hardware connector/3.3V presence sensing.
+// - Never feed 5V directly into ESP32 GPIO; use 3.3V logic or a 10k/20k divider.
+#define IR_MODE_DISABLED            0
+#define IR_MODE_DIGITAL_WITH_SENSE  1
+#define IR_MODE_ANALOG_WINDOW       2
+#define IR_MODE_DIGITAL_EXPLICIT    3
+
+#ifndef IR_SENSOR_ENABLED
+#define IR_SENSOR_ENABLED           0
+#endif
+#ifndef IR_SENSOR_MODE
+#define IR_SENSOR_MODE              IR_MODE_DIGITAL_WITH_SENSE
+#endif
+#ifndef IR_SENSOR_PIN
+#define IR_SENSOR_PIN               33
+#endif
+#ifndef IR_SENSE_PIN
+#define IR_SENSE_PIN                25
+#endif
+#ifndef IR_SENSE_ACTIVE_LOW
+#define IR_SENSE_ACTIVE_LOW         0
+#endif
+#ifndef IR_ACTIVE_LOW
+#define IR_ACTIVE_LOW               1
+#endif
+#ifndef IR_USE_INTERNAL_PULLUP
+#define IR_USE_INTERNAL_PULLUP      0
+#endif
+#ifndef IR_DEBOUNCE_MS
+#define IR_DEBOUNCE_MS              200
+#endif
+#ifndef IR_SAMPLE_INTERVAL_MS
+#define IR_SAMPLE_INTERVAL_MS       50
+#endif
+#ifndef IR_KEEPALIVE_MS
+#define IR_KEEPALIVE_MS             2000
+#endif
+#ifndef IR_ADC_VALID_MIN_MV
+#define IR_ADC_VALID_MIN_MV         150
+#endif
+#ifndef IR_ADC_VALID_MAX_MV
+#define IR_ADC_VALID_MAX_MV         3150
+#endif
+#ifndef IR_ADC_PRESENT_MV
+#define IR_ADC_PRESENT_MV           1400
+#endif
+#ifndef IR_ADC_HYSTERESIS_MV
+#define IR_ADC_HYSTERESIS_MV        120
+#endif
+
 // Local Development WebSocket Server Port (BRIDGE_MODE_LOCAL only)
 #define WS_SERVER_PORT          8765
 
@@ -106,5 +159,11 @@
 
 // MAVLink Parser Channel
 #define MAVLINK_COMM_CHANNEL    MAVLINK_COMM_0
+
+enum IrMedicineStatus {
+    IR_STATUS_UNKNOWN = 0,
+    IR_STATUS_PRESENT = 1,
+    IR_STATUS_ABSENT  = 2
+};
 
 #endif // CONFIG_H

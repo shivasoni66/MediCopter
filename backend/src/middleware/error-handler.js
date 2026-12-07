@@ -62,7 +62,14 @@ function errorHandler(err, req, res, _next) {
         });
     }
 
-    if (err && (err.name === 'MongoServerSelectionError' || err.name === 'MongoNetworkError' || /not connected/i.test(err.message || ''))) {
+    if (
+        err &&
+        (err.name === 'MongoServerSelectionError' ||
+            err.name === 'MongooseServerSelectionError' ||
+            err.name === 'MongoNetworkError' ||
+            err.name === 'MongoNotConnectedError' ||
+            /Client must be connected|Topology was destroyed|buffering timed out|MongoDB.*unavailable/i.test(err.message || ''))
+    ) {
         return res.status(503).json({
             ok: false,
             error: 'Database operation failed because MongoDB Atlas is unavailable.',

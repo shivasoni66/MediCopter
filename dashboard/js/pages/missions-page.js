@@ -118,10 +118,11 @@
                             ? 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
                             : 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]';
                     const isEditable = item.status === 'Saved Config' || item.status === 'Pending';
+                    const safeId = escapeHtml(item.id);
                     const pendingActions = isEditable
-                        ? `<button type="button" data-select-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.select', 'Select'))}</button>
-                           <button type="button" data-edit-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.edit', 'Edit'))}</button>
-                           <button type="button" data-cancel-mis="${item.id}" class="h-8 px-2.5 rounded-[6px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.delete', 'Delete'))}</button>`
+                        ? `<button type="button" data-select-mis="${safeId}" class="h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.select', 'Select'))}</button>
+                           <button type="button" data-edit-mis="${safeId}" class="h-8 px-2.5 rounded-[6px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.edit', 'Edit'))}</button>
+                           <button type="button" data-cancel-mis="${safeId}" class="h-8 px-2.5 rounded-[6px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[12px] font-semibold transition-colors">${escapeHtml(tr('common.delete', 'Delete'))}</button>`
                         : '';
                     return `<div class="p-3.5 rounded-[8px] border ${isSelected ? 'border-[#2563EB] bg-[#EFF6FF]/40' : 'border-[#E2E8F0] bg-white'} flex flex-wrap items-center justify-between gap-3">
                         <div class="min-w-0">

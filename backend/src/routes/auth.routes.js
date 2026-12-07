@@ -38,11 +38,11 @@ function createAuthRoutes({ config }) {
                 : '';
         const candidate = bodyToken || extractOperatorCredential(req);
         const result = verifyOperatorCredential(candidate, config);
-        if (!result.ok) {
-            return res.status(result.statusCode).json({
+        if (!result.ok || result.method !== 'token') {
+            return res.status(result.ok ? 401 : result.statusCode).json({
                 ok: false,
-                code: result.code,
-                error: result.error
+                code: result.ok ? 'OPERATOR_AUTH_INVALID' : result.code,
+                error: result.ok ? 'Unauthorized: sign in requires raw OPERATOR_TOKEN.' : result.error
             });
         }
 

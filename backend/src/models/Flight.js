@@ -39,6 +39,9 @@ const flightSchema = new mongoose.Schema(
     }
 );
 
+flightSchema.index({ deviceId: 1, endedAt: -1 });
+flightSchema.index({ endedAt: -1 });
+
 flightSchema.methods.toApiJson = function toApiJson() {
     return {
         flightId: this.flightId,

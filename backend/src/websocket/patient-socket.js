@@ -37,6 +37,10 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
             return next(new Error('Unauthorized: hardware DEVICE_TOKEN cannot be used for patient access.'));
         }
 
+        if (config.cameraToken && timingSafeTokenMatch(config.cameraToken, token)) {
+            return next(new Error('Unauthorized: hardware CAMERA_TOKEN cannot be used for patient access.'));
+        }
+
         if (
             (config.operatorToken && timingSafeTokenMatch(config.operatorToken, token)) ||
             verifySignedSessionToken(token, config).ok
@@ -147,14 +151,18 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
     });
 
     const deviceQueues = new Map();
+    const pendingDeviceSync = new Map();
 
     function enqueueDeviceSync(deviceId) {
         if (!deviceId || patientNsp.sockets.size === 0 || !dbManager.getStatus().connected) {
             return;
         }
+        if (pendingDeviceSync.has(deviceId)) return;
+        pendingDeviceSync.set(deviceId, true);
         const prev = deviceQueues.get(deviceId) || Promise.resolve();
         const next = prev
             .then(async () => {
+                pendingDeviceSync.delete(deviceId);
                 if (patientNsp.sockets.size === 0 || !dbManager.getStatus().connected) return;
                 const activeDocs = await deliveryService.findActiveDeliveriesForDevice(deviceId);
                 for (const doc of activeDocs) {
@@ -164,6 +172,7 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
                 }
             })
             .catch((err) => {
+                pendingDeviceSync.delete(deviceId);
                 log.warn('Patient delivery tracking broadcast failed', { deviceId, error: err.message });
             });
         deviceQueues.set(deviceId, next);

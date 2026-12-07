@@ -78,6 +78,7 @@ function createDatabaseManager(config) {
             },
             { versionKey: false, collection: 'telemetry_samples' }
         );
+        sampleSchema.index({ deviceId: 1, recordedAt: -1 });
         TelemetrySampleModel = mongoose.model('TelemetrySample', sampleSchema);
         return TelemetrySampleModel;
     }

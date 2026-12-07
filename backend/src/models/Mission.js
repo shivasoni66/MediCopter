@@ -46,6 +46,9 @@ const missionSchema = new mongoose.Schema(
     }
 );
 
+missionSchema.index({ deviceId: 1, createdAt: -1 });
+missionSchema.index({ createdAt: -1 });
+
 missionSchema.methods.toApiJson = function toApiJson() {
     return {
         id: this.missionId,

@@ -657,6 +657,17 @@
         'medreq.action.confirmBtn': 'Confirm Update',
         'medreq.empty': 'No medicine requests have been submitted yet.',
         'medreq.noFilterResults': 'No medicine requests match the current filters.',
+        'medreq.action.success': 'Request status updated.',
+        'medreq.action.rejectReasonRequired': 'Please provide a rejection reason before submitting.',
+        'medreq.authRequiredShort': 'Auth Required',
+        'medreq.lastUpdated': 'Last synced {{time}}',
+        'medreq.notLoadedYet': 'Not synced yet',
+        'medreq.paginationInfo': 'Page {{page}} of {{totalPages}} · {{total}} total requests',
+        'medreq.noneProvided': 'None provided',
+        'medreq.noTimeline': 'No status events recorded yet.',
+        'medreq.terminalStateNotice': 'This request is in a terminal state ({{status}}); further status transitions are disabled.',
+        'medreq.confirmApproveNote': 'Please confirm approving this request (patient will be notified immediately).',
+        'medreq.confirmPrompt': 'Confirm transitioning this medicine request to {{status}}?',
 
         // Mission Control Workspace Tabs
         'mc.tab.operations': 'Operations',
@@ -664,11 +675,12 @@
 
         // Live Video Page
         'cam.title': 'Live Video',
-        'cam.subtitle': 'Standalone ESP32-CAM remote video stream over secure backend camera relay (separate from Pixhawk telemetry)',
+        'cam.subtitle': 'Real-time visual monitoring from your MEDICOPTER camera.',
         'cam.selectLabel': 'Camera / Aircraft',
         'cam.sourceLabel': 'Source',
         'cam.source.wss': 'Backend WSS Relay',
         'cam.source.local': 'Local Camera (mDNS)',
+        'cam.detecting': 'Detecting...',
         'cam.desc.localConnecting': 'Connecting directly to local camera stream ({{url}})...',
         'cam.desc.localMixedContent': 'Browser blocked direct HTTP mDNS stream on an HTTPS page. Open the dashboard locally over HTTP or switch Source to Backend WSS Relay.',
         'cam.desc.localUnreachable': 'Unable to resolve local camera hostname or reach the stream ({{url}}). Verify same 2.4 GHz Wi-Fi/hotspot and mDNS support.',
@@ -679,13 +691,17 @@
         'cam.exitFullscreen': 'Exit Fullscreen',
         'cam.authRequired': 'Operator sign-in is required before viewing drone camera feeds.',
         'cam.state.connecting': 'Connecting to camera stream...',
+        'cam.state.connectingShort': 'Connecting',
         'cam.state.ready': 'Camera Online / Ready',
         'cam.state.starting': 'Starting Video',
         'cam.state.error': 'Camera Stream Error',
+        'cam.state.errorShort': 'Error',
         'cam.state.disconnected': 'Camera Disconnected',
         'cam.state.live': 'LIVE',
         'cam.state.stale': 'Video Stale — Fresh Frames Delayed',
+        'cam.state.staleShort': 'Stale',
         'cam.state.offline': 'Camera Offline',
+        'cam.state.offlineShort': 'Offline',
         'cam.state.unconfigured': 'No Camera Configured',
         'cam.desc.connecting': 'Establishing authenticated camera subscription with backend relay...',
         'cam.desc.ready': 'ESP32-CAM is connected and authenticated. Waiting for active viewer demand.',
@@ -695,11 +711,12 @@
         'cam.desc.offline': 'No active ESP32-CAM connection on /camera. Last stale frames are hidden for safety.',
         'cam.desc.unconfigured': 'No camera credentials or registered camera IDs are active on the backend (CAMERA_TOKEN / ALLOWED_CAMERA_IDS).',
         'cam.meta.device': 'Camera / Device ID',
+        'cam.meta.localHost': 'Camera URL',
         'cam.meta.status': 'Connection State',
         'cam.meta.lastFrame': 'Last Frame',
         'cam.meta.resFps': 'Resolution & Rate',
-        'cam.testFrameBadge': 'TEST FRAME (SIMULATED)',
-        'cam.transportNote': 'Camera video streams over an independent authenticated channel (/camera WSS → operator Socket.IO). Frames are not persisted and no audio or flight commands are enabled.'
+        'cam.meta.resFormat': 'Resolution & Format',
+        'cam.testFrameBadge': 'TEST FRAME (SIMULATED)'
     };
 
     const hi = {
@@ -1349,6 +1366,17 @@
         'medreq.action.confirmBtn': 'अपडेट की पुष्टि करें',
         'medreq.empty': 'अभी तक कोई दवा अनुरोध सबमिट नहीं हुआ है।',
         'medreq.noFilterResults': 'वर्तमान फ़िल्टर से कोई दवा अनुरोध मेल नहीं खाता।',
+        'medreq.action.success': 'अनुरोध स्थिति अपडेट हो गई।',
+        'medreq.action.rejectReasonRequired': 'अस्वीकृत करने से पहले कारण लिखें।',
+        'medreq.authRequiredShort': 'प्रमाणीकरण आवश्यक',
+        'medreq.lastUpdated': 'अंतिम सिंक {{time}}',
+        'medreq.notLoadedYet': 'अभी सिंक नहीं हुआ',
+        'medreq.paginationInfo': 'पृष्ठ {{page}} / {{totalPages}} · कुल {{total}} अनुरोध',
+        'medreq.noneProvided': 'कोई नहीं दिया गया',
+        'medreq.noTimeline': 'अभी तक कोई स्थिति घटना दर्ज नहीं है।',
+        'medreq.terminalStateNotice': 'यह अनुरोध अंतिम स्थिति ({{status}}) में है; आगे कोई परिवर्तन उपलब्ध नहीं है।',
+        'medreq.confirmApproveNote': 'कृपया इस अनुरोध को स्वीकृत करने की पुष्टि करें (मरीज़ को तुरंत सूचना मिलेगी)।',
+        'medreq.confirmPrompt': 'क्या आप इस दवा अनुरोध की स्थिति {{status}} में बदलना चाहते हैं?',
 
         // Mission Control Workspace Tabs
         'mc.tab.operations': 'ऑपरेशंस',
@@ -1356,11 +1384,12 @@
 
         // Live Video Page
         'cam.title': 'लाइव वीडियो',
-        'cam.subtitle': 'सुरक्षित बैकएंड रिले के माध्यम से स्वतंत्र ESP32-CAM वीडियो स्ट्रीम (Pixhawk टेलीमेट्री से पृथक)',
+        'cam.subtitle': 'आपके MEDICOPTER कैमरे से रीयल-टाइम विज़ुअल निगरानी।',
         'cam.selectLabel': 'कैमरा / विमान',
         'cam.sourceLabel': 'स्रोत',
         'cam.source.wss': 'बैकएंड WSS रिले',
         'cam.source.local': 'स्थानीय कैमरा (mDNS)',
+        'cam.detecting': 'पता लगाया जा रहा है...',
         'cam.desc.localConnecting': 'सीधे स्थानीय कैमरा स्ट्रीम ({{url}}) से कनेक्ट हो रहा है...',
         'cam.desc.localMixedContent': 'ब्राउज़र ने HTTPS पृष्ठ पर प्रत्यक्ष HTTP mDNS स्ट्रीम को रोका है। स्थानीय HTTP पर खोलें या बैकएंड WSS रिले चुनें।',
         'cam.desc.localUnreachable': 'स्थानीय कैमरा होस्टनेम हल नहीं हो सका या स्ट्रीम ({{url}}) उपलब्ध नहीं है। समान 2.4 GHz Wi-Fi और mDNS जांचें।',
@@ -1371,13 +1400,17 @@
         'cam.exitFullscreen': 'पूर्ण स्क्रीन बंद करें',
         'cam.authRequired': 'ड्रोन कैमरा फ़ीड देखने के लिए ऑपरेटर साइन इन आवश्यक है।',
         'cam.state.connecting': 'कैमरा स्ट्रीम से कनेक्ट हो रहा है...',
+        'cam.state.connectingShort': 'कनेक्ट हो रहा है',
         'cam.state.ready': 'कैमरा ऑनलाइन / तैयार',
         'cam.state.starting': 'वीडियो शुरू हो रहा है',
         'cam.state.error': 'कैमरा स्ट्रीम त्रुटि',
+        'cam.state.errorShort': 'त्रुटि',
         'cam.state.disconnected': 'कैमरा डिस्कनेक्ट',
         'cam.state.live': 'लाइव',
         'cam.state.stale': 'वीडियो पुराना — नए फ़्रेम में देरी',
+        'cam.state.staleShort': 'पुराना',
         'cam.state.offline': 'कैमरा ऑफ़लाइन',
+        'cam.state.offlineShort': 'ऑफ़लाइन',
         'cam.state.unconfigured': 'कोई कैमरा कॉन्फ़िगर नहीं',
         'cam.desc.connecting': 'बैकएंड रिले के साथ प्रमाणित कैमरा सदस्यता स्थापित की जा रही है...',
         'cam.desc.ready': 'ESP32-CAM प्रमाणित और तैयार है। दर्शक मांग की प्रतीक्षा कर रहा है।',
@@ -1387,11 +1420,12 @@
         'cam.desc.offline': '/camera पर कोई सक्रिय ESP32-CAM कनेक्शन नहीं है। सुरक्षा हेतु पुराने फ़्रेम छिपा दिए गए हैं।',
         'cam.desc.unconfigured': 'बैकएंड पर कोई कैमरा क्रेडेंशियल या पंजीकृत कैमरा ID सक्रिय नहीं है (CAMERA_TOKEN / ALLOWED_CAMERA_IDS)।',
         'cam.meta.device': 'कैमरा / डिवाइस ID',
+        'cam.meta.localHost': 'कैमरा URL',
         'cam.meta.status': 'कनेक्शन स्थिति',
         'cam.meta.lastFrame': 'अंतिम फ़्रेम',
         'cam.meta.resFps': 'रिज़ॉल्यूशन व दर',
-        'cam.testFrameBadge': 'परीक्षण फ़्रेम (सिमुलेटेड)',
-        'cam.transportNote': 'कैमरा वीडियो एक स्वतंत्र प्रमाणित चैनल (/camera WSS → ऑपरेटर Socket.IO) पर स्ट्रीम होता है। फ़्रेम सहेजे नहीं जाते और कोई ऑडियो या उड़ान कमांड सक्षम नहीं हैं।'
+        'cam.meta.resFormat': 'रिज़ॉल्यूशन व प्रारूप',
+        'cam.testFrameBadge': 'परीक्षण फ़्रेम (सिमुलेटेड)'
     };
 
     const DICTIONARIES = { en, hi };

@@ -184,6 +184,7 @@ function createFakeFirebaseAuth() {
         assert.strictEqual(appInstance.dbManager.getStatus().connected, true);
 
         // Pre-create multiple unlinked patients (verifies partial unique index allows multiple firebaseUid: null)
+        await Patient.init();
         await Patient.deleteMany({});
         await Patient.create([
             {

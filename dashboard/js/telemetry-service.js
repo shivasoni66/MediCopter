@@ -1422,7 +1422,10 @@
             const idx = this.cameras.findIndex((c) => c.deviceId === cam.deviceId);
             if (idx >= 0) this.cameras[idx] = { ...cam };
             else this.cameras.push({ ...cam });
-            if (cam.deviceId === this.selectedCameraId && cam.state !== 'live') {
+            if (cam.deviceId === this.selectedCameraId && (cam.state === 'ready' || cam.state === 'starting' || cam.state === 'connecting' || cam.state === 'live')) {
+                this.cameraError = null;
+            }
+            if (this.cameraSourceMode === 'wss' && cam.deviceId === this.selectedCameraId && cam.state !== 'live') {
                 this._lastCameraFrameMeta = null;
                 this._emitCameraFrame(null);
             }
@@ -1540,7 +1543,7 @@
             this.cameraError = null;
             this._lastCameraFrameMeta = null;
             this._emitCameraFrame(null);
-            if (this.cameraViewerActive && prevSubscribed !== cleanId) {
+            if (this.cameraSourceMode === 'wss' && this.cameraViewerActive && prevSubscribed !== cleanId) {
                 this.cameraSubscribedId = null;
                 this.subscribeCamera(cleanId);
             } else {
@@ -1550,6 +1553,10 @@
 
         async reconnectCameraStream() {
             this.cameraError = null;
+            if (this.cameraSourceMode !== 'wss') {
+                this._emit();
+                return;
+            }
             if (this.cameraSubscribedId && this.socket && this.socket.connected) {
                 try {
                     this.socket.emit('camera:unsubscribe', { deviceId: this.cameraSubscribedId });
@@ -2200,7 +2207,7 @@
                                 this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
                                 this._emit();
                             }
-                        }).catch(() => {});
+                        }).catch(() => { });
                     }
                     this._emit();
                 });
@@ -2216,12 +2223,13 @@
                 });
 
                 sock.on('camera:error', (payload) => {
+                    if (this.cameraSourceMode !== 'wss') return;
                     this.cameraError = payload && payload.error ? payload.error : 'Camera stream unavailable.';
                     this._emit();
                 });
 
                 sock.on('camera:frame', (payload) => {
-                    if (!this.cameraViewerActive || !payload || payload.deviceId !== this.selectedCameraId) {
+                    if (this.cameraSourceMode !== 'wss' || !this.cameraViewerActive || !payload || payload.deviceId !== this.selectedCameraId) {
                         return;
                     }
                     this.cameraError = null;
@@ -3521,8 +3529,8 @@
                     viewerActive: this.cameraViewerActive,
                     cameras: this.cameras.map((c) => ({ ...c })),
                     activeCamera: this.cameras.find((c) => c.deviceId === this.selectedCameraId) || null,
-                    frameMeta: this._lastCameraFrameMeta ? { ...this._lastCameraFrameMeta } : null,
-                    error: this.cameraError
+                    frameMeta: this.cameraSourceMode === 'wss' && this._lastCameraFrameMeta ? { ...this._lastCameraFrameMeta } : null,
+                    error: this.cameraSourceMode === 'wss' ? this.cameraError : null
                 },
                 hardwareComponents: this._buildHardwareComponents(nowMs, isStale, isGpsStale, gpsQuality, {
                     effectiveVoltageStatus,

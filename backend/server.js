@@ -140,6 +140,14 @@ function createBackendApp(configOverrides = {}, deps = {}) {
     const operatorMedicineRequestController = createOperatorMedicineRequestController({ medicineRequestService });
     const cameraController = createCameraController({ cameraService });
 
+    const operatorAuthLimiter = rateLimit({
+        windowMs: config.rateLimitWindowMs,
+        max: Math.min(config.rateLimitMax, 60),
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { ok: false, error: 'Too many operator sign-in attempts; slow down.', code: 'RATE_LIMITED' }
+    });
+
     const patientAuthLimiter = rateLimit({
         windowMs: config.rateLimitWindowMs,
         max: Math.min(config.rateLimitMax, 60),
@@ -172,6 +180,7 @@ function createBackendApp(configOverrides = {}, deps = {}) {
     });
 
     app.use('/', createHealthRoutes({ dbManager, telemetryService }));
+    app.use('/api/auth/login', operatorAuthLimiter);
     app.use('/api/auth', createAuthRoutes({ config }));
     app.use('/api/patient/auth', patientAuthLimiter, createPatientAuthRoutes({ patientAuthController, requirePatientAuth }));
     app.use('/api/patient/deliveries', createPatientDeliveriesRoutes({ patientDeliveryController, requireDb, requirePatientAuth }));

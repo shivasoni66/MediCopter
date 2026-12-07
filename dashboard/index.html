@@ -46,7 +46,7 @@
             color: #E6EDF3;
         }
     </style>
-    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261206-5" />
+    <link rel="stylesheet" href="./assets/css/dashboard.css?v=20261207-1" />
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <script>
         tailwind.config = {
@@ -1268,107 +1268,94 @@
             </section>
 
             <!-- PAGE 4C: STANDALONE LIVE VIDEO (Independent top-level route outside Mission Control) -->
-            <section id="page-live-video" class="page-section hidden flex flex-col gap-6">
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <div>
+            <section id="page-live-video" class="page-section hidden flex flex-col gap-4 sm:gap-5">
+                <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+                    <div class="min-w-0">
                         <h1 data-i18n="cam.title"
-                            class="text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Live Video</h1>
-                        <p data-i18n="cam.subtitle" class="text-[12px] text-[#64748B] mt-1">Standalone ESP32-CAM remote
-                            video stream over secure backend camera relay (separate from Pixhawk telemetry)</p>
+                            class="text-[22px] sm:text-[24px] font-semibold text-[#1E293B] tracking-tight leading-tight">Live Video</h1>
+                        <p id="cam-subtitle" data-i18n="cam.subtitle" class="text-[13px] text-[#64748B] mt-0.5 leading-snug">Real-time visual monitoring from your MEDICOPTER camera.</p>
                     </div>
-                    <div class="flex items-center gap-2 flex-wrap">
+                    <div id="cam-toolbar" class="flex flex-wrap items-center gap-2 shrink-0">
                         <div class="inline-flex items-center gap-2">
                             <label for="cam-source-mode" data-i18n="cam.sourceLabel"
-                                class="text-[12px] font-medium text-[#64748B]">Source</label>
+                                class="text-[12px] font-medium text-[#64748B] whitespace-nowrap">Source</label>
                             <select id="cam-source-mode"
-                                class="h-9 pl-2.5 pr-8 rounded-[8px] border border-[#E2E8F0] bg-white text-[#1E293B] text-[13px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
+                                class="h-9 pl-2.5 pr-8 rounded-[8px] border border-[#CBD5E1] bg-white text-[#1E293B] text-[13px] font-medium focus:border-[#2563EB] focus:ring-[#2563EB]/20">
                                 <option value="wss" data-i18n="cam.source.wss">Backend WSS Relay</option>
                                 <option value="local_http" data-i18n="cam.source.local">Local Camera (mDNS)</option>
                             </select>
                         </div>
-                        <div class="inline-flex items-center gap-2">
+                        <div id="cam-select-wrap" class="inline-flex items-center gap-2">
                             <label for="cam-select" data-i18n="cam.selectLabel"
-                                class="text-[12px] font-medium text-[#64748B]">Camera / Aircraft</label>
+                                class="text-[12px] font-medium text-[#64748B] whitespace-nowrap">Camera / Aircraft</label>
                             <select id="cam-select"
-                                class="h-9 px-2.5 rounded-[8px] border border-[#E2E8F0] bg-white text-[#1E293B] text-[13px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20">
+                                class="h-9 pl-2.5 pr-8 rounded-[8px] border border-[#CBD5E1] bg-white text-[#1E293B] text-[13px] font-mono focus:border-[#2563EB] focus:ring-[#2563EB]/20 disabled:opacity-50 disabled:cursor-not-allowed">
                                 <option value="MEDICOPTER-01">MEDICOPTER-01</option>
                             </select>
                         </div>
                         <button id="btn-cam-reconnect" type="button"
-                            class="h-9 px-3 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#1E293B] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors">
-                            <span class="material-symbols-outlined text-[17px]">refresh</span>
+                            class="h-9 px-3 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] text-[#1E293B] text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors">
+                            <span class="material-symbols-outlined text-[16px]">refresh</span>
                             <span data-i18n="cam.reconnect">Reconnect Stream</span>
                         </button>
                         <button id="btn-cam-fullscreen" type="button"
-                            class="h-9 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] text-[#2563EB] text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors">
-                            <span id="cam-fullscreen-icon" class="material-symbols-outlined text-[17px]">fullscreen</span>
+                            class="h-9 px-3 rounded-[8px] bg-[#2563EB]/10 hover:bg-[#2563EB]/15 border border-[#2563EB]/30 text-[#2563EB] text-[13px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors">
+                            <span id="cam-fullscreen-icon" class="material-symbols-outlined text-[16px]">fullscreen</span>
                             <span id="cam-fullscreen-label" data-i18n="cam.fullscreen">Fullscreen</span>
                         </button>
                     </div>
                 </div>
 
-                <!-- Transport Separation Notice -->
-                <div
-                    class="bg-[#EFF6FF] border border-[#BFDBFE] rounded-[8px] px-4 py-2.5 flex items-start gap-2.5 text-[12.5px] text-[#1E293B]">
-                    <span class="material-symbols-outlined text-[18px] text-[#2563EB] shrink-0 mt-0.5">videocam</span>
-                    <span data-i18n="cam.transportNote">Camera video streams over an independent authenticated channel
-                        (/camera WSS → operator Socket.IO). Frames are not persisted and no audio or flight commands are
-                        enabled.</span>
-                </div>
-
                 <!-- Video Stage -->
                 <div id="cam-viewer-stage"
-                    class="relative w-full aspect-video max-h-[70vh] rounded-[10px] border border-[#E2E8F0] bg-[#0D1117] overflow-hidden flex items-center justify-center">
+                    class="relative w-full aspect-video max-h-[58vh] min-h-[260px] rounded-[10px] border border-[#CBD5E1] bg-[#0D1117] overflow-hidden flex items-center justify-center">
                     <img id="cam-video-img" alt="MEDICOPTER camera feed"
                         class="hidden w-full h-full object-contain select-none" draggable="false" />
 
-                    <!-- Top-Left Live / Status + Simulated Frame Badge -->
-                    <!-- Top Stream HUD Bar (wraps cleanly without overlap on compact screens) -->
+                    <!-- Top Stream HUD Bar (compact overlays avoiding video obstruction) -->
                     <div class="absolute top-2.5 inset-x-2.5 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
                         <div class="flex flex-wrap items-center gap-1.5">
                             <span id="cam-live-pill"
-                                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#161B22]/90 border border-[#30363D] text-[#E6EDF3] text-[12px] font-semibold">
+                                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#0D1117]/85 border border-[#30363D] text-[#E6EDF3] text-[12px] font-semibold leading-none">
                                 <span id="cam-live-dot" class="w-2 h-2 rounded-full bg-[#64748B]"></span>
                                 <span id="cam-live-text">Camera Offline</span>
                             </span>
                             <span id="cam-test-badge"
-                                class="hidden px-2 py-1 rounded-[6px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] font-semibold">
+                                class="hidden px-2 py-1 rounded-[6px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11px] font-semibold leading-none">
                                 TEST FRAME (SIMULATED)
                             </span>
                         </div>
                         <span id="cam-meta-hud"
-                            class="px-2.5 py-1 rounded-[6px] bg-[#161B22]/90 border border-[#30363D] text-[#C9D1D9] text-[11.5px] sm:text-[12px] font-mono tabular-nums">MEDICOPTER-01 · -- · 0.0 fps</span>
+                            class="px-2.5 py-1 rounded-[6px] bg-[#0D1117]/85 border border-[#30363D] text-[#C9D1D9] text-[11.5px] font-mono tabular-nums leading-none max-w-full truncate">MEDICOPTER-01 · -- · 0.0 fps</span>
                     </div>
 
                     <!-- Non-Live Center Overlay -->
                     <div id="cam-state-overlay"
                         class="absolute inset-0 z-10 flex flex-col items-center justify-center text-center px-6 py-8 bg-[#0D1117]/80">
                         <span id="cam-state-icon"
-                            class="material-symbols-outlined text-[40px] text-[#94A3B8] mb-2">videocam_off</span>
-                        <h2 id="cam-state-title" class="text-[17px] font-semibold text-white">Camera Offline</h2>
-                        <p id="cam-state-desc" class="text-[13px] text-[#A1AAB5] max-w-md mt-1 leading-relaxed">
-                            No active ESP32-CAM connection on /camera. Last stale frames are hidden for safety.
-                        </p>
+                            class="material-symbols-outlined text-[38px] text-[#94A3B8] mb-2">videocam_off</span>
+                        <h2 id="cam-state-title" class="text-[16px] sm:text-[17px] font-semibold text-[#F1F5F9]">Camera Offline</h2>
+                        <p id="cam-state-desc" class="text-[13px] text-[#A1AAB5] max-w-md mt-1 leading-relaxed"></p>
                     </div>
                 </div>
 
                 <!-- Stream Metadata Cards -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
-                        <span data-i18n="cam.meta.device" class="text-[12px] text-[#64748B] font-medium">Camera / Device ID</span>
-                        <div id="cam-info-device" class="text-[15px] font-mono font-semibold text-[#1E293B] mt-1">MEDICOPTER-01</div>
+                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
+                        <span id="cam-info-device-label" data-i18n="cam.meta.device" class="text-[12px] text-[#64748B] font-medium">Camera / Device ID</span>
+                        <div id="cam-info-device" class="text-[14px] sm:text-[15px] font-mono font-semibold text-[#1E293B] mt-1.5 truncate">MEDICOPTER-01</div>
                     </div>
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
-                        <span data-i18n="cam.meta.status" class="text-[12px] text-[#64748B] font-medium">Connection State</span>
-                        <div id="cam-info-status" class="text-[15px] font-semibold text-[#1E293B] mt-1">Offline</div>
+                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
+                        <span id="cam-info-status-label" data-i18n="cam.meta.status" class="text-[12px] text-[#64748B] font-medium">Connection State</span>
+                        <div id="cam-info-status" class="text-[14px] sm:text-[15px] font-semibold text-[#1E293B] mt-1.5 truncate">Offline</div>
                     </div>
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
-                        <span data-i18n="cam.meta.lastFrame" class="text-[12px] text-[#64748B] font-medium">Last Frame</span>
-                        <div id="cam-info-last-frame" class="text-[15px] font-mono font-semibold text-[#1E293B] mt-1 tabular-nums">N/A</div>
+                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
+                        <span id="cam-info-last-frame-label" data-i18n="cam.meta.lastFrame" class="text-[12px] text-[#64748B] font-medium">Last Frame</span>
+                        <div id="cam-info-last-frame" class="text-[14px] sm:text-[15px] font-mono font-semibold text-[#1E293B] mt-1.5 tabular-nums truncate">N/A</div>
                     </div>
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
-                        <span data-i18n="cam.meta.resFps" class="text-[12px] text-[#64748B] font-medium">Resolution &amp; Rate</span>
-                        <div id="cam-info-res-fps" class="text-[15px] font-mono font-semibold text-[#1E293B] mt-1 tabular-nums">Unavailable · 0.0 fps</div>
+                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
+                        <span id="cam-info-res-fps-label" data-i18n="cam.meta.resFps" class="text-[12px] text-[#64748B] font-medium">Resolution &amp; Rate</span>
+                        <div id="cam-info-res-fps" class="text-[14px] sm:text-[15px] font-mono font-semibold text-[#1E293B] mt-1.5 tabular-nums truncate">Unavailable · 0.0 fps</div>
                     </div>
                 </div>
             </section>
@@ -2291,22 +2278,22 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
     <script src="https://medicopter-backend.onrender.com/socket.io/socket.io.js"></script>
     <script src="./js/config.js?v=20261206-7"></script>
-    <script src="./js/telemetry-service.js?v=20261206-8"></script>
-    <script src="./js/i18n.js?v=20261206-8"></script>
+    <script src="./js/telemetry-service.js?v=20261207-1"></script>
+    <script src="./js/i18n.js?v=20261207-1"></script>
     <script src="./js/components/ui-helpers.js?v=20261203-3"></script>
-    <script src="./js/components/header-sidebar.js?v=20261206-5"></script>
+    <script src="./js/components/header-sidebar.js?v=20261207-1"></script>
     <script src="./js/components/profile-panel.js?v=20261204-1"></script>
-    <script src="./js/pages/dashboard-page.js?v=20261203-3"></script>
+    <script src="./js/pages/dashboard-page.js?v=20261207-1"></script>
     <script src="./js/pages/gps-page.js?v=20261203-3"></script>
     <script src="./js/pages/telemetry-page.js?v=20261203-3"></script>
     <script src="./js/pages/missions-page.js?v=20261206-5"></script>
     <script src="./js/pages/medicine-requests-page.js?v=20261206-4"></script>
-    <script src="./js/pages/live-video-page.js?v=20261206-9"></script>
-    <script src="./js/pages/hardware-page.js?v=20261203-3"></script>
+    <script src="./js/pages/live-video-page.js?v=20261207-1"></script>
+    <script src="./js/pages/hardware-page.js?v=20261207-1"></script>
     <script src="./js/pages/history-page.js?v=20261203-3"></script>
     <script src="./js/pages/alerts-page.js?v=20261203-3"></script>
     <script src="./js/pages/settings-page.js?v=20261203-3"></script>
-    <script src="./js/app.js?v=20261206-7"></script>
+    <script src="./js/app.js?v=20261207-1"></script>
     <script>
         window.addEventListener('DOMContentLoaded', function () {
             window.MedicopterApp.init();

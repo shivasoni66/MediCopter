@@ -38,3 +38,11 @@ Configured in `bridge_config.h` (`PIXHAWK_UART_BAUD = 57600`, `USB_DEBUG_BAUD = 
 - `SR2_POSITION = 4` (`GLOBAL_POSITION_INT`)
 - `SR2_EXT_STAT = 2` (`GPS_RAW_INT`)
 - `SR2_RC_CHAN = 2` (`RC_CHANNELS`)
+
+## Board B: AI Thinker ESP32-CAM (`firmware/esp32_cam_stream/`)
+
+Completely independent from Pixhawk / Board A (Wi-Fi 2.4 GHz + `5V >= 1A` power only; no UART wire to Pixhawk or DevKit). Pin map (`CAMERA_MODEL_AI_THINKER`):
+
+- `PWDN=32`, `RESET=-1`, `XCLK=0`, `SIOD=26`, `SIOC=27`
+- `Y9/D7=35`, `Y8/D6=34`, `Y7/D5=39`, `Y6/D4=36`, `Y5/D3=21`, `Y4/D2=19`, `Y3/D1=18`, `Y2/D0=5`
+- `VSYNC=25`, `HREF=23`, `PCLK=22`, `FLASH=4`

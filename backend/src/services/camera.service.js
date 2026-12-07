@@ -384,6 +384,16 @@ function createCameraService({ config, emitter }) {
         const nowMs = Date.now();
         rec.lastHeartbeatAt = nowMs;
 
+        if (!rec.streamDesired) {
+            rec.dropCount += 1;
+            return {
+                ok: true,
+                dropped: true,
+                code: 'NO_ACTIVE_VIEWERS',
+                reason: 'Ignored camera frame while zero viewers are subscribed.'
+            };
+        }
+
         if (rec.lastAcceptedFrameMs && nowMs - rec.lastAcceptedFrameMs < minFrameIntervalMs) {
             rec.dropCount += 1;
             return {
@@ -473,7 +483,7 @@ function createCameraService({ config, emitter }) {
             rec.latestFrame = null;
             rec.latestMeta = null;
             rec.recentFrameTimesMs = [];
-            if (rec.connected) {
+            if (rec.connected && rec.state !== 'error') {
                 rec.state = rec.cameraReady ? 'ready' : 'connecting';
             }
             emitStatus(rec, nowMs);

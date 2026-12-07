@@ -62,7 +62,9 @@ backend/
 - `GET /api/flights`, `GET /api/flights/:id` (operator auth required)
 - `GET /api/alerts`, `PATCH /api/alerts/:id/read` (operator auth required)
 - **Device WebSocket**: `WSS /device` (authenticated via `x-device-token` or `Authorization: Bearer <DEVICE_TOKEN>`, plus `x-device-id`)
-- **Dashboard Socket.IO**: `/socket.io` (`device:status`, `telemetry:update`, `telemetry:stale`, `mission:update`, `flight:completed`, `alert:new`, `alert:resolved`; enforces operator auth when configured)
+- **Camera WebSocket**: `WSS /camera` (authenticated via `x-camera-token` or `Authorization: Bearer <CAMERA_TOKEN>`, plus `x-camera-id`; on-demand JPEG relay via `GET /api/cameras`, `GET /api/cameras/:deviceId/status`)
+- **Dashboard Socket.IO**: `/socket.io` (`device:status`, `telemetry:update`, `telemetry:stale`, `mission:update`, `flight:completed`, `alert:new`, `alert:resolved`, `medicine-request:updated`, `camera:list`, `camera:status`, `camera:frame`, `camera:error`; enforces operator auth)
+- **Patient Auth & Delivery / Request APIs**: Firebase Admin ID token verification (`/api/patient/auth/*`), patient medicine requests (`/api/patient/medicine-requests/*`), patient live delivery tracking (`/api/patient/deliveries/*`, Socket.IO `/patient`), and operator dispatch/review (`/api/deliveries/*`, `/api/medicine-requests/*`)
 
 ## Environment Variables
 
@@ -111,4 +113,4 @@ npm test
 - **Build Command**: `npm ci`
 - **Start Command**: `npm start`
 - **Health Check Path**: `/health`
-- Set `NODE_ENV=production`, `MONGODB_URI`, `DEVICE_TOKEN`, `DEVICE_ID`, and `ALLOWED_ORIGINS` in Render Environment Variables.
+- Set `NODE_ENV=production`, `MONGODB_URI`, `DEVICE_TOKEN`, `OPERATOR_TOKEN`, `OPERATOR_SESSION_SECRET`, `DEVICE_ID`, `ALLOWED_DEVICE_IDS`, `ALLOWED_ORIGINS`, `CAMERA_TOKEN`, `ALLOWED_CAMERA_IDS`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` in Render Environment Variables.

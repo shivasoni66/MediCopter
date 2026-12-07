@@ -104,7 +104,14 @@ function validateCreateRequestPayload(rawBody) {
     }
 
     const rawQty = rawBody.quantity;
-    if (typeof rawQty === 'boolean' || rawQty === null || rawQty === undefined || rawQty === '') {
+    if (
+        typeof rawQty === 'boolean' ||
+        rawQty === null ||
+        rawQty === undefined ||
+        Array.isArray(rawQty) ||
+        (typeof rawQty === 'object') ||
+        rawQty === ''
+    ) {
         return { ok: false, statusCode: 400, code: 'VALIDATION_ERROR', error: 'quantity is required.' };
     }
     const quantity = typeof rawQty === 'number' ? rawQty : Number(String(rawQty).trim());

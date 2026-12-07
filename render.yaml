@@ -12,6 +12,8 @@ services:
         value: production
       - key: DEVICE_ID
         value: MEDICOPTER-01
+      - key: ALLOWED_DEVICE_IDS
+        value: MEDICOPTER-01
       - key: DB_CONNECT_TIMEOUT_MS
         value: 15000
       - key: DB_RECONNECT_INTERVAL_MS
@@ -28,3 +30,23 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: CAMERA_TOKEN
+        sync: false
+      - key: ALLOWED_CAMERA_IDS
+        value: MEDICOPTER-01
+      - key: CAMERA_MAX_FRAME_BYTES
+        value: 65536
+      - key: CAMERA_MAX_FPS
+        value: 5
+      - key: CAMERA_STALE_THRESHOLD_MS
+        value: 6000
+      - key: CAMERA_HEARTBEAT_TIMEOUT_MS
+        value: 20000
+      - key: CAMERA_MAX_VIEWERS
+        value: 4

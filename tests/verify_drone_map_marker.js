@@ -101,15 +101,17 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
 
     // 3. Index cache-buster & JS syntax check
     const html = readRepoFile('dashboard/index.html');
-    assert.ok(html.includes('./assets/css/dashboard.css?v=20261203-4'), 'dashboard.css version query updated');
-    assert.ok(html.includes('./js/app.js?v=20261203-4'), 'app.js version query updated');
+    const cssMatch = html.match(/\.\/assets\/css\/dashboard\.css\?v=([0-9a-zA-Z-]+)/);
+    const appMatch = html.match(/\.\/js\/app\.js\?v=([0-9a-zA-Z-]+)/);
+    assert.ok(cssMatch, 'dashboard.css version query present');
+    assert.ok(appMatch, 'app.js version query present');
     new Function(readRepoFile('dashboard/js/app.js'));
 
     // 4. Full MedicopterApp + Leaflet L integration test
     const htmlIds = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
     const elems = {};
     for (const id of htmlIds) elems[id] = makeFakeElement(id);
-    const navItems = ['dashboard', 'gps', 'telemetry', 'missions', 'hardware', 'history', 'alerts', 'settings'].map((r) => {
+    const navItems = ['dashboard', 'gps', 'telemetry', 'missions', 'live-video', 'hardware', 'history', 'alerts', 'settings'].map((r) => {
         const el = makeFakeElement('', 'button');
         el.dataset.route = r;
         el.querySelector = () => makeFakeElement('', 'span');
@@ -463,7 +465,7 @@ function makeFakeElement(id = '', tagName = 'div', listenersMap = null) {
     await new Promise((resolve) => staticServer.listen(0, '127.0.0.1', resolve));
     try {
         const port = staticServer.address().port;
-        for (const p of ['/index.html', '/assets/css/dashboard.css?v=20261203-4', '/js/app.js?v=20261203-4', '/assets/images/aeron-actual-quadcopter-map-marker.png']) {
+        for (const p of ['/index.html', `/assets/css/dashboard.css?v=${cssMatch[1]}`, `/js/app.js?v=${appMatch[1]}`, '/assets/images/aeron-actual-quadcopter-map-marker.png']) {
             const fetched = await new Promise((resolve, reject) => {
                 http.get(`http://127.0.0.1:${port}${p}`, (r) => {
                     const chunks = [];

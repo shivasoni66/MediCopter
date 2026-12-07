@@ -110,13 +110,22 @@ function verifyOperatorCredential(credential, config) {
         };
     }
 
-    // Explicitly forbid reusing ESP32 hardware DEVICE_TOKEN as an operator API credential
+    // Explicitly forbid reusing ESP32 hardware DEVICE_TOKEN or CAMERA_TOKEN as an operator API credential
     if (config.deviceToken && timingSafeTokenMatch(config.deviceToken, credential)) {
         return {
             ok: false,
             statusCode: 401,
             code: 'DEVICE_TOKEN_FORBIDDEN',
             error: 'Unauthorized: hardware DEVICE_TOKEN cannot be used for operator access.'
+        };
+    }
+
+    if (config.cameraToken && timingSafeTokenMatch(config.cameraToken, credential)) {
+        return {
+            ok: false,
+            statusCode: 401,
+            code: 'CAMERA_TOKEN_FORBIDDEN',
+            error: 'Unauthorized: hardware CAMERA_TOKEN cannot be used for operator access.'
         };
     }
 

@@ -13,6 +13,8 @@
         urlWithBust: '',
         timeoutId: null,
         reconnectDelayId: null,
+        startDelayId: null,
+        lastClosedAtMs: 0,
         lastFrameAtMs: null,
         width: null,
         height: null,
@@ -29,9 +31,14 @@
             clearTimeout(localStream.reconnectDelayId);
             localStream.reconnectDelayId = null;
         }
+        if (localStream.startDelayId) {
+            clearTimeout(localStream.startDelayId);
+            localStream.startDelayId = null;
+        }
     }
 
     function teardownLocalStream() {
+        localStream.seq += 1;
         clearLocalStreamTimer();
         localStream.active = false;
         localStream.state = 'idle';
@@ -46,8 +53,13 @@
     function revokeCurrentObjectUrl() {
         const img = document.getElementById('cam-video-img');
         if (img && img.getAttribute('src')) {
+            const prevSrc = img.getAttribute('src') || '';
+            if (/^https?:/i.test(prevSrc)) {
+                localStream.lastClosedAtMs = Date.now();
+            }
             img.onload = null;
             img.onerror = null;
+            img.src = '';
             img.removeAttribute('src');
         }
         if (currentObjectUrl && typeof global.URL !== 'undefined' && typeof global.URL.revokeObjectURL === 'function') {
@@ -68,6 +80,13 @@
     }
 
     function handleIncomingCameraFrame(framePayload) {
+        const sourceEl = document.getElementById('cam-source-mode');
+        if (sourceEl && sourceEl.value === 'local_http') {
+            return;
+        }
+        if (localStream.active) {
+            return;
+        }
         const img = document.getElementById('cam-video-img');
         const testBadge = document.getElementById('cam-test-badge');
         if (!framePayload || !framePayload.frame) {
@@ -198,6 +217,16 @@
             return;
         }
 
+        const pageProto = global.location && global.location.protocol ? String(global.location.protocol).toLowerCase() : '';
+        if (pageProto === 'https:' && /^http:\/\//i.test(baseUrl)) {
+            teardownLocalStream();
+            revokeCurrentObjectUrl();
+            localStream.state = 'error';
+            localStream.errorMsg = buildLocalUnreachableMessage(baseUrl, tr);
+            renderLiveVideoPage(snap);
+            return;
+        }
+
         const img = document.getElementById('cam-video-img');
         if (!img) return;
 
@@ -235,6 +264,7 @@
             clearLocalStreamTimer();
             revokeCurrentObjectUrl();
             img.classList.add('hidden');
+            localStream.lastFrameAtMs = null;
             if (localStream.hadConnectedFrame) {
                 localStream.state = 'disconnected';
                 localStream.errorMsg = tr(
@@ -252,13 +282,24 @@
             if (!localStream.active || localStream.seq !== seq || localStream.state === 'live') return;
             revokeCurrentObjectUrl();
             img.classList.add('hidden');
+            localStream.lastFrameAtMs = null;
             localStream.state = 'error';
             localStream.errorMsg = buildLocalUnreachableMessage(baseUrl, tr);
             renderLiveVideoPage(snap);
         }, 8000);
 
         img.classList.add('hidden');
-        img.src = localStream.urlWithBust;
+        const elapsedSinceClose = localStream.lastClosedAtMs ? Date.now() - localStream.lastClosedAtMs : 9999;
+        const waitMs = elapsedSinceClose < 240 ? 240 - elapsedSinceClose : 0;
+        if (waitMs > 0) {
+            localStream.startDelayId = setTimeout(() => {
+                localStream.startDelayId = null;
+                if (!localStream.active || localStream.seq !== seq) return;
+                img.src = localStream.urlWithBust;
+            }, waitMs);
+        } else {
+            img.src = localStream.urlWithBust;
+        }
         renderLiveVideoPage(snap);
     }
 
@@ -309,6 +350,7 @@
         const uiState = resolveUiState(snap);
 
         const selectEl = document.getElementById('cam-select');
+        const selectWrap = document.getElementById('cam-select-wrap');
         if (selectEl) {
             const list = cam.cameras && cam.cameras.length ? cam.cameras : [{ deviceId: cam.selectedCameraId || 'MEDICOPTER-01' }];
             const desiredOptions = list.map((c) => c.deviceId);
@@ -326,6 +368,9 @@
                 selectEl.value = cam.selectedCameraId;
             }
             selectEl.disabled = isLocalMode || !cam.configured || !snap.operatorAuthenticated;
+        }
+        if (selectWrap) {
+            selectWrap.classList.toggle('opacity-60', isLocalMode);
         }
 
         const reconnectBtn = document.getElementById('btn-cam-reconnect');
@@ -364,12 +409,14 @@
                 ? formatLocalTime((frameMeta && frameMeta.timestampMs) || activeCam.lastFrameAt, 'N/A')
                 : tr('common.na', 'N/A'));
         const resolutionStr = isLocalMode
-            ? (localStream.width && localStream.height ? `${localStream.width}x${localStream.height}` : tr('common.unavailable', 'Unavailable'))
+            ? (localStream.width && localStream.height
+                ? `${localStream.width}x${localStream.height}`
+                : (localStream.state === 'connecting' ? tr('cam.detecting', 'Detecting...') : tr('common.unavailable', 'Unavailable')))
             : ((frameMeta && frameMeta.resolution) || (activeCam && activeCam.resolution) || tr('common.unavailable', 'Unavailable'));
         const fpsVal = isLocalMode
-            ? (isLive ? 'MJPEG' : '0.0 fps')
+            ? 'MJPEG'
             : `${isLive ? Number((frameMeta && typeof frameMeta.fps === 'number' ? frameMeta.fps : (activeCam && activeCam.measuredFps)) || 0).toFixed(1) : '0.0'} fps`;
-        let localHostLabel = 'mDNS Local';
+        let localHostLabel = 'medicopter-cam.local:81';
         if (isLocalMode && cam.localStreamUrl) {
             try { localHostLabel = new URL(cam.localStreamUrl).host || cam.localStreamUrl; } catch (_) { localHostLabel = cam.localStreamUrl; }
         }
@@ -384,6 +431,7 @@
         const stateConfig = {
             live: {
                 dot: 'bg-[#16A34A] animate-pulse',
+                statusClass: 'text-[#16A34A]',
                 pillText: tr('cam.state.live', 'LIVE'),
                 statusLabel: tr('cam.state.live', 'LIVE'),
                 icon: 'videocam',
@@ -392,6 +440,7 @@
             },
             ready: {
                 dot: 'bg-[#16A34A]',
+                statusClass: 'text-[#16A34A]',
                 pillText: tr('cam.state.ready', 'Camera Online / Ready'),
                 statusLabel: tr('cam.state.ready', 'Camera Online / Ready'),
                 icon: 'videocam',
@@ -400,6 +449,7 @@
             },
             starting: {
                 dot: 'bg-[#2563EB] animate-pulse',
+                statusClass: 'text-[#2563EB]',
                 pillText: tr('cam.state.starting', 'Starting Video'),
                 statusLabel: tr('cam.state.starting', 'Starting Video'),
                 icon: 'sync',
@@ -408,8 +458,9 @@
             },
             connecting: {
                 dot: 'bg-[#2563EB] animate-pulse',
-                pillText: tr('cam.state.connecting', 'Connecting...'),
-                statusLabel: tr('cam.state.connecting', 'Connecting'),
+                statusClass: 'text-[#2563EB]',
+                pillText: isLocalMode ? 'CONNECTING' : tr('cam.state.connecting', 'Connecting...'),
+                statusLabel: isLocalMode ? tr('cam.state.connectingShort', 'Connecting') : tr('cam.state.connectingShort', 'Connecting'),
                 icon: 'sync',
                 title: tr('cam.state.connecting', 'Connecting to camera stream...'),
                 desc: isLocalMode
@@ -418,6 +469,7 @@
             },
             disconnected: {
                 dot: 'bg-[#DC2626]',
+                statusClass: 'text-[#DC2626]',
                 pillText: tr('cam.state.disconnected', 'Disconnected'),
                 statusLabel: tr('cam.state.disconnected', 'Disconnected'),
                 icon: 'videocam_off',
@@ -426,43 +478,52 @@
             },
             error: {
                 dot: 'bg-[#DC2626]',
+                statusClass: 'text-[#DC2626]',
                 pillText: tr('cam.state.error', 'Stream Error'),
-                statusLabel: tr('cam.state.error', 'Error'),
+                statusLabel: tr('cam.state.errorShort', 'Error'),
                 icon: 'error',
                 title: tr('cam.state.error', 'Camera Stream Error'),
                 desc: errorDetail
             },
             stale: {
                 dot: 'bg-[#D97706]',
+                statusClass: 'text-[#D97706]',
                 pillText: tr('cam.state.stale', 'Video Stale'),
-                statusLabel: tr('cam.state.stale', 'Stale'),
+                statusLabel: tr('cam.state.staleShort', 'Stale'),
                 icon: 'warning',
                 title: tr('cam.state.stale', 'Video Stale — Fresh Frames Delayed'),
                 desc: `${tr('cam.desc.stale', 'Camera link is open but no fresh JPEG frame arrived within the threshold.')} (${tr('cam.meta.lastFrame', 'Last Frame')}: ${lastFrameStr})`
             },
             offline: {
                 dot: 'bg-[#DC2626]',
+                statusClass: 'text-[#DC2626]',
                 pillText: tr('cam.state.offline', 'Camera Offline'),
-                statusLabel: tr('cam.state.offline', 'Offline'),
+                statusLabel: tr('cam.state.offlineShort', 'Offline'),
                 icon: 'videocam_off',
                 title: tr('cam.state.offline', 'Camera Offline'),
-                desc: cam.error || tr('cam.desc.offline', 'No active ESP32-CAM connection on /camera. Last stale frames are hidden for safety.')
+                desc: isLocalMode
+                    ? buildLocalUnreachableMessage(cam.localStreamUrl, tr)
+                    : (cam.error || tr('cam.desc.offline', 'No active ESP32-CAM connection on /camera. Last stale frames are hidden for safety.'))
             },
             no_camera_configured: {
                 dot: 'bg-[#64748B]',
+                statusClass: 'text-[#64748B]',
                 pillText: tr('cam.state.unconfigured', 'No Camera Configured'),
                 statusLabel: tr('cam.state.unconfigured', 'No Camera Configured'),
                 icon: 'linked_camera',
                 title: tr('cam.state.unconfigured', 'No Camera Configured'),
-                desc: cam.error || tr('cam.desc.unconfigured', 'No camera credentials or registered camera IDs are active on the backend (CAMERA_TOKEN / ALLOWED_CAMERA_IDS).')
+                desc: isLocalMode
+                    ? tr('cam.desc.localMissingUrl', 'No local camera stream URL configured.')
+                    : (cam.error || tr('cam.desc.unconfigured', 'No camera credentials or registered camera IDs are active on the backend (CAMERA_TOKEN / ALLOWED_CAMERA_IDS).'))
             },
             auth_required: {
                 dot: 'bg-[#D97706]',
+                statusClass: 'text-[#D97706]',
                 pillText: tr('medreq.authRequiredShort', 'Auth Required'),
                 statusLabel: tr('medreq.authRequiredShort', 'Auth Required'),
                 icon: 'lock',
                 title: tr('cam.authRequired', 'Operator sign-in is required before viewing drone camera feeds.'),
-                desc: tr('hdr.authSignInBtn', 'Sign In in Settings')
+                desc: tr('hdr.authSignInBtn', 'Open Settings')
             }
         }[uiState];
 
@@ -474,12 +535,25 @@
 
         const setText = (id, val) => {
             const el = document.getElementById(id);
-            if (el) el.textContent = String(val ?? '');
+            if (el) {
+                const sVal = String(val ?? '');
+                el.textContent = sVal;
+                if (el.id && el.id.startsWith('cam-info-') && !el.id.endsWith('-label')) {
+                    el.title = sVal;
+                }
+            }
         };
 
+        setText('cam-info-device-label', isLocalMode ? tr('cam.meta.localHost', 'Camera URL') : tr('cam.meta.device', 'Camera / Device ID'));
+        setText('cam-info-res-fps-label', isLocalMode ? tr('cam.meta.resFormat', 'Resolution & Format') : tr('cam.meta.resFps', 'Resolution & Rate'));
         setText('cam-meta-hud', `${deviceLabel} · ${resolutionStr} · ${fpsVal}`);
         setText('cam-info-device', deviceLabel);
-        setText('cam-info-status', stateConfig.statusLabel);
+        const statusEl = document.getElementById('cam-info-status');
+        if (statusEl) {
+            statusEl.textContent = stateConfig.statusLabel;
+            statusEl.title = stateConfig.statusLabel;
+            statusEl.className = `text-[14px] sm:text-[15px] font-semibold mt-1.5 truncate ${stateConfig.statusClass || 'text-[#1E293B]'}`;
+        }
         setText('cam-info-last-frame', lastFrameStr);
         setText('cam-info-res-fps', `${resolutionStr} · ${fpsVal}`);
 

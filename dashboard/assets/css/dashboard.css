@@ -916,3 +916,29 @@ html[data-theme="dark"] #mc-section-tabs button[aria-selected="true"] {
     background-color: var(--bg-surface);
     color: var(--status-info);
 }
+
+/* Live Video Page Refinements */
+#page-live-video #cam-viewer-stage {
+    border-color: var(--border-input);
+    background-color: #0D1117;
+}
+
+#page-live-video #cam-select:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+}
+
+html[data-theme="dark"] #page-live-video #cam-viewer-stage {
+    border-color: #30363D;
+    background-color: #090D13;
+}
+
+html[data-theme="dark"] #page-live-video #btn-cam-fullscreen {
+    background-color: rgba(37, 99, 235, 0.16);
+    border-color: rgba(56, 139, 253, 0.35);
+    color: #58A6FF;
+}
+
+html[data-theme="dark"] #page-live-video #btn-cam-fullscreen:hover {
+    background-color: rgba(37, 99, 235, 0.24);
+}

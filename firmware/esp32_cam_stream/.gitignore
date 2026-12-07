@@ -1,0 +1,7 @@
+# Ignore local Wi-Fi credentials and build outputs
+camera_secrets.h
+secrets.h
+.pio/
+build/
+*.bin
+*.elf

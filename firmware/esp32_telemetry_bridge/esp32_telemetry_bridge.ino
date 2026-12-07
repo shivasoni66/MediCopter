@@ -735,24 +735,24 @@ static void uartMavlinkTask(void* param) {
     (void)param;
     mavlink_message_t msg;
     mavlink_status_t status;
-    uint32_t prevDrops = 0;
+    memset(&msg, 0, sizeof(msg));
+    memset(&status, 0, sizeof(status));
 
     for (;;) {
         while (Serial2.available() > 0) {
             uint8_t c = (uint8_t)Serial2.read();
-            if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+            if (g_stateMutex && xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 g_state.uartBytesRx++;
                 xSemaphoreGive(g_stateMutex);
             }
             if (mavlink_parse_char(MAVLINK_COMM_CHANNEL, c, &msg, &status)) {
                 handleMavlinkMessage(msg);
             }
-            if (status.packet_rx_drop_count != prevDrops) {
-                if (xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                    g_state.mavPacketsInvalid += (status.packet_rx_drop_count - prevDrops);
+            if (status.packet_rx_drop_count > 0) {
+                if (g_stateMutex && xSemaphoreTake(g_stateMutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                    g_state.mavPacketsInvalid += status.packet_rx_drop_count;
                     xSemaphoreGive(g_stateMutex);
                 }
-                prevDrops = status.packet_rx_drop_count;
             }
         }
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -927,6 +927,7 @@ static void handleWifiStateMachine() {
         g_wifiActionAtMs = now + g_wifiRetryDelayMs;
         g_wifiReconnectCount++;
 #if BRIDGE_MODE == BRIDGE_MODE_CLOUD
+        g_wsClient.disconnect();
         g_wsConnected = false;
 #endif
         Serial.printf("[WIFI] Disconnected! Retry #%lu in %lu ms (UART continues reading)\n",

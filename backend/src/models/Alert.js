@@ -25,6 +25,9 @@ const alertSchema = new mongoose.Schema(
     }
 );
 
+alertSchema.index({ deviceId: 1, createdAt: -1 });
+alertSchema.index({ deviceId: 1, condKey: 1, resolved: 1 });
+
 alertSchema.methods.toApiJson = function toApiJson() {
     return {
         id: this.alertId,

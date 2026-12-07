@@ -1,26 +1,37 @@
 # MEDICOPTER Testing Guide
 
-## 1. Backend Integration Tests (`backend/tests/backend.test.js`)
+## 1. Backend Integration Tests (`backend/tests/`)
 
-Run the automated backend verification suite (tests Express `/health`, MongoDB connection failure `503` behavior, authenticated `/device` WS, invalid/missing device token rejection `401`, telemetry validation & missing fields, stale detection & reconnect, Socket.IO broadcasts & CORS, Mission CRUD, Flight history & Alert persistence against real `mongod`):
+Run all 5 backend verification suites (`backend.test.js`, `patient-auth.test.js`, `patient-delivery.test.js`, `medicine-requests.test.js`, `camera-relay.test.js`):
 
 ```powershell
 cd backend
 npm test
 ```
 
-## 2. Frontend & End-to-End Integration Suite (`tests/verify_medicopter.js` & `tests/verify_drone_map_marker.js`)
+## 2. Dashboard & Chrome E2E Suites (`tests/`)
 
-Run the frontend verification suite across all 8 pages + live backend Socket.IO/WS/REST integration:
+Run the frontend and headless Chrome verification suites:
 
 ```powershell
 node tests/verify_medicopter.js
 node tests/verify_drone_map_marker.js
+node tests/verify_geofence.js
+node tests/verify_hardware_status.js
+node tests/verify_medicine_requests_dashboard.js
+node tests/verify_phase7_navigation_and_live_video.js
 ```
 
-## 3. Manual Browser & Hardware Verification
+## 3. Patient Flutter App (`patient_app/`)
 
-1. Start the backend (`cd backend; npm start`) and dashboard static server (`python -m http.server 8787 --directory dashboard`).
-2. Open `http://localhost:8787/#/settings`, configure your Backend API & Socket.IO URL (defaults to `https://medicopter-backend.onrender.com`), sign in with your `OPERATOR_TOKEN`, click **Test**, and click **Save Settings**.
-3. Flash `firmware/esp32_telemetry_bridge/esp32_telemetry_bridge.ino` with `WIFI_SSID`, `WIFI_PASSWORD`, `DEVICE_TOKEN`, and `BACKEND_WS_HOST` set in gitignored `secrets.h`.
-4. Confirm live telemetry updates across all 8 pages via Render/local backend.
+```powershell
+cd patient_app
+flutter analyze
+flutter test
+```
+
+## 4. Manual Browser & Hardware Verification
+
+1. Start the backend (`cd backend; npm start`) or point Settings to `https://medicopter-backend.onrender.com`, and serve the dashboard over local HTTP (`python -m http.server 8787 --directory dashboard`).
+2. Open `http://localhost:8787/#/settings`, sign in with `OPERATOR_TOKEN`, click **Test**, and click **Save Settings**.
+3. Open **Live Video** (`#/live-video`) and choose `Backend WSS Relay` (requires standalone `firmware/esp32_cam_stream/` flashed on ESP32-CAM) or `Local Camera (mDNS)` (`http://medicopter-cam.local:81/stream` over local HTTP with `CameraWebServer`).

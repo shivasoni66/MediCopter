@@ -5,7 +5,7 @@
     'use strict';
 
     function renderTelemetryPage(snap) {
-        const { formatLocalTime, fmtAlt, fmtSpeed, renderSvgChart } = global.MedicopterUIHelpers;
+        const { formatLocalTime, fmtAlt, fmtSpeed, renderSvgChart, escapeHtml } = global.MedicopterUIHelpers;
         const i18n = global.MedicopterI18n;
         const tr = i18n ? i18n.t : ((_k, fb, vars) => (fb || _k).replace(/\{\{(\w+)\}\}/g, (_, k) => (vars && vars[k] !== undefined ? vars[k] : '')));
         const trStage = i18n ? i18n.translateFlightStage : (v) => v;
@@ -72,11 +72,13 @@
         if (Array.isArray(snap.rpm)) {
             motorsEl.innerHTML = snap.rpm
                 .map((val, i) => {
-                    const pct = Math.min(100, Math.round((val / 6000) * 100));
+                    const validRpm = typeof val === 'number' && Number.isFinite(val);
+                    const pct = validRpm ? Math.min(100, Math.round((val / 6000) * 100)) : 0;
+                    const rpmStr = validRpm ? `${val.toLocaleString()} RPM` : 'N/A';
                     return `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
                         <div class="flex justify-between text-[13px] mb-2">
-                            <span class="font-medium text-[#64748B]">${tr('tel.motorLabel', 'Motor {{n}}', { n: i + 1 })}</span>
-                            <span class="font-mono font-semibold text-[#1E293B]">${val.toLocaleString()} RPM</span>
+                            <span class="font-medium text-[#64748B]">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n: i + 1 }))}</span>
+                            <span class="font-mono font-semibold text-[#1E293B]">${escapeHtml(rpmStr)}</span>
                         </div>
                         <div class="w-full bg-[#E2E8F0] h-2 rounded-full overflow-hidden">
                             <div class="bg-[#16A34A] h-full transition-all duration-300" style="width:${pct}%"></div>
@@ -88,8 +90,8 @@
             motorsEl.innerHTML = [1, 2, 3, 4]
                 .map(
                     (n) => `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center gap-2 text-[12px]">
-                        <span class="font-medium text-[#64748B] shrink-0">${tr('tel.motorLabel', 'Motor {{n}}', { n })}</span>
-                        <span class="text-[#64748B] text-right leading-snug">${tr('tel.rpmNa', 'RPM Not Available — ESC Telemetry Not Connected')}</span>
+                        <span class="font-medium text-[#64748B] shrink-0">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n }))}</span>
+                        <span class="text-[#64748B] text-right leading-snug">${escapeHtml(tr('tel.rpmNa', 'RPM Not Available — ESC Telemetry Not Connected'))}</span>
                     </div>`
                 )
                 .join('');

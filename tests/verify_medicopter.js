@@ -77,7 +77,7 @@ assert.ok(fs.existsSync(logoSvgPath), 'Expected dashboard/assets/images/medicopt
 assert.ok(fs.readFileSync(logoSvgPath, 'utf8').includes('<svg'), 'medicopter-icon.svg must be valid SVG markup');
 assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="./assets/images/medicopter-icon.svg'), 'Favicon must use medicopter-icon.svg');
 assert.ok(html.includes('<img src="./assets/images/medicopter-icon.svg'), 'Top-left sidebar branding must use medicopter-icon.svg');
-assert.ok(html.includes('Flight Control v2.4'), 'Sidebar branding must preserve Flight Control v2.4 subtitle');
+assert.ok(html.includes('>MEDICOPTER<'), 'Sidebar branding must preserve MEDICOPTER title');
 assert.ok(!html.includes('<span class="material-symbols-outlined text-[20px]">emergency</span>'), 'Generic blue emergency sidebar icon must be removed');
 console.log(`[PASS] Syntax & DOM check: ${syntaxOk} JS files, ${inlineOk} inline scripts, ${usedIds.size} IDs, 0 missing`);
 
@@ -256,7 +256,7 @@ function createHarness() {
     initSock.disconnect();
     let snap = svc.getLatestTelemetry();
     renderAllPages(snap);
-    assert.strictEqual(elems['hdr-conn-text'].textContent, 'DISCONNECTED');
+    assert.strictEqual(elems['hdr-conn-text'].textContent, 'Device disconnected');
     assert.strictEqual(elems['dash-stage'].textContent, 'Disconnected');
     assert.strictEqual(elems['dash-batt-pct'].textContent, 'N/A');
     assert.ok(elems['mis-list-container'].innerHTML.includes('No missions available.'));
@@ -357,13 +357,13 @@ function createHarness() {
     const closedSnap = svc.getLatestTelemetry();
     assert.strictEqual(closedSnap.wsStatusLabel, 'CLOSED', 'Closed backend device WS must stay CLOSED');
 
-    // Regression 3: Unauthorized Socket.IO error sets operatorAuthRequired & displays auth banner
+    // Regression 3: Unauthorized Socket.IO error sets operatorAuthRequired & shows Operator Sign In prompt
     const sockLast = sockets[sockets.length - 1];
     sockLast.emit('connect_error', new Error('Unauthorized: operator authentication required.'));
     const authErrSnap = svc.getLatestTelemetry();
     assert.strictEqual(authErrSnap.operatorAuthRequired, true);
     renderAllPages(authErrSnap);
-    assert.ok(!elems['auth-required-banner'].classList.contains('hidden'), 'Auth required banner must show on Unauthorized');
+    assert.strictEqual(elems['hdr-operator-auth-text'].textContent, 'Operator Sign In');
 
     // Regression 4: logoutOperator immediately flips connectionState to disconnected (no stale LIVE badge)
     svc.deviceWsOpen = true;
@@ -437,12 +437,13 @@ function createHarness() {
     assert.strictEqual(auditSnap.health.telemetry.autonomousReady, false);
     assert.ok(elems['dash-batt-volt'].textContent.includes('Battery State Unverified'));
     assert.ok(elems['tel-batt-volt'].textContent.includes('Battery State Unverified'));
-    assert.strictEqual(elems['tel-batt-amps'].textContent, '0.0 A (SYS_STATUS.current_battery)');
-    assert.ok(elems['tel-alt-sources'].textContent.includes('GPS_RAW_INT.alt'));
+    assert.strictEqual(elems['tel-batt-amps'].textContent, '0.0 A');
+    assert.ok(elems['tel-alt-sources'].textContent.includes('544.3 m MSL'));
     assert.ok(elems['tel-motors-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('RPM Not Available — ESC Telemetry Not Connected'));
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Camera Not Connected'));
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Physical position: Not Reported'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('PWM Output Detected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Pixhawk motor output signals detected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Not Connected'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Servo active; release status not reported.'));
     const rcCard = auditSnap.hardwareComponents.find((c) => c.id === 'rc');
     assert.strictEqual(rcCard.status, 'Unavailable');
     assert.ok(!rcCard.diagnostic.includes('-33') && !rcCard.telemetryAvailability.includes('-33'), 'FlySky must never substitute ESP32 Wi-Fi RSSI');
@@ -518,9 +519,9 @@ function createHarness() {
         assert.strictEqual(snap1.deviceConnectionStatus, 'Connected');
         assert.strictEqual(snap1.voltage, 15.4);
         assert.strictEqual(snap1.gpsQuality.qualityLevel, 'good');
-        assert.strictEqual(elems['hdr-conn-text'].textContent, 'LIVE HARDWARE');
+        assert.strictEqual(elems['hdr-conn-text'].textContent, 'Live telemetry received');
         assert.strictEqual(elems['diag-ws-state'].textContent, 'CONNECTED (127.0.0.1)');
-        assert.ok(elems['hdr-hw-meta'].textContent.includes('SIO:CONNECTED'));
+        assert.strictEqual(elems['hdr-operator-auth-text'].textContent, 'Operator Signed In');
 
         // Stream second updated hardware packet without reload and verify live refresh across pages
         const pkt1Count = snap1.packetCount;
@@ -552,7 +553,7 @@ function createHarness() {
         assert.strictEqual(elems['gps-val-spd'].textContent, '3.4 m/s');
         assert.strictEqual(elems['dash-batt-pct'].textContent, '74%');
         assert.strictEqual(elems['gps-val-hdg'].textContent, '172°');
-        assert.ok(elems['hw-mode-banner'].textContent.includes('Socket.IO: CONNECTED'));
+        assert.strictEqual(snap2.socketStatusLabel, 'CONNECTED');
 
         espWs.close();
         realSvc.stop();

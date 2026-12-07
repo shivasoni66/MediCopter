@@ -250,12 +250,12 @@
                 const badgeCls = isOk
                     ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
                     : isInfo
-                    ? 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
-                    : isNeutral
-                    ? 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
-                    : isWarn
-                    ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
-                    : 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]';
+                        ? 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
+                        : isNeutral
+                            ? 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
+                            : isWarn
+                                ? 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
+                                : 'bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]';
 
                 const description = formatHardwareDescription(c, snap);
                 const availabilityHtml = formatHardwareAvailability(c, snap, escapeHtml);

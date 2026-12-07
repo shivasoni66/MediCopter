@@ -76,6 +76,8 @@ function validateMissionPayload(body, isUpdate = false) {
     if (body.waypoints !== undefined) {
         if (!Array.isArray(body.waypoints)) {
             errors.push('waypoints must be an array');
+        } else if (body.waypoints.length > 50) {
+            errors.push('waypoints cannot exceed 50 items');
         } else {
             const cleanWps = [];
             for (const wp of body.waypoints) {
@@ -99,13 +101,25 @@ function validateMissionPayload(body, isUpdate = false) {
         }
     }
 
+    if (isUpdate && errors.length === 0 && Object.keys(data).length === 0) {
+        errors.push('update payload must specify at least one modifiable mission field');
+    }
+
     return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true, data };
 }
 
 function createMissionController({ config, emitter }) {
     async function nextMissionId() {
-        const count = await Mission.countDocuments();
-        let n = count + 1;
+        const docs = await Mission.find({}, { missionId: 1 }).lean();
+        let maxNum = docs.length;
+        for (const doc of docs) {
+            const m = typeof doc.missionId === 'string' ? doc.missionId.match(/^OP-(\d+)$/) : null;
+            if (m) {
+                const n = Number(m[1]);
+                if (Number.isFinite(n) && n > maxNum) maxNum = n;
+            }
+        }
+        let n = maxNum + 1;
         while (await Mission.exists({ missionId: `OP-${String(n).padStart(3, '0')}` })) {
             n += 1;
         }

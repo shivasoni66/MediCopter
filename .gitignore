@@ -7,19 +7,39 @@ secrets.local.h
 .env
 .env.*
 !.env.example
+google-services.json
+**/google-services.json
+GoogleService-Info.plist
+**/GoogleService-Info.plist
+key.properties
+**/key.properties
+firebase_options.dart
+**/firebase_options.dart
+*.jks
+*.keystore
+*.mobileprovision
 *.pem
 *.key
 *.p12
 
-# Build & IDE artifacts
+# Build, Kotlin & IDE artifacts
 .pio/
 build/
+**/build/
+**/.kotlin/
 *.bin
 *.elf
 .vscode/
 
-# OS & Node artifacts
+# OS, Node & temporary scratch/screenshot artifacts
 .DS_Store
 Thumbs.db
 node_modules/
 npm-debug.log*
+screenshots/
+tmp/
+scratch/
+*.tmp
+*.temp
+*.bak
+*.log

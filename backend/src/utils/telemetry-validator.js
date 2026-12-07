@@ -266,11 +266,18 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
         return { ok: false, error: 'Telemetry payload must be a JSON object.' };
     }
-    if (Object.prototype.hasOwnProperty.call(rawInput, '__proto__') || Object.prototype.hasOwnProperty.call(rawInput, 'constructor')) {
+    if (
+        ['__proto__', 'constructor', 'prototype'].some((k) => Object.prototype.hasOwnProperty.call(rawInput, k))
+    ) {
         return { ok: false, error: 'Invalid keys in telemetry payload.' };
     }
 
     const errors = [];
+
+    const hasForbiddenKey = (obj) =>
+        obj &&
+        typeof obj === 'object' &&
+        ['__proto__', 'constructor', 'prototype'].some((k) => Object.prototype.hasOwnProperty.call(obj, k));
 
     // Normalize optional nested sections alongside flat canonical schema
     const gpsObj = rawInput.gps && typeof rawInput.gps === 'object' ? rawInput.gps : {};
@@ -278,6 +285,9 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
     const attObj = rawInput.attitude && typeof rawInput.attitude === 'object' ? rawInput.attitude : {};
     const speedObj = rawInput.speed && typeof rawInput.speed === 'object' ? rawInput.speed : {};
     const altObj = rawInput.altitude && typeof rawInput.altitude === 'object' ? rawInput.altitude : {};
+    if ([gpsObj, battObj, attObj, speedObj, altObj].some(hasForbiddenKey)) {
+        return { ok: false, error: 'Invalid keys in telemetry payload.' };
+    }
 
     const payloadDeviceId = typeof rawInput.deviceId === 'string' && rawInput.deviceId.trim() ? rawInput.deviceId.trim() : authenticatedDeviceId;
     if (authenticatedDeviceId && payloadDeviceId && payloadDeviceId !== authenticatedDeviceId) {
@@ -330,7 +340,12 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         100,
         errors
     );
-    const hdop = checkRangeIfPresent(rawInput.hdop !== undefined ? rawInput.hdop : gpsObj.hdop, 'hdop', 0, 99.9, errors);
+    const hdopRaw = rawInput.hdop !== undefined ? rawInput.hdop : gpsObj.hdop;
+    const hdopNormalized =
+        typeof hdopRaw === 'number' && Number.isFinite(hdopRaw) && hdopRaw >= 99.9 && hdopRaw <= 100 && gpsFix === 'No Fix'
+            ? null
+            : hdopRaw;
+    const hdop = checkRangeIfPresent(hdopNormalized, 'hdop', 0, 99.9, errors);
 
     const altMslInput = typeof rawInput.altitude === 'number' || rawInput.altitude === null ? rawInput.altitude : altObj.msl;
     const altAglInput = rawInput.agl !== undefined ? rawInput.agl : altObj.agl;
@@ -557,16 +572,16 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             lng,
             satellites: satellites !== null ? Math.round(satellites) : null,
             hdop,
-            gpsAgeMs: validFiniteNumber(rawInput.gpsAgeMs, 0, 600000),
+            gpsAgeMs: validFiniteNumber(rawInput.gpsAgeMs, 0, 86400000),
             gpsRawAltMsl,
             gpsVelMs,
             altitude,
             agl,
             altitudeSource,
             globalPosAltMsl,
-            globalPosAgeMs: validFiniteNumber(rawInput.globalPosAgeMs, 0, 600000),
+            globalPosAgeMs: validFiniteNumber(rawInput.globalPosAgeMs, 0, 86400000),
             vfrHudAltMsl,
-            vfrHudAgeMs: validFiniteNumber(rawInput.vfrHudAgeMs, 0, 600000),
+            vfrHudAgeMs: validFiniteNumber(rawInput.vfrHudAgeMs, 0, 86400000),
             baroAlt,
             groundSpeed,
             verticalSpeed,
@@ -586,34 +601,34 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
             voltageValidationReason,
             hasVoltageField: rawVoltInput !== undefined || rawCellsInput !== undefined,
             validCellsMv: parsedCells.validCellsMv,
-            battVoltAgeMs: validFiniteNumber(rawInput.battVoltAgeMs, 0, 600000),
+            battVoltAgeMs: validFiniteNumber(rawInput.battVoltAgeMs, 0, 86400000),
             batteryPct: batteryPct !== null ? Math.round(batteryPct) : null,
             batteryPctSource: batteryPctSource || (batteryPct !== null ? 'SYS_STATUS.battery_remaining' : 'N/A'),
             hasBatteryPctField: rawInput.batteryPct !== undefined || battObj.pct !== undefined,
-            battPctAgeMs: validFiniteNumber(rawInput.battPctAgeMs, 0, 600000),
+            battPctAgeMs: validFiniteNumber(rawInput.battPctAgeMs, 0, 86400000),
             currentAmps,
             currentSource: currentSource || (currentAmps !== null ? 'SYS_STATUS.current_battery' : 'N/A'),
             remainingCapacityMah: remainingCapacityMah !== null ? Math.round(remainingCapacityMah) : null,
             estMinutes: estMinutes !== null ? Math.round(estMinutes) : null,
             rssiDbm: rssiDbm !== null ? Math.round(rssiDbm) : null,
             hasRssiField: rawInput.rssiDbm !== undefined,
-            rssiAgeMs: validFiniteNumber(rawInput.rssiAgeMs, 0, 600000),
+            rssiAgeMs: validFiniteNumber(rawInput.rssiAgeMs, 0, 86400000),
             rcChannelCount: rcEval.rcChannelCount,
             rcValidChannelCount: rcEval.rcValidChannelCount,
             rcChannels: rcEval.rcChannels,
             rcInputValid: rcEval.rcInputValid,
             rcInputLost: rcEval.rcInputLost,
             hasRcChannelsField: rawInput.rcChannels !== undefined || rawInput.rcChannelCount !== undefined || rawInput.rcInputValid !== undefined || rawInput.rcInputLost !== undefined,
-            rcAgeMs: validFiniteNumber(rawInput.rcAgeMs, 0, 600000),
-            rcInputAgeMs: validFiniteNumber(rawInput.rcInputAgeMs, 0, 600000),
+            rcAgeMs: validFiniteNumber(rawInput.rcAgeMs, 0, 86400000),
+            rcInputAgeMs: validFiniteNumber(rawInput.rcInputAgeMs, 0, 86400000),
             rpm,
             hasRpmField: rawInput.rpm !== undefined || rawInput.escRpm !== undefined,
-            escRpmAgeMs: validFiniteNumber(rawInput.escRpmAgeMs, 0, 600000),
+            escRpmAgeMs: validFiniteNumber(rawInput.escRpmAgeMs, 0, 86400000),
             servoOutputsUs,
             motorOutputsUs: escEval.motorOutputsUs,
             motorOutputsValid: escEval.hasValidMotorPwm,
             hasServoField: rawInput.servoOutputsUs !== undefined,
-            servoAgeMs: validFiniteNumber(rawInput.servoAgeMs, 0, 600000),
+            servoAgeMs: validFiniteNumber(rawInput.servoAgeMs, 0, 86400000),
             payloadStatus: typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim() ? rawInput.payloadStatus.trim().slice(0, 64) : 'Not Reported',
             flags: {
                 hasHeartbeatData,

@@ -105,6 +105,25 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
         cameraService.setViewerCount(prevId, countCameraViewersForDevice(prevId));
     }
 
+    function isSocketSessionExpired(socket) {
+        const auth = socket && socket.data && socket.data.operatorAuth;
+        if (!auth || auth.method !== 'session' || !auth.session || typeof auth.session.exp !== 'number') {
+            return false;
+        }
+        return Date.now() > auth.session.exp;
+    }
+
+    function rejectIfSessionExpired(socket) {
+        if (!isSocketSessionExpired(socket)) return false;
+        socket.emit('auth_error', {
+            code: 'OPERATOR_SESSION_EXPIRED',
+            error: 'Unauthorized: operator session expired; please sign in again.'
+        });
+        unsubscribeSocketCamera(socket);
+        socket.disconnect(true);
+        return true;
+    }
+
     io.on('connection', (socket) => {
         log.info('Dashboard client connected', { socketId: socket.id });
 
@@ -130,15 +149,20 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
 
         // Telemetry-only safety lock: reject any browser command messages
         socket.on('command', (cmdPayload) => {
+            if (rejectIfSessionExpired(socket)) return;
             const cmd = cmdPayload && typeof cmdPayload.command === 'string' ? cmdPayload.command : 'UNKNOWN';
             socket.emit('command:ack', {
                 command: cmd,
                 accepted: false,
+                status: 'REJECTED',
+                mode: 'telemetry_only',
+                code: 'TELEMETRY_ONLY_LOCK',
                 message: 'Flight commands are disabled: MEDICOPTER backend & ESP32 v1.0 are strictly telemetry-only.'
             });
         });
 
         socket.on('camera:request_list', () => {
+            if (rejectIfSessionExpired(socket)) return;
             if (!cameraService) {
                 socket.emit('camera:list', { cameraConfigured: false, cameras: [] });
                 return;
@@ -147,6 +171,7 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
         });
 
         socket.on('camera:subscribe', (reqPayload) => {
+            if (rejectIfSessionExpired(socket)) return;
             if (!cameraService) {
                 socket.emit('camera:error', { code: 'CAMERA_UNAVAILABLE', error: 'Camera service is unavailable.' });
                 return;
@@ -168,6 +193,14 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
             if (socket.data.subscribedCameraId === deviceId) {
                 const st = cameraService.getCameraStatus(deviceId);
                 if (st) socket.emit('camera:status', { cameraConfigured: cameraService.cameraConfigured, camera: st });
+                const latest = cameraService.getLatestFrame(deviceId);
+                if (latest) {
+                    socket.emit('camera:frame', {
+                        ...latest.meta,
+                        deviceId,
+                        frame: latest.frame
+                    });
+                }
                 return;
             }
 

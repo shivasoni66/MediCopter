@@ -134,12 +134,16 @@ function createDeviceWebSocketServer({ config, telemetryService, alertService })
             });
         });
 
-        ws.on('error', async (err) => {
+        ws.on('error', (err) => {
             log.warn('Device WebSocket error', { deviceId, error: err.message });
-            if (activeSockets.get(deviceId) === ws) {
-                activeSockets.delete(deviceId);
-                await telemetryService.markDeviceDisconnected(deviceId, `WS error: ${err.message}`);
-            }
+            socketQueue = socketQueue.then(async () => {
+                if (activeSockets.get(deviceId) === ws) {
+                    activeSockets.delete(deviceId);
+                    await telemetryService.markDeviceDisconnected(deviceId, `WS error: ${err.message}`);
+                }
+            }).catch((qErr) => {
+                log.warn('Device error cleanup failed', { deviceId, error: qErr.message });
+            });
         });
 
         await socketQueue;

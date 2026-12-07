@@ -22,27 +22,40 @@ function rejectIfNonPatientHeaderToken(req, config, providedBearer) {
     const opHeader = req && req.headers && typeof req.headers['x-operator-token'] === 'string'
         ? req.headers['x-operator-token'].trim()
         : '';
+    const camHeader = req && req.headers && typeof req.headers['x-camera-token'] === 'string'
+        ? req.headers['x-camera-token'].trim()
+        : '';
 
-    const candidate = providedBearer || devHeader || opHeader;
-    if (!candidate) return null;
+    const candidates = [providedBearer, devHeader, opHeader, camHeader].filter(Boolean);
+    if (candidates.length === 0) return null;
 
-    if (config.deviceToken && timingSafeTokenMatch(config.deviceToken, candidate)) {
-        return {
-            statusCode: 401,
-            code: 'DEVICE_TOKEN_FORBIDDEN',
-            error: 'Unauthorized: hardware DEVICE_TOKEN cannot be used for patient access.'
-        };
-    }
+    for (const candidate of candidates) {
+        if (config.deviceToken && timingSafeTokenMatch(config.deviceToken, candidate)) {
+            return {
+                statusCode: 401,
+                code: 'DEVICE_TOKEN_FORBIDDEN',
+                error: 'Unauthorized: hardware DEVICE_TOKEN cannot be used for patient access.'
+            };
+        }
 
-    if (
-        (config.operatorToken && timingSafeTokenMatch(config.operatorToken, candidate)) ||
-        verifySignedSessionToken(candidate, config).ok
-    ) {
-        return {
-            statusCode: 401,
-            code: 'OPERATOR_TOKEN_FORBIDDEN',
-            error: 'Unauthorized: operator credentials cannot be used for patient access.'
-        };
+        if (config.cameraToken && timingSafeTokenMatch(config.cameraToken, candidate)) {
+            return {
+                statusCode: 401,
+                code: 'CAMERA_TOKEN_FORBIDDEN',
+                error: 'Unauthorized: hardware CAMERA_TOKEN cannot be used for patient access.'
+            };
+        }
+
+        if (
+            (config.operatorToken && timingSafeTokenMatch(config.operatorToken, candidate)) ||
+            verifySignedSessionToken(candidate, config).ok
+        ) {
+            return {
+                statusCode: 401,
+                code: 'OPERATOR_TOKEN_FORBIDDEN',
+                error: 'Unauthorized: operator credentials cannot be used for patient access.'
+            };
+        }
     }
 
     return null;
@@ -80,6 +93,19 @@ function mapFirebaseVerifyError(err) {
 
 async function resolveAndLinkPatient({ verifiedUid, normalizedPhone }) {
     const now = new Date();
+    const uidConflict = await Patient.exists({
+        firebaseUid: verifiedUid,
+        phoneE164: { $ne: normalizedPhone }
+    });
+    if (uidConflict) {
+        return {
+            ok: false,
+            statusCode: 403,
+            code: 'PATIENT_UID_CONFLICT',
+            error: 'Forbidden: this Firebase identity is already linked to another patient account.'
+        };
+    }
+
     try {
         const linked = await Patient.findOneAndUpdate(
             {

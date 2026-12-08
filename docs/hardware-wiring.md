@@ -47,14 +47,15 @@ Completely independent from Pixhawk / Board A (Wi-Fi 2.4 GHz + `5V >= 1A` power 
 - `Y9/D7=35`, `Y8/D6=34`, `Y7/D5=39`, `Y6/D4=36`, `Y5/D3=21`, `Y4/D2=19`, `Y3/D1=18`, `Y2/D0=5`
 - `VSYNC=25`, `HREF=23`, `PCLK=22`, `FLASH=4`
 
-## Optional Medicine IR Presence Sensor (Board A: ESP32 DevKit V1)
+## Medicine IR Presence Sensor (Board A: ESP32 DevKit V1)
 
-Disabled by default (`IR_SENSOR_ENABLED = 0` in `firmware/esp32_telemetry_bridge/bridge_config.h`) so telemetry reports `UNKNOWN` until physically connected, voltage-checked, and enabled.
+Configured in `firmware/esp32_telemetry_bridge/bridge_config.h` with `IR_SENSOR_ENABLED = 1`, `IR_SENSOR_MODE = IR_MODE_DIGITAL_EXPLICIT`, and `IR_DEBOUNCE_MS = 200`. Polarity (`IR_ACTIVE_LOW`) starts at `IR_POLARITY_UNVERIFIED` (`-1`, reporting `UNKNOWN` / `sensorValid = false` to cloud while streaming raw `GPIO33` levels on USB serial `[IR-DIAG]`) until confirmed by Test A (medicine present) and Test B (medicine absent).
 
 | Signal | ESP32 DevKit V1 Pin | Notes / Protection |
 |---|---|---|
-| IR Sensor `DO` / `AO` | **GPIO33 (`ADC1_CH5`)** | Non-strapping; supports digital input & Wi-Fi-safe ADC1. Use `3.3V` logic or a `10kΩ / 20kΩ` voltage divider if sensor outputs `5V`. |
-| Presence / Connector Sense | **GPIO25** (optional) | Loops sensor `3.3V` rail via `47kΩ–100kΩ` pull-down to `GND` so an unplugged connector reports `UNKNOWN`, never `ABSENT`. |
-| Sensor Ground | **GND** | Mandatory common ground with ESP32 and Pixhawk TELEM2 Pin 6. |
+| IR Sensor `VCC` | **3.3V** | Powers IR module from ESP32 regulated 3.3V rail so `OUT` stays 3.3V logic-safe. |
+| IR Sensor `GND` | **GND** | Mandatory common ground with ESP32 and Pixhawk TELEM2 Pin 6. |
+| IR Sensor `OUT` | **GPIO33 (`ADC1_CH5`)** | Non-strapping digital input (`digital_explicit` mode). |
+| Presence / Connector Sense | **Not connected (`GPIO25` unused)** | `GPIO25` is left disconnected in `IR_MODE_DIGITAL_EXPLICIT`. |
 
 > Never alter `GPIO16` (`RX2`) or `GPIO17` (`TX2`) used by Pixhawk `TELEM2`, and avoid boot strapping pins (`GPIO0`, `GPIO2`, `GPIO5`, `GPIO12`, `GPIO15`).

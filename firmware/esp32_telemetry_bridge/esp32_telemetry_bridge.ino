@@ -19,6 +19,7 @@
 #include <WiFi.h>
 #include <ArduinoJson.h>
 #include <esp_task_wdt.h>
+#include <sys/time.h>
 #include <time.h>
 #include <MAVLink.h>
 
@@ -151,6 +152,7 @@ struct TelemetryState {
 
     // Payload IR Presence Sensor State
     IrMedicineStatus irStatus = IR_STATUS_UNKNOWN;
+    int irRawLevel = -1;
     bool irSensorConnected = false;
     bool irSensorValid = false;
     bool irHasChanged = false;
@@ -262,10 +264,21 @@ static const char* irModeToString() {
 #endif
 }
 
+static const char* irPolarityToString() {
+#if IR_ACTIVE_LOW == IR_POLARITY_UNVERIFIED
+    return "UNVERIFIED";
+#elif IR_ACTIVE_LOW == IR_POLARITY_ACTIVE_LOW
+    return "ACTIVE_LOW";
+#else
+    return "ACTIVE_HIGH";
+#endif
+}
+
 struct IrDebouncerState {
     bool initialized = false;
     bool initializedCandidate = false;
     IrMedicineStatus candidateStatus = IR_STATUS_UNKNOWN;
+    int candidateRawLevel = -1;
     bool candidateConnected = false;
     bool candidateValid = false;
     unsigned long candidateSinceMs = 0;
@@ -274,6 +287,28 @@ struct IrDebouncerState {
 };
 
 static IrDebouncerState g_irDebouncer;
+static bool g_irLogNextPayloadTx = true;
+
+static void logIrDiagnostics(const char* tag, unsigned long nowMs, const TelemetryState& snap) {
+    const char* rawName = (snap.irRawLevel == HIGH) ? "HIGH" : (snap.irRawLevel == LOW ? "LOW" : "N/A");
+    Serial.printf(
+        "%s T=%lu.%03lus | GPIO%d=%d (%s) | Mode=%s | Polarity=%s | Status=%s | Connected=%s | Valid=%s | SampleMs=%lu | ChangedMs=%lu | TxMs=%lu\n",
+        tag,
+        nowMs / 1000UL,
+        nowMs % 1000UL,
+        IR_SENSOR_PIN,
+        snap.irRawLevel,
+        rawName,
+        irModeToString(),
+        irPolarityToString(),
+        irStatusToString(snap.irStatus),
+        snap.irSensorConnected ? "true" : "false",
+        snap.irSensorValid ? "true" : "false",
+        snap.irLastSampledMs,
+        snap.irLastChangedMs,
+        snap.irLastTransmittedMs
+    );
+}
 
 static void initIrPayloadSensor() {
 #if !IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED
@@ -285,17 +320,22 @@ static void initIrPayloadSensor() {
 #if IR_SENSOR_MODE == IR_MODE_ANALOG_WINDOW
     analogReadResolution(12);
     analogSetPinAttenuation(IR_SENSOR_PIN, ADC_11db);
-    Serial.printf("[IR] Initialized analog_window on GPIO%d (valid %d..%d mV, activeLow=%d)\n",
-                  IR_SENSOR_PIN, IR_ADC_VALID_MIN_MV, IR_ADC_VALID_MAX_MV, IR_ACTIVE_LOW);
+    Serial.printf("[IR] Initialized analog_window on GPIO%d (valid %d..%d mV, polarity=%s (%d))\n",
+                  IR_SENSOR_PIN, IR_ADC_VALID_MIN_MV, IR_ADC_VALID_MAX_MV, irPolarityToString(), IR_ACTIVE_LOW);
+#elif IR_SENSOR_MODE == IR_MODE_DIGITAL_EXPLICIT
+    pinMode(IR_SENSOR_PIN, IR_USE_INTERNAL_PULLUP ? INPUT_PULLUP : INPUT);
+    Serial.printf("[IR] Initialized digital_explicit on GPIO%d (polarity=%s (%d), debounce=%dms, GPIO25=unconnected)\n",
+                  IR_SENSOR_PIN, irPolarityToString(), IR_ACTIVE_LOW, IR_DEBOUNCE_MS);
 #else
     pinMode(IR_SENSOR_PIN, IR_USE_INTERNAL_PULLUP ? INPUT_PULLUP : INPUT);
-    Serial.printf("[IR] Initialized %s on GPIO%d (sense=%d, activeLow=%d, debounce=%dms)\n",
-                  irModeToString(), IR_SENSOR_PIN, IR_SENSE_PIN, IR_ACTIVE_LOW, IR_DEBOUNCE_MS);
+    Serial.printf("[IR] Initialized %s on GPIO%d (sense=%d, polarity=%s (%d), debounce=%dms)\n",
+                  irModeToString(), IR_SENSOR_PIN, IR_SENSE_PIN, irPolarityToString(), IR_ACTIVE_LOW, IR_DEBOUNCE_MS);
 #endif
 #endif
 }
 
-static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, bool& outValid) {
+static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, bool& outValid, int& outRawLevel) {
+    outRawLevel = -1;
 #if !IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED
     outStatus = IR_STATUS_UNKNOWN;
     outConnected = false;
@@ -310,12 +350,19 @@ static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, b
         return;
     }
     const int rawLevel = digitalRead(IR_SENSOR_PIN);
-    const bool detected = IR_ACTIVE_LOW ? (rawLevel == LOW) : (rawLevel == HIGH);
+    outRawLevel = rawLevel;
     outConnected = true;
+#if IR_ACTIVE_LOW == IR_POLARITY_UNVERIFIED
+    outValid = false;
+    outStatus = IR_STATUS_UNKNOWN;
+#else
+    const bool detected = (IR_ACTIVE_LOW == IR_POLARITY_ACTIVE_LOW) ? (rawLevel == LOW) : (rawLevel == HIGH);
     outValid = true;
     outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#endif
 #elif IR_SENSOR_MODE == IR_MODE_ANALOG_WINDOW
     const uint32_t mv = analogReadMilliVolts(IR_SENSOR_PIN);
+    outRawLevel = (int)mv;
     if (mv < IR_ADC_VALID_MIN_MV || mv > IR_ADC_VALID_MAX_MV) {
         outStatus = IR_STATUS_UNKNOWN;
         outConnected = false;
@@ -323,11 +370,15 @@ static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, b
         return;
     }
     outConnected = true;
+#if IR_ACTIVE_LOW == IR_POLARITY_UNVERIFIED
+    outValid = false;
+    outStatus = IR_STATUS_UNKNOWN;
+#else
     outValid = true;
     const int lowThresh = IR_ADC_PRESENT_MV - (IR_ADC_HYSTERESIS_MV / 2);
     const int highThresh = IR_ADC_PRESENT_MV + (IR_ADC_HYSTERESIS_MV / 2);
     bool detected = false;
-    if (IR_ACTIVE_LOW) {
+    if (IR_ACTIVE_LOW == IR_POLARITY_ACTIVE_LOW) {
         if (g_irDebouncer.lastAnalogPresentMv == 1) detected = ((int)mv <= highThresh);
         else detected = ((int)mv <= lowThresh);
     } else {
@@ -336,12 +387,19 @@ static void sampleRawIrSensor(IrMedicineStatus& outStatus, bool& outConnected, b
     }
     g_irDebouncer.lastAnalogPresentMv = detected ? 1 : 0;
     outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#endif
 #elif IR_SENSOR_MODE == IR_MODE_DIGITAL_EXPLICIT
     const int rawLevel = digitalRead(IR_SENSOR_PIN);
-    const bool detected = IR_ACTIVE_LOW ? (rawLevel == LOW) : (rawLevel == HIGH);
+    outRawLevel = rawLevel;
     outConnected = true;
+#if IR_ACTIVE_LOW == IR_POLARITY_UNVERIFIED
+    outValid = false;
+    outStatus = IR_STATUS_UNKNOWN;
+#else
+    const bool detected = (IR_ACTIVE_LOW == IR_POLARITY_ACTIVE_LOW) ? (rawLevel == LOW) : (rawLevel == HIGH);
     outValid = true;
     outStatus = detected ? IR_STATUS_PRESENT : IR_STATUS_ABSENT;
+#endif
 #else
     outStatus = IR_STATUS_UNKNOWN;
     outConnected = false;
@@ -357,16 +415,19 @@ static void updateIrPayloadSensor(unsigned long nowMs) {
     g_irDebouncer.lastSampleAtMs = nowMs;
 
     IrMedicineStatus rawStatus = IR_STATUS_UNKNOWN;
+    int rawLevel = -1;
     bool rawConnected = false;
     bool rawValid = false;
-    sampleRawIrSensor(rawStatus, rawConnected, rawValid);
+    sampleRawIrSensor(rawStatus, rawConnected, rawValid, rawLevel);
 
     if (!g_irDebouncer.initializedCandidate ||
         rawStatus != g_irDebouncer.candidateStatus ||
+        rawLevel != g_irDebouncer.candidateRawLevel ||
         rawConnected != g_irDebouncer.candidateConnected ||
         rawValid != g_irDebouncer.candidateValid) {
         g_irDebouncer.initializedCandidate = true;
         g_irDebouncer.candidateStatus = rawStatus;
+        g_irDebouncer.candidateRawLevel = rawLevel;
         g_irDebouncer.candidateConnected = rawConnected;
         g_irDebouncer.candidateValid = rawValid;
         g_irDebouncer.candidateSinceMs = nowMs;
@@ -376,6 +437,7 @@ static void updateIrPayloadSensor(unsigned long nowMs) {
 
     if (!IR_SENSOR_ENABLED || IR_SENSOR_MODE == IR_MODE_DISABLED) {
         g_state.irStatus = IR_STATUS_UNKNOWN;
+        g_state.irRawLevel = -1;
         g_state.irSensorConnected = false;
         g_state.irSensorValid = false;
         g_irDebouncer.initialized = true;
@@ -383,38 +445,71 @@ static void updateIrPayloadSensor(unsigned long nowMs) {
         return;
     }
 
-    if (rawConnected && rawValid) {
+    if (rawConnected) {
         g_state.irLastSampledMs = nowMs;
     }
+
+    bool shouldLogChange = false;
+    TelemetryState diagSnap;
 
     if (nowMs - g_irDebouncer.candidateSinceMs >= IR_DEBOUNCE_MS || !g_irDebouncer.initialized) {
         const bool firstInit = !g_irDebouncer.initialized;
         g_irDebouncer.initialized = true;
         const bool stateChanged =
             (g_state.irStatus != g_irDebouncer.candidateStatus) ||
+            (g_state.irRawLevel != g_irDebouncer.candidateRawLevel) ||
             (g_state.irSensorConnected != g_irDebouncer.candidateConnected) ||
             (g_state.irSensorValid != g_irDebouncer.candidateValid);
 
-        if (stateChanged || (firstInit && g_irDebouncer.candidateValid)) {
+        if (stateChanged || (firstInit && g_irDebouncer.candidateConnected)) {
             g_state.irStatus = g_irDebouncer.candidateStatus;
+            g_state.irRawLevel = g_irDebouncer.candidateRawLevel;
             g_state.irSensorConnected = g_irDebouncer.candidateConnected;
             g_state.irSensorValid = g_irDebouncer.candidateValid;
             g_state.irHasChanged = true;
             g_state.irLastChangedMs = nowMs;
             g_state.dirty = true;
-            Serial.printf("[IR] Medicine state -> %s (connected=%s valid=%s)\n",
-                          irStatusToString(g_state.irStatus),
-                          g_state.irSensorConnected ? "true" : "false",
-                          g_state.irSensorValid ? "true" : "false");
+            diagSnap = g_state;
+            shouldLogChange = true;
         }
     }
 
-    if (g_state.irSensorConnected && g_state.irSensorValid &&
+    if (g_state.irSensorConnected &&
         (nowMs - g_state.irLastTransmittedMs >= IR_KEEPALIVE_MS)) {
         g_state.dirty = true;
     }
 
     xSemaphoreGive(g_stateMutex);
+
+    if (shouldLogChange) {
+        g_irLogNextPayloadTx = true;
+        logIrDiagnostics("[IR-DIAG][CHG]", nowMs, diagSnap);
+    }
+}
+
+static bool formatIsoUtcFromMonoMs(unsigned long eventMs, unsigned long nowMs, char* outBuf, size_t outLen) {
+    if (!outBuf || outLen < 25 || eventMs == 0 || nowMs < eventMs) return false;
+    time_t nowSec = time(nullptr);
+    if (nowSec < 1700000000L) return false;
+    struct timeval tv;
+    gettimeofday(&tv, nullptr);
+    uint64_t epochMs = ((uint64_t)tv.tv_sec * 1000ULL) + (uint64_t)(tv.tv_usec / 1000L);
+    uint64_t ageMs = (uint64_t)(nowMs - eventMs);
+    if (epochMs <= ageMs) return false;
+    uint64_t targetMs = epochMs - ageMs;
+    time_t targetSec = (time_t)(targetMs / 1000ULL);
+    unsigned int targetSubMs = (unsigned int)(targetMs % 1000ULL);
+    struct tm tmUtc;
+    if (!gmtime_r(&targetSec, &tmUtc)) return false;
+    snprintf(outBuf, outLen, "%04d-%02d-%02dT%02d:%02d:%02d.%03uZ",
+             tmUtc.tm_year + 1900,
+             tmUtc.tm_mon + 1,
+             tmUtc.tm_mday,
+             tmUtc.tm_hour,
+             tmUtc.tm_min,
+             tmUtc.tm_sec,
+             targetSubMs);
+    return true;
 }
 
 // Build JSON matching backend/contracts/telemetry-websocket.md and Render /device WS API
@@ -665,19 +760,43 @@ static String buildTelemetryJson() {
     pl["sensorConnected"] = snap.irSensorConnected;
     pl["sensorValid"] = snap.irSensorValid;
     pl["sensorMode"] = irModeToString();
-    if (snap.irLastSampledMs > 0) {
-        pl["sampleAgeMs"] = (unsigned long)(nowMs - snap.irLastSampledMs);
+    char isoBuf[32];
+    if (snap.irLastSampledMs > 0 && nowMs >= snap.irLastSampledMs) {
+        const unsigned long sampleAge = nowMs - snap.irLastSampledMs;
+        if (sampleAge <= 86400000UL) pl["sampleAgeMs"] = sampleAge;
+        else pl["sampleAgeMs"] = nullptr;
+        if (snap.irSensorConnected && snap.irSensorValid && formatIsoUtcFromMonoMs(snap.irLastSampledMs, nowMs, isoBuf, sizeof(isoBuf))) {
+            pl["lastUpdatedAt"] = String(isoBuf);
+        } else {
+            pl["lastUpdatedAt"] = nullptr;
+        }
     } else {
         pl["sampleAgeMs"] = nullptr;
+        pl["lastUpdatedAt"] = nullptr;
     }
-    if (snap.irHasChanged && snap.irLastChangedMs > 0) {
-        pl["changedAgoMs"] = (unsigned long)(nowMs - snap.irLastChangedMs);
+    if (snap.irHasChanged && snap.irLastChangedMs > 0 && nowMs >= snap.irLastChangedMs) {
+        const unsigned long changedAgo = nowMs - snap.irLastChangedMs;
+        if (changedAgo <= 86400000UL) pl["changedAgoMs"] = changedAgo;
+        else pl["changedAgoMs"] = nullptr;
+        if (snap.irSensorConnected && snap.irSensorValid && formatIsoUtcFromMonoMs(snap.irLastChangedMs, nowMs, isoBuf, sizeof(isoBuf))) {
+            pl["lastChangedAt"] = String(isoBuf);
+        } else {
+            pl["lastChangedAt"] = nullptr;
+        }
     } else {
         pl["changedAgoMs"] = nullptr;
+        pl["lastChangedAt"] = nullptr;
     }
     if (snap.irSensorConnected && snap.irSensorValid) {
         if (snap.irStatus == IR_STATUS_PRESENT) doc["payloadStatus"] = "Medicine Present";
         else if (snap.irStatus == IR_STATUS_ABSENT) doc["payloadStatus"] = "Medicine Absent";
+    }
+
+    if (g_irLogNextPayloadTx) {
+        g_irLogNextPayloadTx = false;
+        String plOut;
+        serializeJson(pl, plOut);
+        Serial.printf("[IR-TX] payload=%s\n", plOut.c_str());
     }
 
     String out;
@@ -1282,5 +1401,7 @@ void loop() {
             (unsigned long)snap.mavPacketsInvalid,
             mavFresh ? "YES" : "NO"
         );
+        logIrDiagnostics("[IR-DIAG]", now, snap);
+        g_irLogNextPayloadTx = true;
     }
 }

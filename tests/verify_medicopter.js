@@ -554,11 +554,22 @@ function createHarness() {
         assert.strictEqual(elems['dash-batt-pct'].textContent, '74%');
         assert.strictEqual(elems['gps-val-hdg'].textContent, '172°');
         assert.strictEqual(snap2.socketStatusLabel, 'CONNECTED');
-        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'SENSOR UNAVAILABLE');
-        assert.strictEqual(elems['dash-ir-sensor-state'].textContent, 'Disconnected');
-        assert.strictEqual(elems['dash-ir-last-updated'].textContent, 'N/A');
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'UNKNOWN');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#D97706]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Waiting for valid sensor data');
 
-        // Verify IR sensor live PRESENT -> ABSENT -> disconnected/UNKNOWN rendering on Dashboard Overview 6th KPI Card
+        // Verify connected-but-unverified sensor remains UNKNOWN (connection never proves medicine)
+        realSvc.ingestTelemetryPacket({
+            deviceId: 'MEDICOPTER-01',
+            timestampMs: 25800,
+            payload: { medicineStatus: 'UNKNOWN', sensorConnected: true, sensorValid: false, sensorMode: 'digital_explicit' }
+        });
+        renderAllPages(realSvc.getLatestTelemetry(), realSvc);
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'UNKNOWN');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#D97706]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Waiting for valid sensor data');
+
+        // Verify IR sensor live PRESENT -> ABSENT -> disconnected/UNKNOWN -> STALE on Dashboard Overview 6th KPI Box
         espWs.send(JSON.stringify({
             ...fixtures.validBattCellsAndImprovedGps,
             deviceId: 'MEDICOPTER-01',
@@ -570,10 +581,9 @@ function createHarness() {
             await new Promise((resolve) => setTimeout(resolve, 40));
         }
         renderAllPages(realSvc.getLatestTelemetry(), realSvc);
-        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'MEDICINE PRESENT');
-        assert.strictEqual(elems['dash-ir-sensor-state'].textContent, 'Connected');
-        const tsAfterPresent = elems['dash-ir-last-updated'].textContent;
-        assert.notStrictEqual(tsAfterPresent, 'N/A');
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'PRESENT');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#16A34A]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Medicine detected');
 
         espWs.send(JSON.stringify({
             ...fixtures.validBattCellsAndImprovedGps,
@@ -586,10 +596,11 @@ function createHarness() {
             await new Promise((resolve) => setTimeout(resolve, 40));
         }
         renderAllPages(realSvc.getLatestTelemetry(), realSvc);
-        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'MEDICINE ABSENT');
-        assert.strictEqual(elems['dash-ir-sensor-state'].textContent, 'Connected');
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'ABSENT');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#DC2626]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Medicine not detected');
 
-        // Disconnected sensor packet never displays ABSENT or duplicates UNKNOWN on Dashboard
+        // Disconnected sensor packet never displays ABSENT; shows UNKNOWN & Waiting for valid sensor data
         espWs.send(JSON.stringify({
             ...fixtures.validBattCellsAndImprovedGps,
             deviceId: 'MEDICOPTER-01',
@@ -601,18 +612,48 @@ function createHarness() {
             await new Promise((resolve) => setTimeout(resolve, 40));
         }
         renderAllPages(realSvc.getLatestTelemetry(), realSvc);
-        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'SENSOR UNAVAILABLE');
-        assert.strictEqual(elems['dash-ir-sensor-state'].textContent, 'Disconnected');
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'UNKNOWN');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#D97706]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Waiting for valid sensor data');
 
-        // Device WS disconnect must show SENSOR UNAVAILABLE (never stale PRESENT/ABSENT)
+        // Stale IR reading (>5s age while WS stays OPEN) must show STALE
+        espWs.send(JSON.stringify({
+            ...fixtures.validBattCellsAndImprovedGps,
+            deviceId: 'MEDICOPTER-01',
+            timestampMs: 27200,
+            payload: { medicineStatus: 'PRESENT', sensorConnected: true, sensorValid: true, sensorMode: 'digital_explicit', sampleAgeMs: 6500 }
+        }));
+        const dlStale = Date.now() + 3000;
+        while (Date.now() < dlStale && (!realSvc.getLatestTelemetry().payload || !realSvc.getLatestTelemetry().payload.isStale)) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        renderAllPages(realSvc.getLatestTelemetry(), realSvc);
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'STALE');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#D97706]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Waiting for fresh sensor data');
+
+        // Restore PRESENT before disconnect check
+        espWs.send(JSON.stringify({
+            ...fixtures.validBattCellsAndImprovedGps,
+            deviceId: 'MEDICOPTER-01',
+            timestampMs: 27400,
+            payload: { medicineStatus: 'PRESENT', sensorConnected: true, sensorValid: true, sensorMode: 'digital_explicit', sampleAgeMs: 15 }
+        }));
+        const dlRest = Date.now() + 3000;
+        while (Date.now() < dlRest && (!realSvc.getLatestTelemetry().payload || realSvc.getLatestTelemetry().payload.medicineStatus !== 'PRESENT')) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+
+        // Device WS disconnect must degrade to STALE (never show stale PRESENT/ABSENT)
         espWs.close();
         const dl6 = Date.now() + 3000;
         while (Date.now() < dl6 && realSvc.getLatestTelemetry().health.connection.wsOpen) {
             await new Promise((resolve) => setTimeout(resolve, 40));
         }
         renderAllPages(realSvc.getLatestTelemetry(), realSvc);
-        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'SENSOR UNAVAILABLE');
-        assert.strictEqual(elems['dash-ir-sensor-state'].textContent, 'Disconnected');
+        assert.strictEqual(elems['dash-ir-status-text'].textContent, 'STALE');
+        assert.ok(elems['dash-ir-status-text'].className.includes('text-[#D97706]'));
+        assert.strictEqual(elems['dash-ir-desc'].textContent, 'Waiting for fresh sensor data');
         realSvc.stop();
         console.log('[PASS] End-to-End Frontend TelemetryService <-> Real Backend WSS/Socket.IO integration verified');
     } finally {

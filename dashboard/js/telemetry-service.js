@@ -688,6 +688,7 @@
             this.lastValidMotorPwmAt = null;
             this.lastEscRpmAt = null;
             this.lastPayloadSensorAt = null;
+            this._payloadStaleEmittedAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this.connectionError = this._getResolvedSocketUrl()
@@ -1867,6 +1868,7 @@
             this.lastValidMotorPwmAt = null;
             this.lastEscRpmAt = null;
             this.lastPayloadSensorAt = null;
+            this._payloadStaleEmittedAt = null;
             this.packetCount = 0;
             this.lastRawPacket = null;
             this._initTelemetryState();
@@ -1901,6 +1903,7 @@
         _checkStaleNow(nowMs = Date.now()) {
             const pktStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
             const gpsStale = this.lastGpsAt !== null && nowMs - this.lastGpsAt > SUBSYSTEM_STALE_MS;
+            const payloadStale = this.lastPayloadSensorAt !== null && nowMs - this.lastPayloadSensorAt > SUBSYSTEM_STALE_MS;
             let changed = false;
 
             if (pktStale) {
@@ -1929,6 +1932,12 @@
             }
             if (!gpsStale) {
                 this._gpsStaleEmittedAt = null;
+            }
+            if (payloadStale && this.lastPayloadSensorAt !== null && !this._payloadStaleEmittedAt) {
+                this._payloadStaleEmittedAt = this.lastPayloadSensorAt;
+                changed = true;
+            } else if (!payloadStale) {
+                this._payloadStaleEmittedAt = null;
             }
             return changed;
         }
@@ -2487,14 +2496,17 @@
                     this.lastPayloadSensorAt = typeof plIn.sampleAgeMs === 'number'
                         ? recvNow - Math.max(0, plIn.sampleAgeMs)
                         : (updatedMs !== null ? updatedMs : this.lastPacketAt);
+                    this._payloadStaleEmittedAt = null;
                 } else {
                     this.lastPayloadSensorAt = null;
+                    this._payloadStaleEmittedAt = null;
                 }
                 s.payload = {
                     medicineStatus: plStatus,
                     sensorConnected: plConnected,
                     sensorValid: plValid,
                     sensorMode: typeof plIn.sensorMode === 'string' ? plIn.sensorMode : 'unconfigured',
+                    isStale: Boolean(plIn.isStale),
                     lastChangedAt: changedMs !== null ? new Date(changedMs).toISOString() : null,
                     lastChangedAtMs: changedMs,
                     lastUpdatedAt: updatedMs !== null ? new Date(updatedMs).toISOString() : null,
@@ -2919,11 +2931,13 @@
                         ? Math.max(0, now - parsedPayload.changedAgoMs)
                         : (prevSt !== parsedPayload.medicineStatus || !(s.payload && s.payload.lastChangedAtMs) ? sampleTs : s.payload.lastChangedAtMs);
                     this.lastPayloadSensorAt = sampleTs;
+                    this._payloadStaleEmittedAt = null;
                     s.payload = {
                         medicineStatus: parsedPayload.medicineStatus,
                         sensorConnected: true,
                         sensorValid: true,
                         sensorMode: parsedPayload.sensorMode,
+                        isStale: false,
                         lastChangedAt: new Date(changedTs).toISOString(),
                         lastChangedAtMs: changedTs,
                         lastUpdatedAt: new Date(sampleTs).toISOString(),
@@ -2933,11 +2947,13 @@
                     const prevSt = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
                     const changedNow = prevSt !== 'UNKNOWN';
                     this.lastPayloadSensorAt = null;
+                    this._payloadStaleEmittedAt = null;
                     s.payload = {
                         medicineStatus: 'UNKNOWN',
-                        sensorConnected: false,
+                        sensorConnected: Boolean(parsedPayload.sensorConnected),
                         sensorValid: false,
                         sensorMode: parsedPayload.sensorMode,
+                        isStale: Boolean(parsedPayload.sampleAgeMs !== null && parsedPayload.sampleAgeMs > SUBSYSTEM_STALE_MS),
                         lastChangedAt: changedNow ? new Date(now).toISOString() : (s.payload ? s.payload.lastChangedAt : null),
                         lastChangedAtMs: changedNow ? now : (s.payload ? s.payload.lastChangedAtMs : null),
                         lastUpdatedAt: s.payload ? s.payload.lastUpdatedAt : null,
@@ -3378,19 +3394,25 @@
         _evaluatePayloadState(nowMs, wsOpen, isStale) {
             const s = this.state;
             const payloadAgeMs = this.lastPayloadSensorAt !== null ? Math.max(0, nowMs - this.lastPayloadSensorAt) : null;
-            const isPayloadStale = this.lastPayloadSensorAt !== null && payloadAgeMs > SUBSYSTEM_STALE_MS;
-            const payloadOnline = Boolean(
+            const isPayloadStale = Boolean(
+                (this.lastPayloadSensorAt !== null && payloadAgeMs > SUBSYSTEM_STALE_MS) ||
+                (s.payload && s.payload.isStale)
+            );
+            const rawSensorConnected = Boolean(
                 wsOpen &&
                 !isStale &&
-                s.payload &&
-                s.payload.sensorConnected &&
-                s.payload.sensorValid &&
                 !isPayloadStale &&
+                s.payload &&
+                s.payload.sensorConnected
+            );
+            const payloadOnline = Boolean(
+                rawSensorConnected &&
+                s.payload.sensorValid &&
                 s.payload.medicineStatus !== 'UNKNOWN'
             );
             return {
                 medicineStatus: payloadOnline ? s.payload.medicineStatus : 'UNKNOWN',
-                sensorConnected: Boolean(payloadOnline),
+                sensorConnected: rawSensorConnected,
                 sensorValid: Boolean(payloadOnline),
                 sensorMode: !isStale && wsOpen && s.payload ? s.payload.sensorMode : 'unconfigured',
                 isStale: Boolean(isStale || isPayloadStale),

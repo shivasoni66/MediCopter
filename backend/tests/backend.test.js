@@ -791,6 +791,50 @@ async function waitForEvent(events, evtName, predicate = () => true, timeoutMs =
             assert.strictEqual(irStaleUpd.payload.sensorConnected, false);
             assert.strictEqual(irStaleUpd.payload.sensorValid, false);
 
+            // Unverified polarity packet (sensorConnected:true, sensorValid:false, digital_explicit) stays safely UNKNOWN
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 68500,
+                payload: {
+                    medicineStatus: 'UNKNOWN',
+                    sensorConnected: true,
+                    sensorValid: false,
+                    sensorMode: 'digital_explicit',
+                    sampleAgeMs: 25,
+                    lastUpdatedAt: null,
+                    lastChangedAt: null
+                }
+            }));
+            const irUnverifiedUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.sensorMode === 'digital_explicit' && t.payload.sensorValid === false);
+            assert.strictEqual(irUnverifiedUpd.payload.medicineStatus, 'UNKNOWN');
+            assert.strictEqual(irUnverifiedUpd.payload.sensorConnected, false);
+
+            // Verified digital_explicit packet with explicit ISO timestamps & sampleAgeMs propagates cleanly
+            dashEvents.length = 0;
+            devWs2.send(JSON.stringify({
+                ...fixtures.flySkyRcNoRssiSimonKPwm,
+                deviceId: TEST_DEVICE_ID,
+                timestampMs: 68750,
+                payload: {
+                    medicineStatus: 'PRESENT',
+                    sensorConnected: true,
+                    sensorValid: true,
+                    sensorMode: 'digital_explicit',
+                    sampleAgeMs: 15,
+                    changedAgoMs: 15,
+                    lastUpdatedAt: new Date().toISOString(),
+                    lastChangedAt: new Date().toISOString()
+                }
+            }));
+            const irExplicitUpd = await waitForEvent(dashEvents, 'telemetry:update', (t) => t.payload && t.payload.sensorMode === 'digital_explicit' && t.payload.medicineStatus === 'PRESENT');
+            assert.strictEqual(irExplicitUpd.payload.sensorConnected, true);
+            assert.strictEqual(irExplicitUpd.payload.sensorValid, true);
+            assert.strictEqual(irExplicitUpd.payloadStatus, 'Medicine Present');
+            assert.ok(typeof irExplicitUpd.payload.lastUpdatedAt === 'string');
+            assert.ok(typeof irExplicitUpd.payload.lastChangedAt === 'string');
+
             // Restoring fresh PRESENT then disconnecting WS must drop back to UNKNOWN
             dashEvents.length = 0;
             devWs2.send(JSON.stringify({

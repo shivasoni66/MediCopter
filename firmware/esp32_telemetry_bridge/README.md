@@ -13,15 +13,16 @@ Wireless MAVLink-to-WebSocket bridge connecting **Pixhawk 2.4.8 (TELEM2)** to th
 > Do **not** connect Pixhawk 5V to ESP32 3.3V. Power the ESP32 via USB or a regulated 5V BEC to `VIN`/`5V`.
 > Keep the separate **AI Thinker ESP32-CAM** independent from this bridge.
 
-### Optional IR Medicine Presence Sensor (Stage 1)
+### Medicine IR Presence Sensor (`digital_explicit` on Board A)
 
 | IR Signal | ESP32 DevKit V1 Pin | Notes |
 |---|---|---|
-| Sensor Output (`DO` or `AO`) | **GPIO33 (`ADC1_CH5`)** | Safe non-strapping pin (works with Wi-Fi active); `3.3V` max input (`10kΩ/20kΩ` divider if `5V` output) |
-| Connector / Power Sense | **GPIO25** | Used in `IR_MODE_DIGITAL_WITH_SENSE` with external pull-down so unplugged sensor reads `UNKNOWN` |
-| Sensor Ground | **GND** | Common ground required |
+| `VCC` | **3.3V** | Regulated 3.3V supply to IR sensor module |
+| `GND` | **GND** | Common ground required |
+| `OUT` | **GPIO33 (`ADC1_CH5`)** | Safe non-strapping digital input pin (`IR_MODE_DIGITAL_EXPLICIT`, 200 ms debounce) |
+| Sense Pin (`GPIO25`) | **Not connected** | Unused in `IR_MODE_DIGITAL_EXPLICIT` |
 
-Set `IR_SENSOR_ENABLED` to `1` in `bridge_config.h` (or `secrets.h`) only after physically wiring and verifying sensor voltage and polarity (`IR_ACTIVE_LOW`). Until enabled, `payload.medicineStatus` remains `"UNKNOWN"`.
+`bridge_config.h` configures `IR_SENSOR_ENABLED = 1`, `IR_SENSOR_MODE = IR_MODE_DIGITAL_EXPLICIT`, and `IR_ACTIVE_LOW = IR_POLARITY_UNVERIFIED (-1)` initially so USB serial `[IR-DIAG]` logs raw `GPIO33` (`HIGH`/`LOW`) while keeping `payload.medicineStatus = "UNKNOWN"` (`sensorValid = false`) until `IR_POLARITY_ACTIVE_LOW (1)` or `IR_POLARITY_ACTIVE_HIGH (0)` is confirmed via physical present/absent testing.
 
 ## 2. Required Arduino IDE Libraries
 

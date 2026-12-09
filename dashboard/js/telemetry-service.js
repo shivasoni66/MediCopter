@@ -643,15 +643,6 @@
             this.deliveryVersion = 0;
             this.availableDevices = [];
             this.allowedDeviceIds = [];
-            this.cameraConfigured = false;
-            this.cameras = [];
-            this.selectedCameraId = this.settings.droneId || 'MEDICOPTER-01';
-            this.cameraSubscribedId = null;
-            this.cameraViewerActive = false;
-            this.cameraSourceMode = 'wss';
-            this.cameraError = null;
-            this._cameraFrameListeners = new Set();
-            this._lastCameraFrameMeta = null;
 
             const savedOpSession = safeSessionGet(OPERATOR_SESSION_KEY, null);
             const savedExpiryMs = savedOpSession && savedOpSession.expiresAt ? Date.parse(savedOpSession.expiresAt) : NaN;
@@ -1397,12 +1388,7 @@
         }
 
         logoutOperator() {
-            this.unsubscribeCamera();
             this._clearOperatorSessionTimer();
-            this.cameraConfigured = false;
-            this.cameras = [];
-            this.cameraError = null;
-            this._lastCameraFrameMeta = null;
             this.availableDevices = [];
             this.allowedDeviceIds = [];
             this.deliveryVersion += 1;
@@ -1588,189 +1574,9 @@
             return res;
         }
 
-        subscribeCameraFrames(listener) {
-            if (typeof listener !== 'function') return () => { };
-            this._cameraFrameListeners.add(listener);
-            return () => this._cameraFrameListeners.delete(listener);
-        }
-
-        _emitCameraFrame(framePayload) {
-            this._cameraFrameListeners.forEach((fn) => {
-                try {
-                    fn(framePayload);
-                } catch (_) { }
-            });
-        }
-
-        _applyCameraList(data) {
-            if (!data || typeof data !== 'object') return;
-            this.cameraConfigured = Boolean(data.cameraConfigured);
-            this.cameras = Array.isArray(data.cameras) ? data.cameras.map((c) => ({ ...c })) : [];
-            if (this.cameras.length === 1) {
-                this.selectedCameraId = this.cameras[0].deviceId;
-                return;
-            }
-            const hasSelected = this.cameras.some((c) => c.deviceId === this.selectedCameraId);
-            if (!hasSelected) {
-                const preferred = this.cameras.find((c) => c.deviceId === this.settings.droneId) || this.cameras[0];
-                this.selectedCameraId = preferred ? preferred.deviceId : (this.settings.droneId || 'MEDICOPTER-01');
-            }
-        }
-
-        _applyCameraStatus(payload) {
-            if (!payload || typeof payload !== 'object') return;
-            if (Object.prototype.hasOwnProperty.call(payload, 'cameraConfigured')) {
-                this.cameraConfigured = Boolean(payload.cameraConfigured);
-            }
-            const cam = payload.camera;
-            if (!cam || !cam.deviceId) return;
-            const idx = this.cameras.findIndex((c) => c.deviceId === cam.deviceId);
-            if (idx >= 0) this.cameras[idx] = { ...cam };
-            else this.cameras.push({ ...cam });
-            if (cam.deviceId === this.selectedCameraId && (cam.state === 'ready' || cam.state === 'starting' || cam.state === 'connecting' || cam.state === 'live')) {
-                this.cameraError = null;
-            }
-            if (this.cameraSourceMode === 'wss' && cam.deviceId === this.selectedCameraId && cam.state !== 'live') {
-                this._lastCameraFrameMeta = null;
-                this._emitCameraFrame(null);
-            }
-        }
-
-        async fetchCameras() {
-            if (!this._getOperatorAuthToken()) {
-                return { ok: false, status: 401, error: 'Operator authentication required.' };
-            }
-            const res = await this._apiRequest('/api/cameras');
-            if (res.ok && res.data) {
-                this.operatorAuthRequired = false;
-                this.cameraError = null;
-                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
-                this._applyCameraList(res.data);
-                this._emit();
-            } else if (!res.unconfigured && res.status !== 401) {
-                this.cameraConfigured = false;
-                this.cameras = [];
-                this.cameraError = res.status === 404
-                    ? 'Backend WSS camera relay (/api/cameras, /camera) is not deployed on this server (HTTP 404). Open dashboard locally over HTTP and select Local Camera (mDNS), or deploy the updated backend.'
-                    : (res.error || 'Unable to query backend camera relay.');
-                this._emit();
-            }
-            return res;
-        }
-
-        subscribeCamera(deviceId) {
-            const targetId = String(deviceId || this.selectedCameraId || '').trim();
-            if (!targetId) return false;
-            if (!this.operatorAuthenticated || !this._getOperatorAuthToken()) {
-                this._emit();
-                return false;
-            }
-            if (!this.socket || !this.socket.connected) {
-                this._emit();
-                return false;
-            }
-            if (this.cameraSubscribedId === targetId) {
-                return true;
-            }
-            this.cameraSubscribedId = targetId;
-            this.cameraError = null;
-            this.socket.emit('camera:subscribe', { deviceId: targetId });
-            this._emit();
-            return true;
-        }
-
-        unsubscribeCamera() {
-            this.cameraViewerActive = false;
-            const prev = this.cameraSubscribedId;
-            this.cameraSubscribedId = null;
-            this._lastCameraFrameMeta = null;
-            if (prev && this.socket && this.socket.connected) {
-                try {
-                    this.socket.emit('camera:unsubscribe', { deviceId: prev });
-                } catch (_) { }
-            }
-            this._emitCameraFrame(null);
-            this._emit();
-        }
-
         getLocalCameraStreamUrl() {
             const cfg = (typeof global !== 'undefined' && global.MEDICOPTER_CONFIG) || {};
             return typeof cfg.LOCAL_CAMERA_STREAM_URL === 'string' ? cfg.LOCAL_CAMERA_STREAM_URL.trim() : '';
-        }
-
-        setCameraSourceMode(mode) {
-            const nextMode = mode === 'local_http' ? 'local_http' : 'wss';
-            if (this.cameraSourceMode === nextMode) return;
-            this.cameraSourceMode = nextMode;
-            this.cameraError = null;
-            if (nextMode === 'local_http') {
-                const prevSub = this.cameraSubscribedId;
-                this.cameraSubscribedId = null;
-                this._lastCameraFrameMeta = null;
-                if (prevSub && this.socket && this.socket.connected) {
-                    try {
-                        this.socket.emit('camera:unsubscribe', { deviceId: prevSub });
-                    } catch (_) { }
-                }
-                this._emitCameraFrame(null);
-                this._emit();
-                return;
-            }
-            if (this.cameraViewerActive) {
-                this.enterLiveVideoView().catch(() => { });
-            } else {
-                this._emit();
-            }
-        }
-
-        async enterLiveVideoView() {
-            this.cameraViewerActive = true;
-            this.cameraError = null;
-            if (this.cameraSourceMode === 'local_http') {
-                this._emit();
-                return;
-            }
-            if (!this._getOperatorAuthToken()) {
-                this._emit();
-                return;
-            }
-            const res = await this.fetchCameras();
-            if (this.cameraViewerActive && this.cameraSourceMode === 'wss' && res.ok && this.cameraConfigured && this.selectedCameraId) {
-                this.subscribeCamera(this.selectedCameraId);
-            }
-        }
-
-        selectCamera(deviceId) {
-            const cleanId = String(deviceId || '').trim();
-            if (!cleanId) return;
-            const prevSubscribed = this.cameraSubscribedId;
-            this.selectedCameraId = cleanId;
-            this.cameraError = null;
-            this._lastCameraFrameMeta = null;
-            this._emitCameraFrame(null);
-            if (this.cameraSourceMode === 'wss' && this.cameraViewerActive && prevSubscribed !== cleanId) {
-                this.cameraSubscribedId = null;
-                this.subscribeCamera(cleanId);
-            } else {
-                this._emit();
-            }
-        }
-
-        async reconnectCameraStream() {
-            this.cameraError = null;
-            if (this.cameraSourceMode !== 'wss') {
-                this._emit();
-                return;
-            }
-            if (this.cameraSubscribedId && this.socket && this.socket.connected) {
-                try {
-                    this.socket.emit('camera:unsubscribe', { deviceId: this.cameraSubscribedId });
-                } catch (_) { }
-            }
-            this.cameraSubscribedId = null;
-            this._lastCameraFrameMeta = null;
-            this._emitCameraFrame(null);
-            await this.enterLiveVideoView();
         }
 
         // Operator Mission CRUD (Persists to MongoDB via REST when backend API URL is configured)
@@ -2228,7 +2034,6 @@
                 this.socket = null;
             }
             this.ws = null;
-            this.cameraSubscribedId = null;
         }
 
         _checkStaleNow(nowMs = Date.now()) {
@@ -2561,10 +2366,6 @@
                     this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
                     sock.emit('device:request_status', { deviceId: this.settings.droneId });
                     this._hydrateFromBackendRest({ fromReconnect: wasReconnect }).catch(() => { });
-                    if (this.cameraViewerActive && this._getOperatorAuthToken()) {
-                        this.cameraSubscribedId = null;
-                        this.enterLiveVideoView().catch(() => { });
-                    }
                     this._emit();
                 });
 
@@ -2575,16 +2376,6 @@
                     this.socketStatusLabel = willAutoReconnect ? 'RECONNECTING' : 'DISCONNECTED';
                     this.deviceWsOpen = false;
                     this.telemetryValid = false;
-                    this.cameraSubscribedId = null;
-                    this._lastCameraFrameMeta = null;
-                    this.cameras = this.cameras.map((cam) => ({
-                        ...cam,
-                        connected: false,
-                        streaming: false,
-                        measuredFps: 0,
-                        state: this.cameraConfigured ? 'offline' : 'no_camera_configured'
-                    }));
-                    this._emitCameraFrame(null);
                     this.connectionState = willAutoReconnect ? 'reconnecting' : 'disconnected';
                     this.connectionError = `Backend disconnected (${reason || 'network'}). Auto-reconnecting...`;
                     this._addLog('Backend', `Socket.IO disconnected (${reason || 'unknown'}).`);
@@ -2694,69 +2485,6 @@
                 sock.on('delivery:updated', () => {
                     if (!isCurrentSock()) return;
                     this.deliveryVersion += 1;
-                    this._emit();
-                });
-
-                sock.on('camera:list', (payload) => {
-                    if (!isCurrentSock()) return;
-                    this._applyCameraList(payload);
-                    this._emit();
-                });
-
-                sock.on('camera:status', (payload) => {
-                    if (!isCurrentSock()) return;
-                    this._applyCameraStatus(payload);
-                    this._emit();
-                });
-
-                sock.on('camera:error', (payload) => {
-                    if (!isCurrentSock()) return;
-                    if (this.cameraSourceMode !== 'wss') return;
-                    this.cameraError = payload && payload.error ? payload.error : 'Camera stream unavailable.';
-                    this._emit();
-                });
-
-                sock.on('camera:frame', (payload) => {
-                    if (!isCurrentSock() || !this.backendConnected) return;
-                    if (this.cameraSourceMode !== 'wss' || !this.cameraViewerActive || !payload || payload.deviceId !== this.selectedCameraId) {
-                        return;
-                    }
-                    if (
-                        this._lastCameraFrameMeta &&
-                        this._lastCameraFrameMeta.deviceId === payload.deviceId &&
-                        typeof payload.seq === 'number' &&
-                        payload.seq > 0 &&
-                        this._lastCameraFrameMeta.seq > 0 &&
-                        payload.seq <= this._lastCameraFrameMeta.seq
-                    ) {
-                        return;
-                    }
-                    this.cameraError = null;
-                    const idx = this.cameras.findIndex((c) => c.deviceId === payload.deviceId);
-                    if (idx >= 0) {
-                        this.cameras[idx] = {
-                            ...this.cameras[idx],
-                            connected: true,
-                            streaming: true,
-                            state: 'live',
-                            lastFrameAt: payload.timestampMs ? new Date(payload.timestampMs).toISOString() : new Date().toISOString(),
-                            resolution: payload.resolution || this.cameras[idx].resolution || null,
-                            measuredFps: typeof payload.fps === 'number' ? payload.fps : this.cameras[idx].measuredFps,
-                            isTestStream: Boolean(payload.isTestFrame)
-                        };
-                    }
-                    this._lastCameraFrameMeta = {
-                        deviceId: payload.deviceId,
-                        seq: payload.seq || 0,
-                        timestampMs: payload.timestampMs || Date.now(),
-                        width: payload.width || null,
-                        height: payload.height || null,
-                        resolution: payload.resolution || null,
-                        fps: typeof payload.fps === 'number' ? payload.fps : 0,
-                        byteLength: payload.byteLength || 0,
-                        isTestFrame: Boolean(payload.isTestFrame)
-                    };
-                    this._emitCameraFrame(payload);
                     this._emit();
                 });
 
@@ -3707,15 +3435,14 @@
                         : 'Connected';
 
             const hasGpsFix = s.lat !== null && s.lng !== null && s.gpsFix !== 'No Fix';
+            const hasFreshGps = wsOpen && !isStale && !isGpsStale && this.lastGpsAt !== null;
             const gpsStatus = !wsOpen
                 ? 'Disconnected'
                 : this.lastGpsAt === null
                     ? 'Waiting for Data'
                     : isStale || isGpsStale
                         ? 'Stale'
-                        : hasGpsFix
-                            ? 'Connected'
-                            : 'No Fix';
+                        : 'Connected';
 
             const { effectiveVoltageStatus, batteryValidationMsg, hasValidVolt, isInvalidVolt, isUnverifiedVolt } = battDiag;
             const hasBattPct = s.batteryPct !== null;
@@ -3758,132 +3485,206 @@
                 rpm: s.rpm
             });
             const servoHasPwm = wsOpen && !isStale && Array.isArray(s.servoOutputsUs) && s.servoOutputsUs.length > 0 && !(this.lastServoAt !== null && nowMs - this.lastServoAt > SUBSYSTEM_STALE_MS);
-            const servoPhysicalConfirmed = wsOpen && !isStale && s.payloadStatus !== 'Not Reported';
-            const servoCardStatus = servoPhysicalConfirmed
-                ? 'Connected'
-                : s.payloadStatus !== 'Not Reported'
-                    ? (!wsOpen ? 'Disconnected' : 'Stale')
-                    : 'Not Reported';
+            const servoCardStatus = !wsOpen
+                ? 'Disconnected'
+                : isStale
+                    ? 'Stale'
+                    : servoHasPwm
+                        ? 'Active'
+                        : 'Unavailable';
+
+            const irEval = this._evaluatePayloadState(nowMs, wsOpen, isStale);
+            const irLiveValid = Boolean(wsOpen && !isStale && !irEval.isStale && irEval.sensorConnected && irEval.sensorValid);
+            const irStatus = irLiveValid
+                ? 'Active'
+                : irEval.isStale
+                    ? 'Stale'
+                    : !wsOpen
+                        ? 'Disconnected'
+                        : 'Unavailable';
+
+            const rxStatus = !wsOpen
+                ? 'Disconnected'
+                : rcLink.status === 'Stale Data'
+                    ? 'Stale Data'
+                    : rcLink.hasFreshRcInput
+                        ? 'Connected'
+                        : rcLink.status === 'RC Input Lost'
+                            ? 'Disconnected'
+                            : 'Unavailable';
 
             return [
                 {
                     id: 'bridge',
+                    group: 'flight_controller',
+                    icon: 'router',
+                    installed: true,
                     name: 'ESP32 DevKit V1 Telemetry Bridge',
                     status: wsStatusText,
                     source: `WSS /device -> Socket.IO (${backendHost})`,
                     connectionState: bridgeAuthBlocked ? 'Status unavailable' : (wsOpen ? 'WebSocket OPEN' : 'WebSocket CLOSED'),
-                    telemetryAvailability: this.packetCount > 0 ? `${this.packetCount} packets received` : 'Awaiting frames',
+                    telemetryAvailability: this.packetCount > 0 ? `${this.packetCount} packets` : 'Awaiting frames',
                     lastUpdate: lastStr,
                     lastUpdateMs: this.lastPacketAt,
                     diagnostic: bridgeAuthBlocked
                         ? 'Device connection status unavailable'
                         : this._getResolvedSocketUrl()
-                            ? `Cloud WSS via ${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ' · Wi-Fi RSSI N/A'}`
+                            ? `${backendHost}${s.wifiRssiDbm !== null ? ` · Wi-Fi ${s.wifiRssiDbm} dBm` : ' · Wi-Fi RSSI N/A'}`
                             : 'Backend URL not configured',
                     warning: !bridgeAuthBlocked && wsOpen && s.wifiRssiDbm !== null && s.wifiRssiDbm < -80
-                        ? `Weak ESP32 Wi-Fi RSSI (${s.wifiRssiDbm} dBm)`
+                        ? `Weak Wi-Fi signal (${s.wifiRssiDbm} dBm)`
                         : null
                 },
                 {
                     id: 'pixhawk',
+                    group: 'flight_controller',
+                    icon: 'memory',
+                    installed: true,
                     name: 'Pixhawk 2.4.8 Flight Controller',
                     status: heartbeatStatus,
-                    source: 'MAVLink HEARTBEAT (UART2 57600)',
+                    source: 'MAVLink HEARTBEAT',
                     connectionState: heartbeatStatus,
-                    telemetryAvailability: hasFreshHeartbeat ? 'Heartbeat + Attitude/Mode Active' : 'No fresh HEARTBEAT',
+                    telemetryAvailability: hasFreshHeartbeat ? 'Heartbeat Active' : 'No fresh HEARTBEAT',
                     lastUpdate: this.lastHeartbeatAt ? formatTime(new Date(this.lastHeartbeatAt)) : 'N/A',
                     lastUpdateMs: this.lastHeartbeatAt,
                     diagnostic:
                         s.flightMode !== null || s.armed !== null
-                            ? `ArduCopter · ${s.flightMode || 'N/A'} · ${s.armed === true ? 'ARMED' : s.armed === false ? 'DISARMED' : 'N/A'}`
-                            : 'No MAVLink HEARTBEAT received',
-                    warning: heartbeatStatus === 'Stale' ? 'Pixhawk HEARTBEAT timed out (>5s)' : null
+                            ? `${s.flightMode || 'N/A'} · ${s.armed === true ? 'ARMED' : s.armed === false ? 'DISARMED' : 'N/A'}`
+                            : 'No MAVLink heartbeat received',
+                    warning: heartbeatStatus === 'Stale' ? 'Heartbeat timed out (>5s)' : null
                 },
                 {
                     id: 'gps',
+                    group: 'flight_controller',
+                    icon: 'satellite_alt',
+                    installed: true,
                     name: 'u-blox NEO-M8N GPS + Compass',
                     status: gpsStatus,
-                    source: 'MAVLink GPS_RAW_INT + GLOBAL_POSITION_INT',
+                    source: 'MAVLink GPS',
                     connectionState: gpsStatus,
-                    telemetryAvailability: hasGpsFix && !isGpsStale ? `${s.gpsFix} · ${gpsQuality.qualityLabel}` : gpsQuality.moduleStatus,
+                    fixStatus: hasFreshGps ? (s.gpsFix || 'No Fix') : gpsStatus,
+                    telemetryAvailability: hasGpsFix && !isGpsStale ? `${s.gpsFix} · ${gpsQuality.qualityLabel}` : (hasFreshGps ? 'No Fix' : gpsQuality.moduleStatus),
                     lastUpdate: this.lastGpsAt ? formatTime(new Date(this.lastGpsAt)) : 'N/A',
                     lastUpdateMs: this.lastGpsAt,
                     diagnostic:
                         s.satellites !== null
-                            ? `${s.gpsFix} · ${gpsQuality.qualityLabel} · ${s.satellites} Sats${s.hdop !== null ? ` · HDOP ${s.hdop.toFixed(2)}` : ''}`
-                            : 'No GNSS telemetry received',
-                    warning: gpsQuality.qualityLevel === 'poor' || gpsQuality.qualityLevel === 'moderate'
+                            ? `${s.gpsFix || 'No Fix'} · ${s.satellites} sats${s.hdop !== null ? ` · HDOP ${s.hdop.toFixed(2)}` : ''}`
+                            : 'No GPS telemetry received',
+                    warning: hasFreshGps && (gpsQuality.qualityLevel === 'poor' || gpsQuality.qualityLevel === 'moderate')
                         ? gpsQuality.warning
-                        : gpsStatus === 'No Fix'
-                            ? 'Waiting for 2D/3D GNSS fix'
+                        : hasFreshGps && !hasGpsFix
+                            ? 'Waiting for 2D/3D GPS fix'
                             : gpsStatus === 'Stale'
-                                ? 'GNSS receiver updates timed out'
+                                ? 'GPS updates timed out'
                                 : null
                 },
                 {
                     id: 'battery',
+                    group: 'propulsion_system',
+                    icon: 'battery_charging_full',
+                    installed: true,
                     name: 'Battery & Power Module',
                     status: battStatus,
-                    source: `V:${s.voltageSource || 'N/A'} · %:${s.batteryPctSource || 'N/A'} · A:${s.currentSource || 'N/A'}`,
+                    source: `V:${s.voltageSource || 'N/A'}`,
                     connectionState: battStatus,
-                    telemetryAvailability: hasValidVolt ? 'Pack Verified' : isUnverifiedVolt ? 'Battery State Unverified' : isInvalidVolt ? 'Rejected (Implausible)' : 'Unavailable',
+                    telemetryAvailability: hasValidVolt ? 'Pack Verified' : isUnverifiedVolt ? 'Battery State Unverified' : isInvalidVolt ? 'Invalid' : 'Unavailable',
                     lastUpdate: this.lastBattVoltAt || this.lastBattPctAt ? formatTime(new Date(Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0))) : 'N/A',
                     lastUpdateMs: Math.max(this.lastBattVoltAt || 0, this.lastBattPctAt || 0) || null,
                     diagnostic: hasValidVolt || isUnverifiedVolt || hasBattPct || isInvalidVolt
-                        ? `Volt: ${(hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? s.voltage.toFixed(1) + ' V' + (isUnverifiedVolt ? ' (Unverified)' : '') : isInvalidVolt ? 'Invalid (' + s.voltageRawRejected + ' V)' : 'N/A'} · %: ${hasBattPct ? s.batteryPct + '%' : 'N/A'} · Curr: ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'N/A'}`
+                        ? `${(hasValidVolt || isUnverifiedVolt) && typeof s.voltage === 'number' ? s.voltage.toFixed(1) + ' V' + (isUnverifiedVolt ? ' (Unverified)' : '') : isInvalidVolt ? 'Invalid (' + s.voltageRawRejected + ' V)' : 'N/A'} · ${hasBattPct ? s.batteryPct + '%' : 'N/A'} · ${s.currentAmps !== null ? s.currentAmps.toFixed(1) + ' A' : 'N/A'}`
                         : 'No battery telemetry reported',
                     warning: isUnverifiedVolt
-                        ? batteryValidationMsg || 'Battery State Unverified — confirm pack cell count and check power module with a multimeter'
+                        ? batteryValidationMsg || 'Voltage unverified — check pack cell setting'
                         : isInvalidVolt
-                            ? `Implausible battery voltage (${s.voltageRawRejected} V) — cannot confirm battery readiness`
+                            ? `Invalid battery voltage (${s.voltageRawRejected} V)`
                             : s.batteryPct !== null && s.batteryPct < 20
-                                ? 'Low battery warning (<20%)'
+                                ? 'Low battery (<20%)'
                                 : null
                 },
                 {
-                    id: 'rc',
-                    name: 'FlySky FS-i6S Transmitter',
-                    status: rcLink.status,
-                    source: rcLink.hasFreshRcInput || rcLink.hasRcFrame ? 'MAVLink RC_CHANNELS' : 'MAVLink RC_CHANNELS (Radio RSSI)',
-                    connectionState: rcLink.status,
-                    rssiStatus: rcLink.rssiStatus,
-                    rcChannelCount: rcLink.rcChannelCount,
-                    rcValidChannelCount: rcLink.rcValidChannelCount,
-                    telemetryAvailability: !wsOpen
-                        ? 'Disconnected'
-                        : rcLink.status === 'Stale Data'
-                            ? 'Stale Data'
-                            : rcLink.hasFreshRssi
-                                ? `RSSI Available (${s.rssiDbm} dBm)`
-                                : 'RSSI Unavailable',
-                    lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
-                    lastUpdateMs: this.lastRcAt,
-                    diagnostic: rcLink.hasFreshRcInput
-                        ? `RC Input Detected (${rcLink.rcValidChannelCount || rcLink.rcChannelCount || 4} ch${rcLink.hasFreshRssi ? ` · RSSI ${s.rssiDbm} dBm` : ' · RSSI Unavailable'})`
-                        : rcLink.status === 'RC Input Lost'
-                            ? 'RC Input Lost — no active RC channels / failsafe at Pixhawk'
-                            : rcLink.status === 'Stale Data'
-                                ? 'Stale Data — RC telemetry updates paused'
-                                : rcLink.hasFreshRssi
-                                    ? `RC RSSI ${s.rssiDbm} dBm`
-                                    : 'Unavailable — no RC channels or signal telemetry reported by Pixhawk',
-                    warning: rcLink.status === 'RC Input Lost'
-                        ? 'RC input lost / failsafe'
-                        : rcLink.status === 'Stale Data'
-                            ? 'RC telemetry updates paused (>5s)'
-                            : rcLink.hasFreshRssi && s.rssiDbm < -80
-                                ? 'Weak RF signal'
-                                : null
+                    id: 'ir_sensor',
+                    group: 'sensors_camera',
+                    icon: 'sensors',
+                    installed: true,
+                    name: 'IR Payload Sensor (GPIO33)',
+                    status: irStatus,
+                    source: 'GPIO33 (Active-LOW)',
+                    connectionState: irStatus,
+                    detectionState: irLiveValid ? irEval.medicineStatus : 'UNKNOWN',
+                    telemetryAvailability: irLiveValid ? 'Valid sample' : 'Signal unavailable',
+                    lastUpdate: irEval.lastUpdatedTimeStr || 'N/A',
+                    lastUpdateMs: irEval.lastUpdatedAtMs || null,
+                    diagnostic: irLiveValid
+                        ? (irEval.medicineStatus === 'PRESENT'
+                            ? 'PRESENT (LOW) · Medicine detected'
+                            : 'ABSENT (HIGH) · No medicine detected')
+                        : irStatus === 'Stale'
+                            ? 'Signal stale (GPIO33 active-low)'
+                            : !wsOpen
+                                ? 'Signal unavailable · Bridge disconnected'
+                                : 'Signal unavailable (GPIO33 active-low)',
+                    warning: null
+                },
+                {
+                    id: 'camera',
+                    group: 'sensors_camera',
+                    icon: 'videocam',
+                    installed: true,
+                    name: 'AI Thinker ESP32-CAM',
+                    status: 'Unknown',
+                    source: 'Direct Stream (None Configured)',
+                    connectionState: 'Unknown',
+                    videoAvailability: 'Unavailable',
+                    telemetryAvailability: 'Video: Unavailable',
+                    lastUpdate: 'N/A',
+                    lastUpdateMs: null,
+                    diagnostic: 'Video: Unavailable · Connection: Unknown',
+                    warning: null
+                },
+                {
+                    id: 'servo',
+                    group: 'payload_system',
+                    icon: 'settings_input_component',
+                    installed: true,
+                    name: 'SG90 Payload Release Servo',
+                    status: servoCardStatus,
+                    source: servoHasPwm ? 'MAVLink SERVO_OUTPUT_RAW' : 'Telemetry-Only Lock',
+                    connectionState: servoHasPwm ? 'PWM Reported / No Position Sensor' : 'Output Unavailable',
+                    telemetryAvailability: servoHasPwm ? 'PWM output reported' : 'Unavailable',
+                    lastUpdate: this.lastServoAt ? formatTime(new Date(this.lastServoAt)) : 'N/A',
+                    lastUpdateMs: this.lastServoAt,
+                    diagnostic: servoHasPwm
+                        ? `PWM reported (${s.servoOutputsUs.slice(0, 8).join('/')} us); Physical position: Not Reported`
+                        : 'Output telemetry unavailable (telemetry-only mode)',
+                    warning: null
+                },
+                {
+                    id: 'payload_release',
+                    group: 'payload_system',
+                    icon: 'package_2',
+                    installed: true,
+                    name: 'Payload Release Mechanism',
+                    status: !wsOpen ? 'Disconnected' : 'Unknown',
+                    source: 'Manual RC Ch7',
+                    connectionState: 'Unknown',
+                    telemetryAvailability: 'Feedback unavailable',
+                    lastUpdate: 'N/A',
+                    lastUpdateMs: null,
+                    diagnostic: 'Manual RC Ch7 switch · Release state unknown',
+                    warning: null
                 },
                 {
                     id: 'esc',
+                    group: 'propulsion_system',
+                    icon: 'bolt',
+                    installed: true,
                     name: 'ESC & Motors (M1–M4)',
                     status: escMotors.status,
                     source: escMotors.hasFreshEscRpm
                         ? 'MAVLink ESC_TELEMETRY_1_TO_4'
                         : escMotors.hasFreshMotorPwm
                             ? 'MAVLink SERVO_OUTPUT_RAW (MAIN OUT Ch1–Ch4)'
-                            : 'MAVLink ESC_TELEMETRY_1_TO_4 / SERVO_OUTPUT_RAW',
+                            : 'MAVLink ESC / Servo Output',
                     connectionState: escMotors.status,
                     motorPwmStatus: escMotors.motorPwmStatus,
                     escRpmStatus: escMotors.escRpmStatus,
@@ -3911,31 +3712,79 @@
                     warning: escMotors.status === 'Stale Data' ? 'ESC / motor output updates paused (>5s)' : null
                 },
                 {
-                    id: 'camera',
-                    name: 'AI Thinker ESP32-CAM',
-                    status: 'Camera Not Connected',
-                    source: 'Standalone ESP32-CAM (None Configured)',
-                    connectionState: 'Disconnected',
-                    telemetryAvailability: 'No stream endpoint or camera heartbeat',
-                    lastUpdate: 'N/A',
-                    lastUpdateMs: null,
-                    diagnostic: 'Camera Not Connected — separate standalone Wi-Fi module not integrated with MAVLink bridge',
+                    id: 'motors',
+                    group: 'propulsion_system',
+                    icon: 'cyclone',
+                    installed: true,
+                    name: 'Brushless Motors (M1–M4)',
+                    status: escMotors.hasFreshEscRpm ? 'Active' : (!wsOpen ? 'Disconnected' : escMotors.status === 'Stale Data' ? 'Stale Data' : 'Unavailable'),
+                    source: escMotors.hasFreshEscRpm ? 'MAVLink ESC_TELEMETRY' : 'Flight controls locked',
+                    connectionState: escMotors.hasFreshEscRpm ? 'Active' : 'Unavailable',
+                    telemetryAvailability: escMotors.hasFreshEscRpm ? 'RPM active' : 'No individual RPM telemetry',
+                    lastUpdate: escMotors.hasFreshEscRpm && this.lastEscRpmAt ? formatTime(new Date(this.lastEscRpmAt)) : 'N/A',
+                    lastUpdateMs: escMotors.hasFreshEscRpm ? this.lastEscRpmAt : null,
+                    diagnostic: escMotors.hasFreshEscRpm
+                        ? `Avg ${Math.round((s.rpm[0] + s.rpm[1] + s.rpm[2] + s.rpm[3]) / 4)} RPM · Commands disabled`
+                        : 'No individual motor RPM telemetry · Flight controls disabled',
                     warning: null
                 },
                 {
-                    id: 'servo',
-                    name: 'SG90 Payload Release Servo',
-                    status: servoCardStatus,
-                    source: servoHasPwm ? 'MAVLink SERVO_OUTPUT_RAW (PWM only)' : 'Telemetry-Only Bridge v1.0',
-                    connectionState: servoPhysicalConfirmed ? 'Feedback Reported' : (servoHasPwm ? 'PWM Reported / No Physical Sensor' : 'Physical Feedback Unavailable'),
-                    telemetryAvailability: `Cmd Sent: Disabled · Physical Confirm: ${servoPhysicalConfirmed ? s.payloadStatus : 'Not Reported'}`,
-                    lastUpdate: servoPhysicalConfirmed ? lastStr : (this.lastServoAt ? formatTime(new Date(this.lastServoAt)) : 'N/A'),
-                    lastUpdateMs: servoPhysicalConfirmed ? this.lastPacketAt : this.lastServoAt,
-                    diagnostic: servoPhysicalConfirmed
-                        ? `Physical confirmation: ${s.payloadStatus}`
-                        : servoHasPwm
-                            ? `PWM reported (${s.servoOutputsUs.slice(0, 8).join('/')} us); Physical position: Not Reported`
-                            : 'Not Reported (servo commands disabled in telemetry-only v1.0; no physical feedback sensor)',
+                    id: 'rc',
+                    group: 'control_system',
+                    icon: 'settings_remote',
+                    installed: true,
+                    name: 'FlySky FS-i6S Transmitter',
+                    status: rcLink.status,
+                    source: rcLink.hasFreshRcInput || rcLink.hasRcFrame ? 'MAVLink RC_CHANNELS' : 'MAVLink RC_CHANNELS (Radio RSSI)',
+                    connectionState: rcLink.status,
+                    rssiStatus: rcLink.rssiStatus,
+                    rcChannelCount: rcLink.rcChannelCount,
+                    rcValidChannelCount: rcLink.rcValidChannelCount,
+                    telemetryAvailability: !wsOpen
+                        ? 'Disconnected'
+                        : rcLink.status === 'Stale Data'
+                            ? 'Stale Data'
+                            : rcLink.hasFreshRssi
+                                ? `RSSI Available (${s.rssiDbm} dBm)`
+                                : 'RSSI Unavailable',
+                    lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
+                    lastUpdateMs: this.lastRcAt,
+                    diagnostic: rcLink.hasFreshRcInput
+                        ? `RC Input Detected (${rcLink.rcValidChannelCount || rcLink.rcChannelCount || 4} ch${rcLink.hasFreshRssi ? ` · RSSI ${s.rssiDbm} dBm` : ' · RSSI Unavailable'})`
+                        : rcLink.status === 'RC Input Lost'
+                            ? 'RC Input Lost — no active RC channels / failsafe at Pixhawk'
+                            : rcLink.status === 'Stale Data'
+                                ? 'Stale Data — RC telemetry updates paused'
+                                : rcLink.hasFreshRssi
+                                    ? `RC RSSI ${s.rssiDbm} dBm`
+                                    : 'Unavailable — no RC channels reported',
+                    warning: rcLink.status === 'RC Input Lost'
+                        ? 'RC input lost / failsafe'
+                        : rcLink.status === 'Stale Data'
+                            ? 'RC telemetry paused (>5s)'
+                            : rcLink.hasFreshRssi && s.rssiDbm < -80
+                                ? 'Weak RF signal'
+                                : null
+                },
+                {
+                    id: 'receiver',
+                    group: 'control_system',
+                    icon: 'wifi_tethering',
+                    installed: true,
+                    name: 'FlySky RC Receiver',
+                    status: rxStatus,
+                    source: 'MAVLink RC_CHANNELS',
+                    connectionState: rxStatus,
+                    telemetryAvailability: rcLink.hasFreshRcInput ? `${rcLink.rcValidChannelCount || rcLink.rcChannelCount || 4} active ch` : 'No RC input',
+                    lastUpdate: this.lastRcAt ? formatTime(new Date(this.lastRcAt)) : 'N/A',
+                    lastUpdateMs: this.lastRcAt,
+                    diagnostic: rcLink.hasFreshRcInput
+                        ? `RC input detected (${rcLink.rcValidChannelCount || rcLink.rcChannelCount || 4} ch)`
+                        : rxStatus === 'Disconnected'
+                            ? (rcLink.status === 'RC Input Lost' ? 'No active RC input (transmitter off)' : 'Bridge offline')
+                            : rxStatus === 'Stale Data'
+                                ? 'RC input updates timed out'
+                                : 'No RC receiver signal reported',
                     warning: null
                 }
             ];
@@ -4255,16 +4104,7 @@
                 availableDevices: this.availableDevices.map((d) => ({ ...d })),
                 allowedDeviceIds: [...this.allowedDeviceIds],
                 camera: {
-                    configured: this.cameraConfigured,
-                    sourceMode: this.cameraSourceMode,
-                    localStreamUrl: this.getLocalCameraStreamUrl(),
-                    selectedCameraId: this.selectedCameraId,
-                    subscribedId: this.cameraSubscribedId,
-                    viewerActive: this.cameraViewerActive,
-                    cameras: this.cameras.map((c) => ({ ...c })),
-                    activeCamera: this.cameras.find((c) => c.deviceId === this.selectedCameraId) || null,
-                    frameMeta: this.cameraSourceMode === 'wss' && this._lastCameraFrameMeta ? { ...this._lastCameraFrameMeta } : null,
-                    error: this.cameraSourceMode === 'wss' ? this.cameraError : null
+                    localStreamUrl: this.getLocalCameraStreamUrl()
                 },
                 hardwareComponents: this._buildHardwareComponents(nowMs, isStale, isGpsStale, gpsQuality, {
                     effectiveVoltageStatus,

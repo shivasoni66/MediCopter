@@ -8,7 +8,7 @@
     const STATUS_META = {
         pending_review: {
             labelKey: 'medreq.status.pending_review',
-            labelFallback: 'Pending Review',
+            labelFallback: 'Pending',
             badgeCls: 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]'
         },
         under_review: {
@@ -20,6 +20,11 @@
             labelKey: 'medreq.status.approved',
             labelFallback: 'Approved',
             badgeCls: 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+        },
+        assigned: {
+            labelKey: 'medreq.status.assigned',
+            labelFallback: 'Assigned',
+            badgeCls: 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
         },
         rejected: {
             labelKey: 'medreq.status.rejected',
@@ -33,10 +38,40 @@
         },
         fulfilled: {
             labelKey: 'medreq.status.fulfilled',
-            labelFallback: 'Fulfilled',
+            labelFallback: 'Completed',
             badgeCls: 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
         }
     };
+
+    const ACTION_CONFIGS = {
+        pending_review: [
+            { status: 'under_review', labelKey: 'medreq.action.startReview', fallback: 'Start Review', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
+            { status: 'approved', labelKey: 'medreq.action.approve', fallback: 'Approve', confirm: false, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'rejected', labelKey: 'medreq.action.reject', fallback: 'Reject', confirm: true, cls: 'bg-[#DC2626] hover:bg-[#B91C1C] text-white' }
+        ],
+        under_review: [
+            { status: 'approved', labelKey: 'medreq.action.approve', fallback: 'Approve', confirm: false, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'rejected', labelKey: 'medreq.action.reject', fallback: 'Reject', confirm: true, cls: 'bg-[#DC2626] hover:bg-[#B91C1C] text-white' }
+        ],
+        approved: [
+            { status: 'fulfilled', labelKey: 'medreq.action.fulfill', fallback: 'Mark Completed', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'cancelled', labelKey: 'medreq.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626]' }
+        ]
+    };
+
+    function getStatusMeta(status, tr, item = null) {
+        const clean = String(status || '').trim().toLowerCase();
+        const effectiveKey = clean === 'approved' && item && item.deliveryId ? 'assigned' : clean;
+        const meta = STATUS_META[effectiveKey] || {
+            labelKey: '',
+            labelFallback: status || 'Unknown',
+            badgeCls: 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
+        };
+        return {
+            label: meta.labelKey ? tr(meta.labelKey, meta.labelFallback) : meta.labelFallback,
+            badgeCls: meta.badgeCls
+        };
+    }
 
     const FORM_LABELS = {
         tablet: 'Tablet',
@@ -57,35 +92,6 @@
         units: 'Units',
         other: 'Other'
     };
-
-    const ACTION_CONFIGS = {
-        pending_review: [
-            { status: 'under_review', labelKey: 'medreq.action.startReview', fallback: 'Start Review', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
-            { status: 'approved', labelKey: 'medreq.action.approve', fallback: 'Approve Request', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'rejected', labelKey: 'medreq.action.reject', fallback: 'Reject Request', confirm: true, cls: 'bg-[#DC2626] hover:bg-[#B91C1C] text-white' }
-        ],
-        under_review: [
-            { status: 'approved', labelKey: 'medreq.action.approve', fallback: 'Approve Request', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'rejected', labelKey: 'medreq.action.reject', fallback: 'Reject Request', confirm: true, cls: 'bg-[#DC2626] hover:bg-[#B91C1C] text-white' }
-        ],
-        approved: [
-            { status: 'fulfilled', labelKey: 'medreq.action.fulfill', fallback: 'Mark Fulfilled', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'cancelled', labelKey: 'medreq.action.cancel', fallback: 'Cancel Request', confirm: true, cls: 'bg-white hover:bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626]' }
-        ]
-    };
-
-    function getStatusMeta(status, tr) {
-        const clean = String(status || '').trim().toLowerCase();
-        const meta = STATUS_META[clean] || {
-            labelKey: '',
-            labelFallback: status || 'Unknown',
-            badgeCls: 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]'
-        };
-        return {
-            label: meta.labelKey ? tr(meta.labelKey, meta.labelFallback) : meta.labelFallback,
-            badgeCls: meta.badgeCls
-        };
-    }
 
     function formatReqForm(form) {
         return FORM_LABELS[String(form || '').toLowerCase()] || (form || 'Other');
@@ -162,28 +168,30 @@
                 );
                 const emptyText = hasActiveFilters
                     ? tr('medreq.noFilterResults', 'No medicine requests match the current filters.')
-                    : tr('medreq.empty', 'No medicine requests have been submitted yet.');
-                tbody.innerHTML = `<tr><td colspan="8" class="px-4 py-10 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
+                    : tr('medreq.empty', 'No medicine requests.');
+                tbody.innerHTML = `<tr><td colspan="7" class="px-4 py-10 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
             } else {
                 tbody.innerHTML = state.items.map((item) => {
-                    const st = getStatusMeta(item.status, tr);
+                    const st = getStatusMeta(item.status, tr, item);
                     const isSelected = state.selectedRequestId === item.requestId;
                     const rowHighlight = isSelected ? 'bg-[#EFF6FF]/60' : 'hover:bg-[#F8FAFC]';
                     const patientLabel = item.patientDisplayName || item.patientId || 'N/A';
-                    const strengthPart = item.strength ? `<div class="mc-supporting-text">${escapeHtml(item.strength)}</div>` : '';
-                    const linkedDelPart = item.deliveryId
-                        ? `<div class="mc-caption-label mc-tech-value mt-0.5 text-[#2563EB]">${escapeHtml(item.deliveryId)}</div>`
-                        : '';
+                    const medTitle = item.strength ? `${item.medicineName} (${item.strength})` : item.medicineName;
                     const qtyText = `${item.quantity} ${formatReqUnit(item.quantityUnit)}`;
+                    const deliveryCell = item.deliveryId
+                        ? `<span class="mc-tech-value font-medium text-[#2563EB]">${escapeHtml(item.deliveryId)}</span>`
+                        : '<span class="text-[#94A3B8]">—</span>';
                     return `<tr class="${rowHighlight} transition-colors">
-                        <td class="px-4 py-3.5 mc-tech-value font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(item.requestId)}${linkedDelPart}</td>
-                        <td class="px-4 py-3.5 text-[#1E293B] whitespace-nowrap">${escapeHtml(patientLabel)}</td>
-                        <td class="px-4 py-3.5 text-[#1E293B] min-w-[140px]"><div class="font-medium">${escapeHtml(item.medicineName)}</div>${strengthPart}</td>
+                        <td class="px-4 py-3.5 text-[#1E293B] min-w-[140px]">
+                            <div class="font-medium">${escapeHtml(patientLabel)}</div>
+                            <div class="mc-supporting-text mc-tech-value">${escapeHtml(item.requestId)}</div>
+                        </td>
+                        <td class="px-4 py-3.5 text-[#1E293B] min-w-[150px] font-medium">${escapeHtml(medTitle)}</td>
                         <td class="px-4 py-3.5 text-[#1E293B] whitespace-nowrap tabular-nums">${escapeHtml(formatReqForm(item.medicineForm))} · ${escapeHtml(qtyText)}</td>
-                        <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap">${escapeHtml(item.locality)} · <span class="mc-tech-value">${escapeHtml(item.pinCode)}</span></td>
                         <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap tabular-nums">${escapeHtml(formatLocalDateTime(item.createdAt, 'N/A'))}</td>
+                        <td class="px-4 py-3.5 whitespace-nowrap">${deliveryCell}</td>
                         <td class="px-4 py-3.5 whitespace-nowrap"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
-                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-medreq-view="${escapeHtml(item.requestId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('medreq.viewDetails', 'View Details'))}</button></td>
+                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-medreq-view="${escapeHtml(item.requestId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('medreq.viewDetails', 'View'))}</button></td>
                     </tr>`;
                 }).join('');
             }
@@ -217,7 +225,7 @@
         setText('medreq-det-id', selected.requestId);
         const badgeEl = document.getElementById('medreq-det-status-badge');
         if (badgeEl) {
-            const st = getStatusMeta(selected.status, tr);
+            const st = getStatusMeta(selected.status, tr, selected);
             badgeEl.textContent = st.label;
             badgeEl.className = `mc-badge px-2.5 py-0.5 rounded-[6px] border ${st.badgeCls}`;
         }
@@ -300,13 +308,9 @@
         if (confirmBox && confirmText && confirmSubmitBtn) {
             if (state.pendingAction && state.pendingAction.requestId === selected.requestId) {
                 const targetMeta = getStatusMeta(state.pendingAction.status, tr);
-                const extraNote = state.pendingAction.status === 'approved'
-                    ? tr('medreq.confirmApproveNote', ' Approving marks the request ready for pharmacy preparation and does not automatically dispatch a drone.')
-                    : '';
-                confirmText.textContent = tr('medreq.confirmPrompt', 'Confirm updating {{id}} to "{{status}}"?{{extra}}', {
+                confirmText.textContent = tr('medreq.confirmPrompt', 'Confirm updating {{id}} to {{status}}?', {
                     id: selected.requestId,
-                    status: targetMeta.label,
-                    extra: extraNote
+                    status: targetMeta.label
                 });
                 confirmSubmitBtn.disabled = Boolean(state.updating);
                 confirmBox.classList.remove('hidden');
@@ -316,16 +320,8 @@
         }
 
         const fbEl = document.getElementById('medreq-action-feedback');
-        if (fbEl) {
-            if (!state.actionFeedback) {
-                fbEl.textContent = '';
-                fbEl.className = 'hidden';
-            } else {
-                fbEl.textContent = state.actionFeedback.message;
-                fbEl.className = state.actionFeedback.ok
-                    ? 'mc-supporting-text mc-status-text text-[#16A34A] mt-2'
-                    : 'mc-supporting-text mc-status-text text-[#DC2626] mt-2';
-            }
+        if (global.MedicopterUIHelpers && typeof global.MedicopterUIHelpers.renderFeedbackBanner === 'function') {
+            global.MedicopterUIHelpers.renderFeedbackBanner(fbEl, state.actionFeedback, { compact: true });
         }
     }
 

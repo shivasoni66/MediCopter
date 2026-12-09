@@ -394,9 +394,7 @@
                 <div>
                     <h1 data-i18n="dash.title" class="mc-page-title">Dashboard Overview
                     </h1>
-                    <p data-i18n="dash.subtitle" class="mc-supporting-text mt-1">Real-time hardware telemetry,
-                        live GNSS status, and
-                        subsystem monitoring</p>
+                    <p data-i18n="dash.subtitle" class="mc-supporting-text mt-1">Live drone telemetry and system status</p>
                 </div>
 
                 <div id="dash-kpi-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
@@ -511,8 +509,8 @@
                             <div class="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
                                 <h2 data-i18n="dash.hardwareStatus" class="mc-card-title">
                                     Hardware Status</h2>
-                                <button type="button" data-goto="hardware" data-i18n="dash.all8Link"
-                                    class="mc-btn text-[#2563EB] hover:underline">All 8 →</button>
+                                <button type="button" data-goto="hardware" data-i18n="dash.viewAllLink"
+                                    class="mc-btn text-[#2563EB] hover:underline">View All →</button>
                             </div>
                             <div id="dash-hw-list" class="mt-3 flex flex-col gap-2"></div>
                         </div>
@@ -535,9 +533,7 @@
                 <div>
                     <h1 data-i18n="gps.title" class="mc-page-title">Live GPS Tracking
                     </h1>
-                    <p data-i18n="gps.subtitle" class="mc-supporting-text mt-1">Real-time GNSS fix status,
-                        position quality diagnostics,
-                        and operator-configured waypoints</p>
+                    <p data-i18n="gps.subtitle" class="mc-supporting-text mt-1">Live position, GPS quality, and waypoints</p>
                 </div>
 
                 <div id="gps-quality-banner" class="hidden"></div>
@@ -649,9 +645,7 @@
                 <div>
                     <h1 data-i18n="tel.title" class="mc-page-title">Drone Telemetry
                     </h1>
-                    <p data-i18n="tel.subtitle" class="mc-supporting-text mt-1">MAVLink attitude, barometric
-                        altitude, power pack
-                        metrics, and reported ESC outputs</p>
+                    <p data-i18n="tel.subtitle" class="mc-supporting-text mt-1">Flight data, battery, and motor telemetry</p>
                 </div>
 
                 <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -835,8 +829,7 @@
                     <div>
                         <h1 data-i18n="mis.title" class="mc-page-title">Mission Control
                         </h1>
-                        <p data-i18n="mis.subtitle" class="mc-supporting-text mt-1">Operator mission configurations,
-                            Pixhawk flight stage status, and telemetry-only safety lock</p>
+                        <p data-i18n="mis.subtitle" class="mc-supporting-text mt-1">Monitor mission</p>
                     </div>
                     <div id="mc-section-tabs" role="tablist" aria-label="Mission Control Sections"
                         class="inline-flex flex-wrap items-center p-1 rounded-[10px] bg-[#F1F5F9] border border-[#E2E8F0] gap-1">
@@ -1037,8 +1030,7 @@
                     <div>
                         <h2 data-i18n="medreq.title" class="mc-section-heading">Medicine
                             Requests</h2>
-                        <p data-i18n="medreq.subtitle" class="mc-supporting-text mt-1">Review patient medicine
-                            requests, verify delivery details, and update review status</p>
+                        <p data-i18n="medreq.subtitle" class="mc-supporting-text mt-1">Patient medicine requests</p>
                     </div>
                     <div class="flex items-center gap-3 flex-wrap">
                         <span id="medreq-last-updated"
@@ -1051,26 +1043,16 @@
                     </div>
                 </div>
 
-                <!-- Operational Boundary Notice -->
-                <div
-                    class="mc-body-text bg-[#EFF6FF] border border-[#BFDBFE] rounded-[8px] px-4 py-3 flex items-start gap-2.5">
-                    <span class="material-symbols-outlined text-[20px] text-[#2563EB] shrink-0 mt-0.5">info</span>
-                    <span data-i18n="medreq.policyNotice">Approving a medicine request only clears it in the request
-                        review workflow. It does not automatically create a mission, flight, or drone dispatch — plan
-                        and assign flights separately in Mission Control.</span>
-                </div>
-
                 <!-- Summary Stats -->
                 <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
-                        <span data-i18n="medreq.stat.total" class="mc-caption-label">Total
-                            Requests</span>
+                        <span data-i18n="medreq.stat.total" class="mc-caption-label">Total</span>
                         <div id="medreq-stat-total"
                             class="mc-stat-value mt-1">0</div>
                     </div>
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
                         <span data-i18n="medreq.status.pending_review"
-                            class="mc-caption-label text-[#D97706]">Pending Review</span>
+                            class="mc-caption-label text-[#D97706]">Pending</span>
                         <div id="medreq-stat-pending"
                             class="mc-stat-value mt-1">0</div>
                     </div>
@@ -1094,7 +1076,7 @@
                     </div>
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-3.5">
                         <span data-i18n="medreq.status.fulfilled"
-                            class="mc-caption-label text-[#15803D]">Fulfilled</span>
+                            class="mc-caption-label text-[#15803D]">Completed</span>
                         <div id="medreq-stat-fulfilled"
                             class="mc-stat-value mt-1">0</div>
                     </div>
@@ -1108,12 +1090,12 @@
                         <select id="medreq-filter-status"
                             class="mc-form-control h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
                             <option value="all" data-i18n="medreq.filter.allStatuses">All Statuses</option>
-                            <option value="pending_review" data-i18n="medreq.status.pending_review">Pending Review</option>
+                            <option value="pending_review" data-i18n="medreq.status.pending_review">Pending</option>
                             <option value="under_review" data-i18n="medreq.status.under_review">Under Review</option>
                             <option value="approved" data-i18n="medreq.status.approved">Approved</option>
                             <option value="rejected" data-i18n="medreq.status.rejected">Rejected</option>
                             <option value="cancelled" data-i18n="medreq.status.cancelled">Cancelled</option>
-                            <option value="fulfilled" data-i18n="medreq.status.fulfilled">Fulfilled</option>
+                            <option value="fulfilled" data-i18n="medreq.status.fulfilled">Completed</option>
                         </select>
                     </div>
                     <div class="flex flex-col gap-1 flex-1 min-w-[200px]">
@@ -1160,12 +1142,11 @@
                     <table class="w-full text-left mc-table">
                         <thead class="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B]">
                             <tr>
-                                <th data-i18n="medreq.col.id" class="px-4 py-3">Request ID</th>
                                 <th data-i18n="medreq.col.patient" class="px-4 py-3">Patient</th>
-                                <th data-i18n="medreq.col.medicine" class="px-4 py-3">Medicine &amp; Strength</th>
-                                <th data-i18n="medreq.col.qty" class="px-4 py-3">Form &amp; Qty</th>
-                                <th data-i18n="medreq.col.location" class="px-4 py-3">Locality &amp; PIN</th>
-                                <th data-i18n="medreq.col.submitted" class="px-4 py-3">Submitted</th>
+                                <th data-i18n="medreq.col.medicine" class="px-4 py-3">Medicine</th>
+                                <th data-i18n="medreq.col.qty" class="px-4 py-3">Quantity</th>
+                                <th data-i18n="medreq.col.submitted" class="px-4 py-3">Request Date</th>
+                                <th data-i18n="medreq.col.delivery" class="px-4 py-3">Delivery</th>
                                 <th data-i18n="medreq.col.status" class="px-4 py-3">Status</th>
                                 <th data-i18n="medreq.col.action" class="px-4 py-3 text-right">Action</th>
                             </tr>
@@ -1194,7 +1175,7 @@
                             <h2 id="medreq-det-id" class="mc-section-heading mc-tech-value">REQ-...
                             </h2>
                             <span id="medreq-det-status-badge"
-                                class="mc-badge px-2.5 py-0.5 rounded-[6px] border">Pending Review</span>
+                                class="mc-badge px-2.5 py-0.5 rounded-[6px] border">Pending</span>
                         </div>
                         <button id="btn-medreq-close-detail" type="button" data-i18n="common.close"
                             class="mc-btn-compact h-8 px-3 rounded-[6px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B]">Close</button>
@@ -1249,9 +1230,9 @@
                     <div class="p-4 rounded-[8px] border border-[#E2E8F0] bg-[#F8FAFC] flex flex-col gap-3">
                         <div class="flex flex-col gap-1">
                             <label for="medreq-action-note" data-i18n="medreq.action.noteLabel"
-                                class="mc-form-label font-semibold">Operator Review Note / Reason</label>
+                                class="mc-form-label font-semibold">Review Note</label>
                             <textarea id="medreq-action-note" rows="2" maxlength="240"
-                                placeholder="Add an optional review note (required when rejecting a request, max 240 chars)..."
+                                placeholder="Optional note (required to reject)..."
                                 data-i18n-placeholder="medreq.action.notePh"
                                 class="mc-form-control w-full rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20"></textarea>
                         </div>
@@ -1289,7 +1270,7 @@
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div>
                             <h2 data-i18n="delops.title" class="mc-section-heading">Delivery Operations</h2>
-                            <p data-i18n="delops.subtitle" class="mc-supporting-text mt-1">Assign approved medicine requests to saved missions and authorized drones, and track operator-controlled delivery milestones</p>
+                            <p data-i18n="delops.subtitle" class="mc-supporting-text mt-1">Assign and track deliveries</p>
                         </div>
                         <div class="flex items-center gap-3 flex-wrap">
                             <span id="delops-last-updated" class="mc-supporting-text tabular-nums">Not synced yet</span>
@@ -1301,16 +1282,10 @@
                         </div>
                     </div>
 
-                    <!-- Safety & Manual Verification Boundary Notice -->
-                    <div class="mc-body-text bg-[#EFF6FF] border border-[#BFDBFE] rounded-[8px] px-4 py-3 flex items-start gap-2.5">
-                        <span class="material-symbols-outlined text-[20px] text-[#2563EB] shrink-0 mt-0.5">verified_user</span>
-                        <span data-i18n="delops.safetyNotice">Telemetry-only workflow: creating or updating a delivery record never arms motors, commands Pixhawk flight, or converts addresses into GPS coordinates automatically. The operator retains full physical flight and dispatch control.</span>
-                    </div>
-
                     <!-- Auth Required Banner -->
                     <div id="delops-auth-notice"
                         class="hidden mc-body-text bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                        <span data-i18n="delops.authNotice" class="text-[#92400E]">Operator sign-in is required to view or manage patient delivery operations.</span>
+                        <span data-i18n="delops.authNotice" class="text-[#92400E]">Operator sign-in required to manage deliveries.</span>
                         <button type="button" data-goto="settings" data-i18n="medreq.openSettings"
                             class="mc-btn-compact h-8 px-3 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors">Sign In in Settings</button>
                     </div>
@@ -1326,10 +1301,7 @@
                     <!-- Area A: Active Delivery Overview -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <div class="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                                <h3 data-i18n="delops.overview.title" class="mc-card-title">Active Delivery Overview</h3>
-                                <p data-i18n="delops.overview.subtitle" class="mc-supporting-text mt-0.5">Live backend delivery records linked to patient medicine requests</p>
-                            </div>
+                            <h3 data-i18n="delops.overview.title" class="mc-card-title">Deliveries</h3>
                         </div>
 
                         <div id="delops-filter-tabs" class="flex flex-wrap items-center gap-2">
@@ -1337,7 +1309,7 @@
                             <button type="button" data-delops-filter="assigned" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Assigned (0)</button>
                             <button type="button" data-delops-filter="approved" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Approved (0)</button>
                             <button type="button" data-delops-filter="dispatched" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Dispatched (0)</button>
-                            <button type="button" data-delops-filter="in_transit" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">In Transit (0)</button>
+                            <button type="button" data-delops-filter="in_transit" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">In Progress (0)</button>
                             <button type="button" data-delops-filter="arrived" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Arrived (0)</button>
                             <button type="button" data-delops-filter="completed" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Completed (0)</button>
                             <button type="button" data-delops-filter="cancelled" class="delops-filter-btn mc-btn-compact h-8 px-3 rounded-[8px] bg-white text-[#64748B] border border-[#E2E8F0]">Cancelled (0)</button>
@@ -1345,24 +1317,21 @@
 
                         <div id="delops-loading-state"
                             class="hidden mc-body-text bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-4 py-8 text-center text-[#64748B]">
-                            Loading delivery records...
+                            Loading deliveries...
                         </div>
 
                         <div class="border border-[#E2E8F0] rounded-[8px] overflow-x-auto">
                             <table class="w-full text-left mc-table">
                                 <thead class="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B]">
                                     <tr>
-                                        <th data-i18n="delops.col.deliveryId" class="px-3.5 py-3">Delivery ID</th>
-                                        <th data-i18n="delops.col.patientId" class="px-3.5 py-3">Patient ID</th>
-                                        <th data-i18n="delops.col.requestId" class="px-3.5 py-3">Medicine Request</th>
-                                        <th data-i18n="delops.col.payload" class="px-3.5 py-3">Medicine / Payload</th>
-                                        <th data-i18n="delops.col.drone" class="px-3.5 py-3">Drone</th>
-                                        <th data-i18n="delops.col.mission" class="px-3.5 py-3">Mission</th>
-                                        <th data-i18n="delops.col.destination" class="px-3.5 py-3">Destination</th>
-                                        <th data-i18n="delops.col.status" class="px-3.5 py-3">Status</th>
-                                        <th data-i18n="delops.col.assignedAt" class="px-3.5 py-3">Assigned</th>
-                                        <th data-i18n="delops.col.updatedAt" class="px-3.5 py-3">Last Update</th>
-                                        <th data-i18n="delops.col.action" class="px-3.5 py-3 text-right">Action</th>
+                                        <th data-i18n="delops.col.deliveryId" class="px-3 py-2.5">Delivery ID</th>
+                                        <th data-i18n="delops.col.patientReq" class="px-3 py-2.5">Patient &amp; Request</th>
+                                        <th data-i18n="delops.col.payload" class="px-3 py-2.5">Medicine</th>
+                                        <th data-i18n="delops.col.missionDrone" class="px-3 py-2.5">Mission &amp; Drone</th>
+                                        <th data-i18n="delops.col.status" class="px-3 py-2.5">Status</th>
+                                        <th data-i18n="delops.col.assignedAt" class="px-3 py-2.5">Assigned</th>
+                                        <th data-i18n="delops.col.updatedAt" class="px-3 py-2.5">Updated</th>
+                                        <th data-i18n="delops.col.action" class="px-3 py-2.5 text-right">Action</th>
                                     </tr>
                                 </thead>
                                 <tbody id="delops-table-body" class="divide-y divide-[#E2E8F0]"></tbody>
@@ -1382,6 +1351,8 @@
                             <button id="btn-delops-close-detail" type="button" data-i18n="common.close"
                                 class="mc-btn-compact h-8 px-3 rounded-[6px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B]">Close</button>
                         </div>
+
+                        <div id="delops-det-lifecycle" class="flex flex-wrap items-center gap-2"></div>
 
                         <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mc-body-text">
                             <div class="p-3.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
@@ -1405,9 +1376,9 @@
 
                         <div class="p-4 rounded-[8px] border border-[#E2E8F0] bg-[#F8FAFC] flex flex-col gap-3">
                             <div class="flex flex-col gap-1">
-                                <label for="delops-status-note" data-i18n="delops.action.noteLabel" class="mc-form-label font-semibold">Delivery Update Note / Cancellation Reason</label>
+                                <label for="delops-status-note" data-i18n="delops.action.noteLabel" class="mc-form-label font-semibold">Note</label>
                                 <textarea id="delops-status-note" rows="2" maxlength="240"
-                                    placeholder="Optional delivery note or cancellation reason (max 240 chars)..."
+                                    placeholder="Optional note or cancellation reason..."
                                     data-i18n-placeholder="delops.action.notePh"
                                     class="mc-form-control w-full rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20"></textarea>
                             </div>
@@ -1437,8 +1408,8 @@
                     <!-- Area B: New Delivery Assignment -->
                     <div id="delops-assign-section" class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <div>
-                            <h3 data-i18n="delops.assign.title" class="mc-card-title">New Delivery Assignment</h3>
-                            <p data-i18n="delops.assign.subtitle" class="mc-supporting-text mt-0.5">Select an approved medicine request, choose an authorized drone and compatible saved mission, verify destination details, and assign</p>
+                            <h3 data-i18n="delops.assign.title" class="mc-card-title">Assign Delivery</h3>
+                            <p data-i18n="delops.assign.subtitle" class="mc-supporting-text mt-0.5">Match an approved medicine request with a saved mission</p>
                         </div>
 
                         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1468,14 +1439,9 @@
                             </div>
                         </div>
 
-                        <div id="delops-no-requests-notice"
-                            class="hidden mc-supporting-text bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-3.5 py-2.5 text-[#64748B]">
-                            <span data-i18n="delops.assign.noEligibleHint">No approved medicine requests without an active delivery are available. Review and approve requests in Medicine Requests first.</span>
-                        </div>
-
                         <div id="delops-no-mission-notice"
                             class="hidden mc-supporting-text bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-3.5 py-2.5 text-[#92400E]">
-                            <span data-i18n="delops.assign.noMissionHint">No eligible saved mission exists for the selected drone. Configure a saved mission in the Mission Control → Operations tab first (addresses are never auto-converted to GPS coordinates).</span>
+                            <span data-i18n="delops.assign.noMissionHint">No saved mission exists for the selected drone. Add one in the Operations tab first.</span>
                         </div>
 
                         <!-- Verification Previews (Patient Request & Saved Mission) -->
@@ -1509,7 +1475,7 @@
                         <div class="p-3.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex flex-col gap-3">
                             <label class="flex items-start gap-2.5 cursor-pointer mc-body-text text-[#1E293B]">
                                 <input id="delops-verify-checkbox" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]" />
-                                <span data-i18n="delops.assign.verifyCheckbox">I confirm that the selected mission destination name and saved coordinates match the patient's delivery address above. Assigning creates an "Assigned" delivery only and does not start or arm the drone.</span>
+                                <span data-i18n="delops.assign.verifyCheckbox">I confirm the selected mission destination matches the patient's delivery address.</span>
                             </label>
                             <div class="flex flex-wrap items-center justify-between gap-3">
                                 <div id="delops-assign-feedback" role="status" aria-live="polite" class="hidden"></div>
@@ -1526,34 +1492,12 @@
 
             <!-- PAGE 4C: STANDALONE LIVE VIDEO (Independent top-level route outside Mission Control) -->
             <section id="page-live-video" class="page-section hidden flex flex-col gap-4 sm:gap-5">
-                <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-3">
                     <div class="min-w-0">
                         <h1 data-i18n="cam.title" class="mc-page-title">Live Video</h1>
-                        <p id="cam-subtitle" data-i18n="cam.subtitle" class="mc-supporting-text mt-1">Real-time visual monitoring from your MEDICOPTER camera.</p>
+                        <p id="cam-subtitle" data-i18n="cam.subtitle" class="mc-supporting-text mt-1">Camera view</p>
                     </div>
                     <div id="cam-toolbar" class="flex flex-wrap items-center gap-2 shrink-0">
-                        <div class="inline-flex items-center gap-2">
-                            <label for="cam-source-mode" data-i18n="cam.sourceLabel"
-                                class="mc-form-label whitespace-nowrap">Source</label>
-                            <select id="cam-source-mode"
-                                class="mc-form-control h-10 pl-2.5 pr-8 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                <option value="wss" data-i18n="cam.source.wss">Backend WSS Relay</option>
-                                <option value="local_http" data-i18n="cam.source.local">Local Camera (mDNS)</option>
-                            </select>
-                        </div>
-                        <div id="cam-select-wrap" class="inline-flex items-center gap-2">
-                            <label for="cam-select" data-i18n="cam.selectLabel"
-                                class="mc-form-label whitespace-nowrap">Camera / Aircraft</label>
-                            <select id="cam-select"
-                                class="mc-form-control mc-tech-value h-10 pl-2.5 pr-8 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20 disabled:opacity-50 disabled:cursor-not-allowed">
-                                <option value="MEDICOPTER-01">MEDICOPTER-01</option>
-                            </select>
-                        </div>
-                        <button id="btn-cam-reconnect" type="button"
-                            class="mc-btn h-10 px-3 rounded-[8px] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] text-[#1E293B] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors">
-                            <span class="material-symbols-outlined text-[16px]">refresh</span>
-                            <span data-i18n="cam.reconnect">Reconnect Stream</span>
-                        </button>
                         <button id="btn-cam-fullscreen" type="button"
                             class="mc-btn h-10 px-3 rounded-[8px] bg-[#2563EB]/10 hover:bg-[#2563EB]/15 border border-[#2563EB]/30 text-[#2563EB] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors">
                             <span id="cam-fullscreen-icon" class="material-symbols-outlined text-[16px]">fullscreen</span>
@@ -1562,56 +1506,48 @@
                     </div>
                 </div>
 
-                <!-- Video Stage -->
+                <!-- Video Stage (Direct stream integration slot) -->
                 <div id="cam-viewer-stage"
                     class="relative w-full aspect-video max-h-[58vh] min-h-[260px] rounded-[10px] border border-[#CBD5E1] bg-[#0D1117] overflow-hidden flex items-center justify-center">
                     <img id="cam-video-img" alt="MEDICOPTER camera feed"
                         class="hidden w-full h-full object-contain select-none" draggable="false" />
 
-                    <!-- Top Stream HUD Bar (compact overlays avoiding video obstruction) -->
+                    <!-- Stream Status Pill -->
                     <div class="absolute top-2.5 inset-x-2.5 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                            <span id="cam-live-pill"
-                                class="mc-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#0D1117]/85 border border-[#30363D] text-[#E6EDF3]">
-                                <span id="cam-live-dot" class="w-2 h-2 rounded-full bg-[#64748B]"></span>
-                                <span id="cam-live-text">Camera Offline</span>
-                            </span>
-                            <span id="cam-test-badge"
-                                class="hidden mc-badge px-2 py-1 rounded-[6px] bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E]">
-                                TEST FRAME (SIMULATED)
-                            </span>
-                        </div>
-                        <span id="cam-meta-hud"
-                            class="mc-supporting-text mc-tech-value px-2.5 py-1 rounded-[6px] bg-[#0D1117]/85 border border-[#30363D] text-[#C9D1D9] max-w-full truncate">MEDICOPTER-01 · -- · 0.0 fps</span>
+                        <span id="cam-live-pill"
+                            class="mc-badge inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#0D1117]/85 border border-[#30363D] text-[#E6EDF3]">
+                            <span id="cam-live-dot" class="w-2 h-2 rounded-full bg-[#64748B]"></span>
+                            <span id="cam-live-text">Unavailable</span>
+                        </span>
                     </div>
 
-                    <!-- Non-Live Center Overlay -->
+                    <!-- Empty / Unavailable State Overlay -->
                     <div id="cam-state-overlay"
                         class="absolute inset-0 z-10 flex flex-col items-center justify-center text-center px-6 py-8 bg-[#0D1117]/80">
                         <span id="cam-state-icon"
                             class="material-symbols-outlined text-[28px] text-[#94A3B8] mb-2">videocam_off</span>
-                        <h2 id="cam-state-title" class="mc-card-title text-[#F1F5F9]">Camera Offline</h2>
-                        <p id="cam-state-desc" class="mc-body-text text-[#A1AAB5] max-w-md mt-1"></p>
+                        <h2 id="cam-state-title" class="mc-card-title text-[#F1F5F9]">Unavailable</h2>
+                        <p id="cam-state-desc" class="mc-body-text text-[#A1AAB5] max-w-md mt-1">Live camera feed is currently unavailable.</p>
                     </div>
                 </div>
 
-                <!-- Stream Metadata Cards -->
+                <!-- Camera Summary Cards -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
-                        <span id="cam-info-device-label" data-i18n="cam.meta.device" class="mc-caption-label">Camera / Device ID</span>
-                        <div id="cam-info-device" class="mc-card-title mc-tech-value mt-1.5 truncate">MEDICOPTER-01</div>
+                        <span id="cam-info-device-label" data-i18n="cam.meta.device" class="mc-caption-label">Camera Module</span>
+                        <div id="cam-info-device" class="mc-card-title mt-1.5 truncate">AI Thinker ESP32-CAM</div>
                     </div>
                     <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
-                        <span id="cam-info-status-label" data-i18n="cam.meta.status" class="mc-caption-label">Connection State</span>
-                        <div id="cam-info-status" class="mc-card-title mt-1.5 truncate">Offline</div>
+                        <span id="cam-info-status-label" data-i18n="cam.meta.status" class="mc-caption-label">Video Status</span>
+                        <div id="cam-info-status" class="mc-card-title mt-1.5 truncate">Unavailable</div>
+                    </div>
+                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
+                        <span id="cam-info-source-label" data-i18n="cam.meta.source" class="mc-caption-label">Stream Source</span>
+                        <div id="cam-info-source" class="mc-card-title mc-tech-value mt-1.5 truncate">Not connected</div>
                     </div>
                     <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
                         <span id="cam-info-last-frame-label" data-i18n="cam.meta.lastFrame" class="mc-caption-label">Last Frame</span>
                         <div id="cam-info-last-frame" class="mc-card-title mc-tech-value mt-1.5 truncate">N/A</div>
-                    </div>
-                    <div class="cam-info-card h-full flex flex-col justify-between bg-white border border-[#E2E8F0] rounded-[8px] px-4 py-3 min-w-0">
-                        <span id="cam-info-res-fps-label" data-i18n="cam.meta.resFps" class="mc-caption-label">Resolution &amp; Rate</span>
-                        <div id="cam-info-res-fps" class="mc-card-title mc-tech-value mt-1.5 truncate">Unavailable · 0.0 fps</div>
                     </div>
                 </div>
             </section>
@@ -1619,13 +1555,10 @@
             <!-- PAGE 5: HARDWARE STATUS -->
             <section id="page-hardware" class="page-section hidden flex flex-col gap-6">
                 <div>
-                    <h1 data-i18n="hw.title" class="mc-page-title">Hardware Status
-                    </h1>
-                    <p data-i18n="hw.subtitle" class="mc-supporting-text mt-1">Component health and sensor
-                        readiness of connected
-                        aircraft hardware</p>
+                    <h1 data-i18n="hw.title" class="mc-page-title">Hardware Status</h1>
+                    <p data-i18n="hw.subtitle" class="mc-supporting-text mt-1">Installed components and live connection status</p>
                 </div>
-                <div id="hw-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"></div>
+                <div id="hw-cards-grid" class="flex flex-col gap-6"></div>
             </section>
 
             <!-- PAGE 6: FLIGHT HISTORY -->
@@ -1634,8 +1567,7 @@
                     <h1 data-i18n="hist.title" class="mc-page-title">Flight History
                     </h1>
                     <p id="history-storage-subtitle" data-i18n="hist.subtitle" class="mc-supporting-text mt-1">
-                        Confirmed hardware flight
-                        sessions archived via backend &amp; MongoDB Atlas</p>
+                        Recorded flights</p>
                 </div>
 
                 <div
@@ -1701,9 +1633,7 @@
                 <div>
                     <h1 data-i18n="alerts.title" class="mc-page-title">Alerts &amp;
                         Notifications</h1>
-                    <p data-i18n="alerts.subtitle" class="mc-supporting-text mt-1">Genuine telemetry events,
-                        link state changes, and battery
-                        warnings</p>
+                    <p data-i18n="alerts.subtitle" class="mc-supporting-text mt-1">System alerts and warnings</p>
                 </div>
 
                 <div
@@ -1748,21 +1678,19 @@
             </section>
 
             <!-- PAGE 8: SETTINGS -->
-            <section id="page-settings" class="page-section hidden flex flex-col gap-6 max-w-4xl">
+            <section id="page-settings" class="page-section hidden flex flex-col gap-6">
                 <div>
                     <h1 data-i18n="set.title" class="mc-page-title">Settings</h1>
-                    <p data-i18n="set.subtitle" class="mc-supporting-text mt-1">Configure aircraft identity,
-                        cloud backend API &amp;
-                        Socket.IO endpoints, optional home/geofence coordinates, and notifications</p>
+                    <p data-i18n="set.subtitle" class="mc-supporting-text mt-1">Aircraft setup, telemetry connection, and display preferences</p>
                 </div>
 
-                <form id="settings-form" novalidate class="flex flex-col gap-6">
+                <form id="settings-form" novalidate class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                    <div class="lg:col-span-6 flex flex-col gap-6 min-w-0">
                     <!-- Section 1: Drone & Home Base Configuration -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <h2 data-i18n="set.sec1.title"
-                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Drone &amp;
-                            Operator Home Configuration</h2>
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Aircraft &amp; Home Base</h2>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                             <div>
                                 <label for="set-drone-name" data-i18n="set.droneName"
                                     class="block mc-form-label mb-1.5">Drone Name</label>
@@ -1775,13 +1703,14 @@
                                 <input id="set-drone-id" type="text"
                                     class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                             </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#E2E8F0]">
                             <div>
                                 <label for="set-battery-cells" data-i18n="set.battCells"
-                                    class="block mc-form-label mb-1.5">Battery Pack
-                                    Cells</label>
+                                    class="block mc-form-label mb-1.5">Battery Pack Cells</label>
                                 <select id="set-battery-cells"
                                     class="mc-form-control w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
-                                    <option value="" data-i18n="set.battCells.none">Unconfigured (&ge;6.0 V multi-cell)
+                                    <option value="" data-i18n="set.battCells.none">Unconfigured (&ge;6.0 V)
                                     </option>
                                     <option value="2">2S LiPo (6.0–8.8 V)</option>
                                     <option value="3">3S LiPo (9.0–13.2 V)</option>
@@ -1791,8 +1720,6 @@
                                     <option value="12">12S LiPo (36.0–52.8 V)</option>
                                 </select>
                             </div>
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2 border-t border-[#E2E8F0]">
                             <div>
                                 <label for="set-home-name" data-i18n="set.homeName"
                                     class="block mc-form-label mb-1.5">Home Label</label>
@@ -1814,143 +1741,25 @@
                                     data-i18n-placeholder="common.notSet"
                                     class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                             </div>
-                            <div>
+                            <div class="sm:col-span-2">
                                 <label for="set-geofence-m" data-i18n="set.geofenceM"
-                                    class="block mc-form-label mb-1.5">Geofence Radius
-                                    (m)</label>
+                                    class="block mc-form-label mb-1.5">Geofence Radius (m)</label>
                                 <input id="set-geofence-m" type="number" min="10" max="50000" step="any"
                                     placeholder="Optional" data-i18n-placeholder="common.optional"
                                     class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                             </div>
                         </div>
                         <div class="flex flex-wrap items-center justify-between gap-2 mc-supporting-text">
-                            <span data-i18n="set.geofenceCaption">Visual ground-station geofence
-                                only (10–50,000 m around Home).
-                                Does not configure ArduPilot hardware fence or send flight commands.</span>
+                            <span data-i18n="set.geofenceCaption">Map geofence advisory only (10–50,000 m around Home).</span>
                             <span id="geofence-form-feedback" role="alert"
                                 class="hidden mc-status-text text-[#DC2626]"></span>
-                        </div>
-                    </div>
-
-                    <!-- Section 2: Backend & Hardware Connection Diagnostics -->
-                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
-                        <h2 data-i18n="set.sec2.title"
-                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Backend
-                            &amp; Hardware Connection Diagnostics</h2>
-                        <div id="set-live-diag" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.rest" class="mc-caption-label">REST API State</span>
-                                <div id="diag-rest-state"
-                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
-                                    Not Configured</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.sio" class="mc-caption-label">Socket.IO State</span>
-                                <div id="diag-ws-state"
-                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
-                                    DISCONNECTED</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.ws" class="mc-caption-label">ESP32 Device
-                                    WebSocket</span>
-                                <div id="diag-esp32-ip"
-                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
-                                    CLOSED</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.rssi" class="mc-caption-label">ESP32 Wi-Fi RSSI</span>
-                                <div id="diag-wifi-rssi"
-                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">N/A
-                                </div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.pktCount" class="mc-caption-label">Packet Count</span>
-                                <div id="diag-pkt-count"
-                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">
-                                    0</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.lastRx" class="mc-caption-label">Last Received
-                                    Packet</span>
-                                <div id="diag-last-rx"
-                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">
-                                    Never</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.db" class="mc-caption-label">MongoDB State</span>
-                                <div id="diag-db-state"
-                                    class="mc-body-text font-semibold mt-1 leading-snug break-words">
-                                    Unconfigured</div>
-                            </div>
-                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
-                                    data-i18n="set.diag.lastErr" class="mc-caption-label">Last Connection
-                                    Error</span>
-                                <div id="diag-error" class="mc-supporting-text mt-1 break-words">
-                                    None
-                                </div>
-                            </div>
-                            <div
-                                class="sm:col-span-2 p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 min-w-0">
-                                <span data-i18n="set.diag.source" class="mc-caption-label">Telemetry
-                                    Source</span>
-                                <div id="diag-source"
-                                    class="mc-supporting-text mc-tech-value font-semibold text-[#1E293B] break-words">
-                                    N/A</div>
-                            </div>
-                        </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                            <div class="sm:col-span-2">
-                                <label for="set-api-url" data-i18n="set.apiUrl"
-                                    class="block mc-form-label mb-1.5">Backend REST API Base
-                                    URL</label>
-                                <input id="set-api-url" type="text"
-                                    placeholder="https://your-backend.onrender.com (or http://localhost:10000)"
-                                    class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                            </div>
-                            <div class="sm:col-span-2">
-                                <label for="set-ws-url" data-i18n="set.wsUrl"
-                                    class="block mc-form-label mb-1.5">Backend Socket.IO
-                                    URL</label>
-                                <div class="flex gap-2">
-                                    <input id="set-ws-url" type="text"
-                                        placeholder="https://your-backend.onrender.com (defaults to API Base URL)"
-                                        class="mc-form-control mc-tech-value flex-1 h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                    <button id="btn-test-ws" type="button" data-i18n="set.testBtn"
-                                        class="mc-btn h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] transition-colors">Test</button>
-                                </div>
-                                <div id="settings-test-result" class="mc-supporting-text mt-1.5"></div>
-                            </div>
-                            <div class="sm:col-span-2 pt-2 border-t border-[#E2E8F0]">
-                                <div class="flex items-center justify-between gap-2 mb-1.5">
-                                    <label for="set-operator-token" data-i18n="set.opToken"
-                                        class="block mc-form-label">Operator Access
-                                        Token</label>
-                                    <span id="operator-auth-status" class="mc-caption-label">Not
-                                        signed in</span>
-                                </div>
-                                <div class="flex flex-wrap gap-2">
-                                    <input id="set-operator-token" type="password" autocomplete="off"
-                                        placeholder="Enter backend OPERATOR_TOKEN to authenticate session (never saved to source or localStorage)"
-                                        data-i18n-placeholder="set.opTokenPh"
-                                        class="mc-form-control mc-tech-value flex-1 min-w-[220px] h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
-                                    <button id="btn-operator-login" type="button" data-i18n="set.auth.signInBtn"
-                                        class="mc-btn h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors">Sign
-                                        In</button>
-                                    <button id="btn-operator-logout" type="button" data-i18n="set.auth.signOutBtn"
-                                        class="mc-btn h-10 px-3 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] transition-colors">Sign
-                                        Out</button>
-                                </div>
-                                <div id="operator-auth-feedback" class="mc-supporting-text mt-1.5"></div>
-                            </div>
                         </div>
                     </div>
 
                     <!-- Section 3: Display Preferences -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <h2 data-i18n="set.sec3.title"
-                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Display
-                            Preferences</h2>
+                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Display Preferences</h2>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                             <div>
                                 <label for="set-units" data-i18n="set.units"
@@ -1963,8 +1772,7 @@
                             </div>
                             <div>
                                 <label for="set-map-layer" data-i18n="set.defaultMap"
-                                    class="block mc-form-label mb-1.5">Default Map
-                                    Layer</label>
+                                    class="block mc-form-label mb-1.5">Default Map Layer</label>
                                 <select id="set-map-layer"
                                     class="mc-form-control w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
                                     <option value="satellite" data-i18n="set.defaultMap.sat">Satellite (Esri)</option>
@@ -1973,8 +1781,7 @@
                             </div>
                             <div>
                                 <label for="set-refresh-ms" data-i18n="set.pollMs"
-                                    class="block mc-form-label mb-1.5">REST Poll Interval
-                                    (ms)</label>
+                                    class="block mc-form-label mb-1.5">Poll Interval (ms)</label>
                                 <input id="set-refresh-ms" type="number" min="250" max="5000" step="50"
                                     class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                                 <p id="refresh-ms-feedback" class="hidden"></p>
@@ -1983,45 +1790,149 @@
                         <label class="flex items-center gap-2.5 mc-body-text">
                             <input id="set-follow-default" type="checkbox"
                                 class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span data-i18n="set.followAuto">Follow aircraft automatically when live GPS fix is
-                                active</span>
+                            <span data-i18n="set.followAuto">Follow drone automatically with live GPS</span>
                         </label>
                     </div>
 
                     <!-- Section 4: Notifications -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-3">
                         <h2 data-i18n="set.sec4.title"
-                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">
-                            Notifications</h2>
+                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Notifications</h2>
                         <label class="flex items-center gap-2.5 mc-body-text">
                             <input id="set-notify-batt" type="checkbox"
                                 class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span data-i18n="set.notifyBatt">Critical alert on low battery (&lt;20%)</span>
+                            <span data-i18n="set.notifyBatt">Low battery alert (&lt;20%)</span>
                         </label>
                         <label class="flex items-center gap-2.5 mc-body-text">
                             <input id="set-notify-stale" type="checkbox"
                                 class="rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB]/20" />
-                            <span data-i18n="set.notifyStale">Warning alert on stale telemetry (&gt;3.5s)</span>
+                            <span data-i18n="set.notifyStale">Stale telemetry alert (&gt;3.5s)</span>
                         </label>
+                    </div>
+                    </div>
+
+                    <div class="lg:col-span-6 flex flex-col gap-6 min-w-0">
+                    <!-- Section 2: Telemetry Connection & Diagnostics -->
+                    <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
+                        <h2 data-i18n="set.sec2.title"
+                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">Telemetry Connection</h2>
+                        <div id="set-live-diag" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.rest" class="mc-caption-label">API Status</span>
+                                <div id="diag-rest-state"
+                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
+                                    Not Configured</div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.sio" class="mc-caption-label">Socket.IO</span>
+                                <div id="diag-ws-state"
+                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
+                                    DISCONNECTED</div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.ws" class="mc-caption-label">Device Link</span>
+                                <div id="diag-esp32-ip"
+                                    class="mc-body-text font-semibold mt-1 leading-snug break-words tabular-nums">
+                                    CLOSED</div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.rssi" class="mc-caption-label">Wi-Fi RSSI</span>
+                                <div id="diag-wifi-rssi"
+                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">N/A
+                                </div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.pktCount" class="mc-caption-label">Packets</span>
+                                <div id="diag-pkt-count"
+                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">
+                                    0</div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.lastRx" class="mc-caption-label">Last Packet</span>
+                                <div id="diag-last-rx"
+                                    class="mc-body-text mc-tech-value font-semibold mt-1 leading-snug">
+                                    Never</div>
+                            </div>
+                            <div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.db" class="mc-caption-label">Database</span>
+                                <div id="diag-db-state"
+                                    class="mc-body-text font-semibold mt-1 leading-snug break-words">
+                                    Unconfigured</div>
+                            </div>
+                            <div class="sm:col-span-2 p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] min-w-0"><span
+                                    data-i18n="set.diag.lastErr" class="mc-caption-label">Last Error</span>
+                                <div id="diag-error" class="mc-supporting-text mt-1 break-words">
+                                    None
+                                </div>
+                            </div>
+                            <div
+                                class="sm:col-span-2 xl:col-span-3 p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 min-w-0">
+                                <span data-i18n="set.diag.source" class="mc-caption-label">Telemetry Source</span>
+                                <div id="diag-source"
+                                    class="mc-supporting-text mc-tech-value font-semibold text-[#1E293B] break-words">
+                                    N/A</div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                            <div class="sm:col-span-2">
+                                <label for="set-api-url" data-i18n="set.apiUrl"
+                                    class="block mc-form-label mb-1.5">API URL</label>
+                                <input id="set-api-url" type="text"
+                                    placeholder="https://your-backend.onrender.com (or http://localhost:10000)"
+                                    class="mc-form-control mc-tech-value w-full h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                            </div>
+                            <div class="sm:col-span-2">
+                                <label for="set-ws-url" data-i18n="set.wsUrl"
+                                    class="block mc-form-label mb-1.5">Socket URL</label>
+                                <div class="flex gap-2">
+                                    <input id="set-ws-url" type="text"
+                                        placeholder="https://your-backend.onrender.com (defaults to API URL)"
+                                        class="mc-form-control mc-tech-value flex-1 h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                                    <button id="btn-test-ws" type="button" data-i18n="set.testBtn"
+                                        class="mc-btn h-10 px-4 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] transition-colors">Test</button>
+                                </div>
+                                <div id="settings-test-result" class="mc-supporting-text mt-1.5"></div>
+                            </div>
+                            <div class="sm:col-span-2 pt-2 border-t border-[#E2E8F0]">
+                                <div class="flex items-center justify-between gap-2 mb-1.5">
+                                    <label for="set-operator-token" data-i18n="set.opToken"
+                                        class="block mc-form-label">Operator Token</label>
+                                    <span id="operator-auth-status" class="mc-caption-label">Not signed in</span>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <input id="set-operator-token" type="password" autocomplete="off"
+                                        placeholder="Enter operator token"
+                                        data-i18n-placeholder="set.opTokenPh"
+                                        class="mc-form-control mc-tech-value flex-1 min-w-[180px] h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
+                                    <button id="btn-operator-login" type="button" data-i18n="set.auth.signInBtn"
+                                        class="mc-btn h-10 px-4 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors">Sign
+                                        In</button>
+                                    <button id="btn-operator-logout" type="button" data-i18n="set.auth.signOutBtn"
+                                        class="mc-btn h-10 px-3 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] transition-colors">Sign
+                                        Out</button>
+                                </div>
+                                <div id="operator-auth-feedback" class="mc-supporting-text mt-1.5"></div>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Section 5: About & Save Controls -->
                     <div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 sm:p-5 flex flex-col gap-4">
                         <h2 data-i18n="set.sec5.title"
-                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">About</h2>
+                            class="mc-card-title pb-3 border-b border-[#E2E8F0]">System Info</h2>
                         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mc-body-text">
                             <div><span data-i18n="set.about.app" class="block mc-supporting-text">Application</span><strong
                                     class="font-semibold text-[#1E293B]">MEDICOPTER GCS v2.4</strong></div>
-                            <div><span data-i18n="set.about.fc" class="block mc-supporting-text">Flight
-                                    Controller</span><strong class="font-semibold text-[#1E293B]">Pixhawk 2.4.8 (ArduCopter)</strong>
+                            <div><span data-i18n="set.about.fc" class="block mc-supporting-text">Flight Controller</span><strong class="font-semibold text-[#1E293B]">Pixhawk 2.4.8 (ArduCopter)</strong>
                             </div>
-                            <div><span data-i18n="set.about.link" class="block mc-supporting-text">Wireless Link</span><strong
-                                    class="font-semibold text-[#1E293B]">ESP32 Outbound WSS · Socket.IO</strong></div>
+                            <div><span data-i18n="set.about.link" class="block mc-supporting-text">Telemetry Bridge</span><strong
+                                    class="font-semibold text-[#1E293B]">ESP32 DevKit V1</strong></div>
                         </div>
 
                         <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#E2E8F0]">
                             <span id="settings-feedback" class="mc-body-text"></span>
-                            <div class="flex items-center gap-2">
+                            <div class="flex items-center gap-2 ml-auto">
                                 <button id="btn-reset-settings" type="button" data-i18n="set.resetBtn"
                                     class="mc-btn h-10 px-4 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] transition-colors">Reset
                                     Defaults</button>
@@ -2030,6 +1941,7 @@
                                     Settings</button>
                             </div>
                         </div>
+                    </div>
                     </div>
                 </form>
             </section>

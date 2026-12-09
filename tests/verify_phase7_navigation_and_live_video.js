@@ -335,87 +335,51 @@ const MIME = {
         assert.strictEqual(await cdp.eval(`window.location.hash`), '#/missions?section=medicine-requests');
         assert.strictEqual(await cdp.eval(`document.getElementById('page-medicine-requests').classList.contains('hidden')`), false);
 
-        // Now navigate independently to Live Video (Item 6, 7) -> OFFLINE before camera connects
+        // Now navigate independently to Live Video -> clean empty state without WSS relay UI
         await cdp.eval(`document.querySelector('[data-route="live-video"]').click();`);
-        await delay(900);
-        const liveOffline = await cdp.eval(`({
+        await delay(500);
+        const liveClean = await cdp.eval(`({
             hash: window.location.hash,
             mcHidden: document.getElementById('page-missions').classList.contains('hidden'),
             liveHidden: document.getElementById('page-live-video').classList.contains('hidden'),
             liveNavActive: document.querySelector('[data-route="live-video"]').getAttribute('class').includes('bg-[#EFF6FF]'),
             pill: document.getElementById('cam-live-text').textContent,
             statusCard: document.getElementById('cam-info-status').textContent,
+            overlayHidden: document.getElementById('cam-state-overlay').classList.contains('hidden'),
+            stateDesc: document.getElementById('cam-state-desc').textContent,
+            imgHidden: document.getElementById('cam-video-img').classList.contains('hidden'),
+            hasSrc: Boolean(document.getElementById('cam-video-img').getAttribute('src')),
+            hasRelaySource: Boolean(document.getElementById('cam-source-mode')),
+            hasRelaySelect: Boolean(document.getElementById('cam-select')),
+            hasRelayReconnect: Boolean(document.getElementById('btn-cam-reconnect')),
             overflow: document.documentElement.scrollWidth > window.innerWidth
         })`);
-        assert.strictEqual(liveOffline.hash, '#/live-video');
-        assert.strictEqual(liveOffline.mcHidden, true);
-        assert.strictEqual(liveOffline.liveHidden, false);
-        assert.strictEqual(liveOffline.liveNavActive, true);
-        assert.strictEqual(liveOffline.pill, 'Camera Offline');
-        assert.strictEqual(liveOffline.overflow, false);
+        assert.strictEqual(liveClean.hash, '#/live-video');
+        assert.strictEqual(liveClean.mcHidden, true);
+        assert.strictEqual(liveClean.liveHidden, false);
+        assert.strictEqual(liveClean.liveNavActive, true);
+        assert.strictEqual(liveClean.pill, 'Unavailable');
+        assert.strictEqual(liveClean.statusCard, 'Unavailable');
+        assert.strictEqual(liveClean.overlayHidden, false);
+        assert.strictEqual(liveClean.stateDesc, 'Live camera feed is currently unavailable.');
+        assert.strictEqual(liveClean.imgHidden, true);
+        assert.strictEqual(liveClean.hasSrc, false);
+        assert.strictEqual(liveClean.hasRelaySource, false);
+        assert.strictEqual(liveClean.hasRelaySelect, false);
+        assert.strictEqual(liveClean.hasRelayReconnect, false);
+        assert.strictEqual(liveClean.overflow, false);
+        await saveShot('phase7_live_video_desktop.png');
 
         // Browser refresh directly on #/live-video
         await cdp.send('Page.reload', { ignoreCache: true });
         await delay(900);
         await cdp.eval(`new Promise(r => { const t = setInterval(() => { const el = document.getElementById('page-live-video'); if (el && !el.classList.contains('hidden')) { clearInterval(t); r(); } }, 100); })`);
-        await delay(400);
+        await delay(300);
         assert.strictEqual(await cdp.eval(`window.location.hash`), '#/live-video');
         assert.strictEqual(await cdp.eval(`document.getElementById('page-live-video').classList.contains('hidden')`), false);
+        assert.strictEqual(await cdp.eval(`document.getElementById('cam-state-desc').textContent`), 'Live camera feed is currently unavailable.');
 
-        // 6. Connect simulated ESP32-CAM on /camera -> stream real synthetic Canvas-encoded JPEG -> verify Chrome renders pixels + LIVE + TEST badge
-        const jpegDataUrl = await cdp.eval(`
-            (() => {
-                const c = document.createElement('canvas');
-                c.width = 320; c.height = 240;
-                const ctx = c.getContext('2d');
-                ctx.fillStyle = '#0F172A'; ctx.fillRect(0, 0, 320, 240);
-                ctx.fillStyle = '#16A34A'; ctx.fillRect(20, 20, 280, 40);
-                ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 16px sans-serif';
-                ctx.fillText('MEDICOPTER TEST FRAME', 42, 46);
-                ctx.fillStyle = '#2563EB'; ctx.beginPath(); ctx.arc(160, 150, 48, 0, Math.PI * 2); ctx.fill();
-                return c.toDataURL('image/jpeg', 0.85);
-            })()
-        `);
-        const b64 = jpegDataUrl.split(',')[1];
-        const syntheticJpeg = Buffer.from(b64, 'base64');
-
-        const camCtrlMsgs = [];
-        camWs = new WebSocket(`ws://127.0.0.1:${apiPort}/camera`, {
-            headers: { 'x-camera-token': TEST_CAM_TOKEN, 'x-camera-id': 'MEDICOPTER-01' }
-        });
-        camWs.on('message', (raw) => {
-            try { camCtrlMsgs.push(JSON.parse(raw.toString('utf8'))); } catch {}
-        });
-        await new Promise((resolve, reject) => {
-            camWs.once('open', resolve);
-            camWs.once('error', reject);
-        });
-        await delay(150);
-        assert.ok(camCtrlMsgs.some((m) => m.type === 'START_STREAM'), 'Backend must send START_STREAM when Live Video viewer is active');
-        camWs.send(JSON.stringify({ type: 'heartbeat', firmware: 'synthetic-test-cam', sensor: 'OV2640', psram: true, isTestStream: true }));
-        await delay(250);
-        camWs.send(syntheticJpeg);
-        await delay(600);
-
-        const liveRendered = await cdp.eval(`({
-            imgHidden: document.getElementById('cam-video-img').classList.contains('hidden'),
-            naturalWidth: document.getElementById('cam-video-img').naturalWidth,
-            naturalHeight: document.getElementById('cam-video-img').naturalHeight,
-            overlayHidden: document.getElementById('cam-state-overlay').classList.contains('hidden'),
-            pill: document.getElementById('cam-live-text').textContent,
-            testBadgeHidden: document.getElementById('cam-test-badge').classList.contains('hidden'),
-            metaHud: document.getElementById('cam-meta-hud').textContent
-        })`);
-        assert.strictEqual(liveRendered.imgHidden, false);
-        assert.strictEqual(liveRendered.naturalWidth, 320);
-        assert.strictEqual(liveRendered.naturalHeight, 240);
-        assert.strictEqual(liveRendered.overlayHidden, true);
-        assert.strictEqual(liveRendered.pill, 'LIVE');
-        assert.strictEqual(liveRendered.testBadgeHidden, false, 'Synthetic frame badge must be visible during simulated tests');
-        assert.ok(liveRendered.metaHud.includes('320x240'));
-        await saveShot('phase7_live_video_desktop.png');
-
-        // 7. Compact mobile viewport check (~390px) + Dark Mode check
+        // Compact mobile viewport check (~390px) + Dark Mode check
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await delay(300);
         assert.strictEqual(await cdp.eval(`document.documentElement.scrollWidth > window.innerWidth`), false, 'Mobile Live Video must not overflow horizontally');
@@ -427,91 +391,6 @@ const MIME = {
         await cdp.eval(`document.documentElement.setAttribute('data-theme', 'light');`);
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
 
-        // 8. Pause frames > staleThresholdMs -> verify STALE warning appears cleanly
-        await delay(2100);
-        const staleState = await cdp.eval(`({
-            pill: document.getElementById('cam-live-text').textContent,
-            overlayHidden: document.getElementById('cam-state-overlay').classList.contains('hidden')
-        })`);
-        assert.ok(staleState.pill.includes('Stale'));
-        assert.strictEqual(staleState.overlayHidden, false);
-
-        // 9. Camera disconnect -> OFFLINE & cleared img src
-        camWs.close();
-        await delay(400);
-        const disconnectedState = await cdp.eval(`({
-            imgHidden: document.getElementById('cam-video-img').classList.contains('hidden'),
-            hasSrc: Boolean(document.getElementById('cam-video-img').getAttribute('src')),
-            pill: document.getElementById('cam-live-text').textContent
-        })`);
-        assert.strictEqual(disconnectedState.imgHidden, true);
-        assert.strictEqual(disconnectedState.hasSrc, false);
-        assert.strictEqual(disconnectedState.pill, 'Camera Offline');
-
-        // 10. Switching away from Live Video back to Mission Control cleans up viewer subscription & stops stream demand
-        const camCtrl2Msgs = [];
-        const camWs2 = new WebSocket(`ws://127.0.0.1:${apiPort}/camera`, {
-            headers: { 'x-camera-token': TEST_CAM_TOKEN, 'x-camera-id': 'MEDICOPTER-01' }
-        });
-        camWs2.on('message', (raw) => {
-            try { camCtrl2Msgs.push(JSON.parse(raw.toString('utf8'))); } catch {}
-        });
-        await new Promise((resolve, reject) => {
-            camWs2.once('open', resolve);
-            camWs2.once('error', reject);
-        });
-        await delay(150);
-        assert.ok(camCtrl2Msgs.some((m) => m.type === 'START_STREAM'), 'Reconnected camera must immediately receive START_STREAM for active viewer');
-        camWs2.send(JSON.stringify({ type: 'ready', sensor: 'OV2640', psram: true }));
-        await delay(100);
-
-        await cdp.eval(`document.querySelector('[data-route="missions"]').click();`);
-        await delay(500);
-        assert.strictEqual(await cdp.eval(`document.getElementById('page-missions').classList.contains('hidden')`), false);
-        assert.strictEqual(await cdp.eval(`document.getElementById('mc-section-operations').classList.contains('hidden')`), false);
-        const stAfterLeave = await (await fetch(`${apiBase}/api/cameras/MEDICOPTER-01/status`, {
-            headers: { Authorization: `Bearer ${TEST_OP_TOKEN}` }
-        })).json();
-        assert.strictEqual(stAfterLeave.camera.viewerCount, 0, 'Leaving Live Video must unsubscribe viewer cleanly');
-        assert.strictEqual(stAfterLeave.camera.state, 'ready', 'Leaving Live Video returns ready camera to CAMERA ONLINE / READY');
-        assert.ok(camCtrl2Msgs.some((m) => m.type === 'STOP_STREAM'), 'Leaving Live Video must send STOP_STREAM to camera');
-
-        // Re-entering Live Video subscribes cleanly with viewerCount === 1 and sends START_STREAM again
-        const startCountBefore = camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length;
-        await cdp.eval(`document.querySelector('[data-route="live-video"]').click();`);
-        await delay(500);
-        const stReenter = await (await fetch(`${apiBase}/api/cameras/MEDICOPTER-01/status`, {
-            headers: { Authorization: `Bearer ${TEST_OP_TOKEN}` }
-        })).json();
-        assert.strictEqual(stReenter.camera.viewerCount, 1, 'Re-entering Live Video must have exactly 1 active subscription');
-        assert.strictEqual(camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length, startCountBefore + 1, 'Re-entering Live Video must resume START_STREAM demand');
-
-        // Scenario 7: Refreshing (#/live-video) while camera is actively streaming recovers LIVE feed cleanly
-        camWs2.send(syntheticJpeg);
-        await delay(400);
-        assert.strictEqual(await cdp.eval(`document.getElementById('cam-live-text').textContent`), 'LIVE');
-        const startBeforeReload = camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length;
-        await cdp.send('Page.reload', { ignoreCache: true });
-        await delay(900);
-        await cdp.eval(`new Promise(r => { const t = setInterval(() => { const el = document.getElementById('page-live-video'); if (el && !el.classList.contains('hidden')) { clearInterval(t); r(); } }, 100); })`);
-        for (let i = 0; i < 40; i++) {
-            if (camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length >= startBeforeReload + 1) break;
-            await delay(100);
-        }
-        camWs2.send(syntheticJpeg);
-        await delay(500);
-        const liveAfterReload = await cdp.eval(`({
-            imgHidden: document.getElementById('cam-video-img').classList.contains('hidden'),
-            naturalWidth: document.getElementById('cam-video-img').naturalWidth,
-            pill: document.getElementById('cam-live-text').textContent
-        })`);
-        assert.strictEqual(liveAfterReload.imgHidden, false, 'Reloaded Live Video must render video image again');
-        assert.strictEqual(liveAfterReload.naturalWidth, 320, 'Reloaded Live Video must display fresh frame');
-        assert.strictEqual(liveAfterReload.pill, 'LIVE', 'Reloaded Live Video must return to LIVE state');
-        assert.ok(camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length >= startBeforeReload + 1, 'Reloaded Live Video must re-assert START_STREAM demand');
-        camWs2.close();
-        await delay(150);
-
         // Check existing pages open cleanly without errors
         for (const r of ['dashboard', 'gps', 'telemetry', 'hardware', 'history', 'alerts', 'settings']) {
             await cdp.eval(`document.querySelector('[data-route="${r}"]').click();`);
@@ -522,7 +401,7 @@ const MIME = {
         const pageErrors = await cdp.eval(`window.__p7Errors || []`);
         assert.deepStrictEqual(pageErrors, [], `Unexpected page JS errors: ${pageErrors.join('; ')}`);
 
-        console.log('[PASS] Phase 7 Navigation Consolidation & Standalone Live Video Chrome E2E verified');
+        console.log('[PASS] Phase 7 Navigation Consolidation & Clean Live Video Chrome E2E verified');
     } finally {
         if (camWs) { try { camWs.close(); } catch {} }
         await MedicineRequest.deleteMany({});

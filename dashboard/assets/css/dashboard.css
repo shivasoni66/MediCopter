@@ -1101,11 +1101,6 @@ html[data-theme="dark"] #mc-section-tabs button[aria-selected="true"] {
     background-color: #0D1117;
 }
 
-#page-live-video #cam-select:disabled {
-    opacity: 0.52;
-    cursor: not-allowed;
-}
-
 #page-live-video #cam-state-title {
     color: #F1F5F9;
 }
@@ -1114,16 +1109,8 @@ html[data-theme="dark"] #mc-section-tabs button[aria-selected="true"] {
     color: #A1AAB5;
 }
 
-#page-live-video #cam-meta-hud {
-    color: #C9D1D9;
-}
-
 #page-live-video #cam-live-pill {
     color: #E6EDF3;
-}
-
-#page-live-video #cam-test-badge {
-    color: #92400E;
 }
 
 #page-live-video #cam-info-status {

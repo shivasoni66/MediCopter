@@ -206,9 +206,10 @@
             if (!res || !res.ok) {
                 delOpsState.assignFeedback = {
                     ok: false,
+                    kind: 'error',
                     message: Pages.formatOperatorDeliveryError
                         ? Pages.formatOperatorDeliveryError(res, tr)
-                        : ((res && res.error) || tr('delops.err.assignFailed', 'Failed to create delivery assignment.'))
+                        : ((res && res.error) || tr('delops.err.assignFailed', 'Failed to assign delivery. Check selection and retry.'))
                 };
                 Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
                 return;
@@ -219,7 +220,8 @@
             delOpsState.verifiedAddressMatch = false;
             delOpsState.assignFeedback = {
                 ok: true,
-                message: tr('delops.assign.success', 'Delivery {{id}} assigned safely in "Assigned" state.', {
+                kind: 'success',
+                message: tr('delops.assign.success', 'Delivery {{id}} assigned.', {
                     id: createdDel ? createdDel.deliveryId : ''
                 })
             };
@@ -249,9 +251,10 @@
             if (!res || !res.ok) {
                 delOpsState.statusFeedback = {
                     ok: false,
+                    kind: 'error',
                     message: Pages.formatOperatorDeliveryError
                         ? Pages.formatOperatorDeliveryError(res, tr)
-                        : ((res && res.error) || tr('delops.err.statusFailed', 'Could not update delivery status.'))
+                        : ((res && res.error) || tr('delops.err.statusFailed', 'Could not update delivery status. Refresh and try again.'))
                 };
                 Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
                 return;
@@ -265,6 +268,7 @@
             }
             delOpsState.statusFeedback = {
                 ok: true,
+                kind: 'success',
                 message: tr('delops.status.updateSuccess', 'Delivery {{id}} updated to {{status}}.', {
                     id: deliveryId,
                     status: Pages.getDeliveryStatusMeta ? Pages.getDeliveryStatusMeta(nextStatus, tr).label : nextStatus
@@ -356,7 +360,8 @@
             if (!res.ok) {
                 medReqState.actionFeedback = {
                     ok: false,
-                    message: res.error || 'Could not update request status.'
+                    kind: 'error',
+                    message: res.error || tr('medreq.action.error', 'Could not update request. Refresh and try again.')
                 };
                 Pages.renderMedicineRequestsPage(latestSnap, medReqState);
                 return;
@@ -370,7 +375,8 @@
             }
             medReqState.actionFeedback = {
                 ok: true,
-                message: tr('medreq.action.success', 'Request {{id}} updated cleanly.', { id: requestId })
+                kind: 'success',
+                message: tr('medreq.action.success', 'Request {{id}} updated.', { id: requestId })
             };
             await loadMedicineRequests();
         }
@@ -1230,9 +1236,6 @@
                 alertState.actionFeedback = null;
             }
             if (prevRoute === 'live-video' && route !== 'live-video') {
-                if (typeof telemetry.unsubscribeCamera === 'function') {
-                    telemetry.unsubscribeCamera();
-                }
                 if (typeof Pages.cleanupLiveVideoViewer === 'function') {
                     Pages.cleanupLiveVideoViewer();
                 }
@@ -1304,11 +1307,6 @@
                         alertState.loading = false;
                         if (currentRoute === 'alerts') Pages.renderAlertsPage(latestSnap, alertState);
                     });
-            }
-            if (route === 'live-video' && prevRoute !== 'live-video') {
-                if (typeof telemetry.enterLiveVideoView === 'function') {
-                    telemetry.enterLiveVideoView();
-                }
             }
             renderCurrentPage(latestSnap);
         }
@@ -1909,14 +1907,15 @@
                     if (targetStatus === 'rejected' && !noteVal) {
                         medReqState.actionFeedback = {
                             ok: false,
-                            message: tr('medreq.action.rejectReasonRequired', 'Please enter a rejection reason in Operator Review Note before rejecting.')
+                            kind: 'warning',
+                            message: tr('medreq.action.rejectReasonRequired', 'Enter a rejection reason before rejecting.')
                         };
                         medReqState.pendingAction = null;
                         Pages.renderMedicineRequestsPage(latestSnap, medReqState);
                         return;
                     }
 
-                    if (targetStatus === 'under_review') {
+                    if (targetStatus === 'under_review' || targetStatus === 'approved') {
                         executeMedicineRequestStatusUpdate(medReqState.selectedRequestId, targetStatus, noteVal);
                     } else {
                         medReqState.actionFeedback = null;
@@ -2362,39 +2361,6 @@
                 });
             }
 
-            const camSourceEl = document.getElementById('cam-source-mode');
-            if (camSourceEl) {
-                camSourceEl.addEventListener('change', () => {
-                    const nextMode = camSourceEl.value === 'local_http' ? 'local_http' : 'wss';
-                    if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
-                    if (typeof telemetry.setCameraSourceMode === 'function') {
-                        telemetry.setCameraSourceMode(nextMode);
-                    }
-                });
-            }
-            const camSelectEl = document.getElementById('cam-select');
-            if (camSelectEl) {
-                camSelectEl.addEventListener('change', () => {
-                    const chosen = camSelectEl.value || '';
-                    if (typeof telemetry.selectCamera === 'function') {
-                        telemetry.selectCamera(chosen);
-                    }
-                });
-            }
-            const camReconnectBtn = document.getElementById('btn-cam-reconnect');
-            if (camReconnectBtn) {
-                camReconnectBtn.addEventListener('click', () => {
-                    if (latestSnap && latestSnap.camera && latestSnap.camera.sourceMode === 'local_http') {
-                        if (typeof Pages.reconnectLocalCameraStream === 'function') {
-                            Pages.reconnectLocalCameraStream(latestSnap);
-                        }
-                        return;
-                    }
-                    if (typeof telemetry.reconnectCameraStream === 'function') {
-                        telemetry.reconnectCameraStream();
-                    }
-                });
-            }
             const camFullscreenBtn = document.getElementById('btn-cam-fullscreen');
             if (camFullscreenBtn && typeof Pages.toggleLiveVideoFullscreen === 'function') {
                 camFullscreenBtn.addEventListener('click', () => Pages.toggleLiveVideoFullscreen());
@@ -2431,19 +2397,11 @@
             }
             if (appEventsAbort) appEventsAbort.abort();
             cleanupDroneMarkerHandlers();
-            if (typeof telemetry.unsubscribeCamera === 'function') telemetry.unsubscribeCamera();
             if (typeof telemetry.stop === 'function') telemetry.stop();
             if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
         }, globalListenerOpts);
         initMapOnce();
         bindAllHandlers();
-        if (typeof telemetry.subscribeCameraFrames === 'function' && typeof Pages.handleIncomingCameraFrame === 'function') {
-            telemetry.subscribeCameraFrames((framePayload) => {
-                if (currentRoute === 'live-video') {
-                    Pages.handleIncomingCameraFrame(framePayload);
-                }
-            });
-        }
         telemetry.subscribe((snap) => {
             latestSnap = snap;
             renderCurrentPage(snap);

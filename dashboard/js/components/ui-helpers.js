@@ -103,6 +103,26 @@
         if (curLbl) curLbl.textContent = `${cleanValues[cleanValues.length - 1].toFixed(1)}${unitSuffix}`;
     }
 
+    function renderFeedbackBanner(el, feedback, { compact = false } = {}) {
+        if (!el) return;
+        if (!feedback || !feedback.message) {
+            el.textContent = '';
+            el.className = 'hidden';
+            return;
+        }
+        const kind = feedback.kind || (feedback.ok ? 'success' : 'error');
+        const palette = kind === 'success'
+            ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#16A34A]'
+            : kind === 'warning'
+                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                : kind === 'info'
+                    ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#2563EB]'
+                    : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]';
+        const pad = compact ? 'px-3 py-2' : 'px-3.5 py-2.5';
+        el.textContent = feedback.message;
+        el.className = `mc-body-text mc-status-text border rounded-[8px] ${pad} ${palette}`;
+    }
+
     global.MedicopterUIHelpers = {
         escapeHtml,
         downloadFile,
@@ -110,6 +130,7 @@
         formatLocalDateTime,
         fmtAlt,
         fmtSpeed,
-        renderSvgChart
+        renderSvgChart,
+        renderFeedbackBanner
     };
 })(window);

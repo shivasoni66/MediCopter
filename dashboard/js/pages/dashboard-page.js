@@ -120,8 +120,8 @@
                 const effStatus = c.id === 'bridge' && snap.operatorAuthRequired && !snap.backendConnected
                     ? 'Status Unavailable'
                     : c.status;
-                const ok = effStatus === 'Connected' && !c.warning;
-                const neutral = (effStatus === 'Not Reported' || effStatus === 'Unavailable' || effStatus === 'Status Unavailable' || effStatus === 'Camera Not Connected') && !c.warning;
+                const ok = (effStatus === 'Connected' || effStatus === 'Active') && !c.warning;
+                const neutral = (effStatus === 'Not Reported' || effStatus === 'Unavailable' || effStatus === 'Status Unavailable' || effStatus === 'Unknown') && !c.warning;
                 const crit = effStatus === 'Invalid' || effStatus === 'Disconnected';
                 const warn = !crit && (Boolean(c.warning) || effStatus === 'Unverified' || effStatus === 'Waiting for Data' || effStatus === 'Stale' || effStatus === 'No Fix');
                 const dotCls = ok ? 'bg-[#16A34A]' : neutral ? 'bg-[#64748B]' : warn ? 'bg-[#D97706]' : 'bg-[#DC2626]';

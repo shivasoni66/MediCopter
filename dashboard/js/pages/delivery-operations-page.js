@@ -23,7 +23,7 @@
         },
         in_transit: {
             labelKey: 'delops.status.in_transit',
-            labelFallback: 'In Transit',
+            labelFallback: 'In Progress',
             badgeCls: 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE]'
         },
         arrived: {
@@ -47,31 +47,61 @@
 
     const TRANSITION_CONFIGS = {
         assigned: [
-            { status: 'approved', labelKey: 'delops.action.approve', fallback: 'Approve Delivery', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
-            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel Delivery', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
+            { status: 'approved', labelKey: 'delops.action.approve', fallback: 'Approve', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
+            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
         ],
         approved: [
-            { status: 'dispatched', labelKey: 'delops.action.dispatch', fallback: 'Mark Dispatched', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
-            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel Delivery', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
+            { status: 'dispatched', labelKey: 'delops.action.dispatch', fallback: 'Dispatch', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
+            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
         ],
         dispatched: [
-            { status: 'in_transit', labelKey: 'delops.action.inTransit', fallback: 'Mark In Transit', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
+            { status: 'in_transit', labelKey: 'delops.action.inTransit', fallback: 'Mark In Progress', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
             { status: 'arrived', labelKey: 'delops.action.arrived', fallback: 'Mark Arrived', confirm: false, cls: 'bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] text-[#2563EB]' },
-            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Mark Completed', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel Delivery', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
+            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Complete', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
         ],
         in_transit: [
             { status: 'arrived', labelKey: 'delops.action.arrived', fallback: 'Mark Arrived', confirm: false, cls: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white' },
-            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Mark Completed', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel Delivery', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
+            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Complete', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
         ],
         arrived: [
-            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Mark Completed', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
-            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel Delivery', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
+            { status: 'completed', labelKey: 'delops.action.complete', fallback: 'Complete', confirm: true, cls: 'bg-[#16A34A] hover:bg-[#15803D] text-white' },
+            { status: 'cancelled', labelKey: 'delops.action.cancel', fallback: 'Cancel', confirm: true, cls: 'bg-white hover:bg-[#FEE2E2] border border-[#FECACA] text-[#DC2626]' }
         ],
         completed: [],
         cancelled: []
     };
+
+    function renderDeliveryLifecycleHtml(status, escapeHtml, tr) {
+        if (status === 'cancelled') {
+            return `<span class="mc-caption-label px-2.5 py-1 rounded-[6px] border bg-[#FEF2F2] text-[#DC2626] border-[#FECACA]">${escapeHtml(tr('delops.status.cancelled', 'Cancelled'))}</span>`;
+        }
+        const stageIdx = status === 'assigned'
+            ? 1
+            : status === 'completed'
+                ? 3
+                : (status === 'approved' || status === 'dispatched' || status === 'in_transit' || status === 'arrived')
+                    ? 2
+                    : 0;
+        const steps = [
+            tr('delops.step.reqApproved', 'Request Approved'),
+            tr('delops.step.assigned', 'Delivery Assigned'),
+            tr('delops.step.inProgress', 'In Progress'),
+            tr('delops.step.completed', 'Completed')
+        ];
+        return steps.map((label, idx) => {
+            const done = idx < stageIdx || (idx === 3 && status === 'completed');
+            const active = idx === stageIdx && !done;
+            const cls = done
+                ? 'bg-[#F0FDF4] text-[#16A34A] border-[#BBF7D0]'
+                : active
+                    ? 'bg-[#EFF6FF] text-[#2563EB] border-[#BFDBFE] font-semibold'
+                    : 'bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]';
+            const arrow = idx < steps.length - 1 ? '<span class="text-[#94A3B8]">→</span>' : '';
+            return `<span class="mc-caption-label px-2.5 py-1 rounded-[6px] border ${cls}">${escapeHtml(label)}</span>${arrow}`;
+        }).join(' ');
+    }
 
     const ACTIVE_SET = new Set(['assigned', 'approved', 'dispatched', 'in_transit', 'arrived']);
 
@@ -190,18 +220,18 @@
         const refreshBtn = document.getElementById('btn-delops-refresh');
         if (refreshBtn) refreshBtn.disabled = Boolean(state.loading);
 
-        // Error banner
+        // Auth / Error banners (strictly one visible status banner for load failure)
+        const needsAuth = Boolean(state.authError || (snap && snap.operatorAuthRequired && !snap.operatorAuthenticated));
+        const showErr = Boolean(state.error && !needsAuth);
         const errBanner = document.getElementById('delops-error-banner');
         const errText = document.getElementById('delops-error-text');
         if (errBanner && errText) {
-            const showErr = Boolean(state.error && !state.authError);
             errBanner.classList.toggle('hidden', !showErr);
             if (showErr) errText.textContent = state.error;
         }
 
         const authNotice = document.getElementById('delops-auth-notice');
         if (authNotice) {
-            const needsAuth = Boolean(state.authError || (snap && snap.operatorAuthRequired && !snap.operatorAuthenticated));
             authNotice.classList.toggle('hidden', !needsAuth);
         }
 
@@ -243,9 +273,9 @@
                 tbody.innerHTML = '';
             } else if (!filteredDeliveries.length) {
                 const emptyMsg = state.statusFilter && state.statusFilter !== 'all'
-                    ? tr('delops.emptyFiltered', 'No deliveries match the selected status filter.')
-                    : tr('delops.empty', 'No delivery records have been created yet.');
-                tbody.innerHTML = `<tr><td colspan="11" class="px-4 py-8 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyMsg)}</td></tr>`;
+                    ? tr('delops.emptyFiltered', 'No deliveries match this filter.')
+                    : tr('delops.empty', 'No delivery records yet.');
+                tbody.innerHTML = `<tr><td colspan="8" class="px-4 py-8 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyMsg)}</td></tr>`;
             } else {
                 tbody.innerHTML = filteredDeliveries.map((d) => {
                     const st = getDeliveryStatusMeta(d.status, tr);
@@ -253,21 +283,24 @@
                     const rowCls = isSelected ? 'bg-[#EFF6FF]/60' : 'hover:bg-[#F8FAFC]';
                     const destName = d.destination && d.destination.name ? d.destination.name : 'N/A';
                     const reqText = d.medicineRequestId
-                        ? `<span class="mc-tech-value font-medium text-[#1E293B]">${escapeHtml(d.medicineRequestId)}</span>`
-                        : `<span class="mc-supporting-text">${escapeHtml(tr('delops.unlinked', 'Unlinked'))}</span>`;
+                        ? `<div class="mc-supporting-text mc-tech-value text-[#64748B]">${escapeHtml(d.medicineRequestId)}</div>`
+                        : `<div class="mc-supporting-text text-[#94A3B8]">${escapeHtml(tr('delops.unlinked', 'Unlinked'))}</div>`;
                     const missionLabel = d.title ? `${d.missionId || ''} · ${d.title}` : (d.missionId || 'N/A');
                     return `<tr class="${rowCls} transition-colors">
-                        <td class="px-3.5 py-3 mc-tech-value font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(d.deliveryId)}</td>
-                        <td class="px-3.5 py-3 mc-tech-value text-[#1E293B] whitespace-nowrap">${escapeHtml(d.patientId || 'N/A')}</td>
-                        <td class="px-3.5 py-3 whitespace-nowrap">${reqText}</td>
-                        <td class="px-3.5 py-3 text-[#1E293B] min-w-[140px]">${escapeHtml(d.payloadSummary || 'N/A')}</td>
-                        <td class="px-3.5 py-3 mc-tech-value text-[#1E293B] whitespace-nowrap">${escapeHtml(d.deviceId || 'N/A')}</td>
-                        <td class="px-3.5 py-3 text-[#1E293B] min-w-[150px]">${escapeHtml(missionLabel)}</td>
-                        <td class="px-3.5 py-3 text-[#475569] min-w-[130px]">${escapeHtml(destName)}</td>
-                        <td class="px-3.5 py-3 whitespace-nowrap"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
-                        <td class="px-3.5 py-3 mc-supporting-text tabular-nums whitespace-nowrap">${escapeHtml(formatLocalDateTime(d.assignedAt, 'N/A'))}</td>
-                        <td class="px-3.5 py-3 mc-supporting-text tabular-nums whitespace-nowrap">${escapeHtml(formatLocalDateTime(d.updatedAt, 'N/A'))}</td>
-                        <td class="px-3.5 py-3 text-right whitespace-nowrap"><button type="button" data-delops-select="${escapeHtml(d.deliveryId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('delops.manageBtn', 'Manage'))}</button></td>
+                        <td class="px-3 py-2.5 mc-tech-value font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(d.deliveryId)}</td>
+                        <td class="px-3 py-2.5 text-[#1E293B] whitespace-nowrap">
+                            <div class="mc-tech-value">${escapeHtml(d.patientId || 'N/A')}</div>
+                            ${reqText}
+                        </td>
+                        <td class="px-3 py-2.5 text-[#1E293B] min-w-[110px]">${escapeHtml(d.payloadSummary || 'N/A')}</td>
+                        <td class="px-3 py-2.5 text-[#1E293B] min-w-[130px]">
+                            <div class="font-medium">${escapeHtml(missionLabel)}</div>
+                            <div class="mc-supporting-text text-[#64748B]"><span class="mc-tech-value">${escapeHtml(d.deviceId || 'N/A')}</span> · ${escapeHtml(destName)}</div>
+                        </td>
+                        <td class="px-3 py-2.5 whitespace-nowrap"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
+                        <td class="px-3 py-2.5 mc-supporting-text tabular-nums whitespace-nowrap">${escapeHtml(formatLocalDateTime(d.assignedAt, 'N/A'))}</td>
+                        <td class="px-3 py-2.5 mc-supporting-text tabular-nums whitespace-nowrap">${escapeHtml(formatLocalDateTime(d.updatedAt, 'N/A'))}</td>
+                        <td class="px-3 py-2.5 text-right whitespace-nowrap"><button type="button" data-delops-select="${escapeHtml(d.deliveryId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('delops.manageBtn', 'Manage'))}</button></td>
                     </tr>`;
                 }).join('');
             }
@@ -287,6 +320,10 @@
                 if (detBadge) {
                     detBadge.textContent = stMeta.label;
                     detBadge.className = `mc-badge px-2.5 py-0.5 rounded-[6px] border ${stMeta.badgeCls}`;
+                }
+                const lifecycleEl = document.getElementById('delops-det-lifecycle');
+                if (lifecycleEl) {
+                    lifecycleEl.innerHTML = renderDeliveryLifecycleHtml(selected.status, escapeHtml, tr);
                 }
                 setText('delops-det-patient', selected.patientId || 'N/A');
                 setText('delops-det-request-id', selected.medicineRequestId || tr('delops.unlinked', 'Unlinked'));
@@ -323,15 +360,9 @@
                     const pend = state.pendingStatusTransition;
                     if (pend && pend.deliveryId === selected.deliveryId) {
                         const targetMeta = getDeliveryStatusMeta(pend.status, tr);
-                        const linkedNotice = selected.medicineRequestId
-                            ? (pend.status === 'completed'
-                                ? tr('delops.confirmCompleteLinked', ' Linked request {{reqId}} will automatically be marked Fulfilled.', { reqId: selected.medicineRequestId })
-                                : tr('delops.confirmCancelLinked', ' Linked request {{reqId}} will stay Approved with its delivery link cleared for reassignment.', { reqId: selected.medicineRequestId }))
-                            : '';
-                        confirmText.textContent = tr('delops.confirmTransitionPrompt', 'Confirm updating {{id}} to "{{status}}"?{{linked}}', {
+                        confirmText.textContent = tr('delops.confirmTransitionPrompt', 'Confirm updating {{id}} to {{status}}?', {
                             id: selected.deliveryId,
-                            status: targetMeta.label,
-                            linked: linkedNotice
+                            status: targetMeta.label
                         });
                         confirmBtn.disabled = Boolean(state.updatingStatus);
                         confirmBox.classList.remove('hidden');
@@ -341,16 +372,8 @@
                 }
 
                 const statusFbEl = document.getElementById('delops-status-feedback');
-                if (statusFbEl) {
-                    if (!state.statusFeedback) {
-                        statusFbEl.textContent = '';
-                        statusFbEl.className = 'hidden';
-                    } else {
-                        statusFbEl.textContent = state.statusFeedback.message;
-                        statusFbEl.className = state.statusFeedback.ok
-                            ? 'mc-supporting-text mc-status-text text-[#16A34A] mt-2'
-                            : 'mc-supporting-text mc-status-text text-[#DC2626] mt-2';
-                    }
+                if (global.MedicopterUIHelpers && typeof global.MedicopterUIHelpers.renderFeedbackBanner === 'function') {
+                    global.MedicopterUIHelpers.renderFeedbackBanner(statusFbEl, state.statusFeedback, { compact: true });
                 }
 
                 const timelineEl = document.getElementById('delops-det-timeline');
@@ -407,11 +430,6 @@
             reqSelect.innerHTML = opts.join('');
             reqSelect.value = state.selectedRequestId || '';
             reqSelect.disabled = Boolean(state.creatingAssignment || !eligibleReqs.length);
-        }
-
-        const noEligibleReqNotice = document.getElementById('delops-no-requests-notice');
-        if (noEligibleReqNotice) {
-            noEligibleReqNotice.classList.toggle('hidden', eligibleReqs.length > 0 || Boolean(state.loading));
         }
 
         // Request verification preview
@@ -472,7 +490,7 @@
 
         const noMisNotice = document.getElementById('delops-no-mission-notice');
         if (noMisNotice) {
-            noMisNotice.classList.toggle('hidden', compatibleMissions.length > 0 || Boolean(state.loading) || !state.selectedDeviceId);
+            noMisNotice.classList.toggle('hidden', needsAuth || showErr || compatibleMissions.length > 0 || Boolean(state.loading) || !state.selectedDeviceId);
         }
 
         const selectedMission = compatibleMissions.find((m) => m.id === state.selectedMissionId) || null;
@@ -513,16 +531,8 @@
         }
 
         const assignFbEl = document.getElementById('delops-assign-feedback');
-        if (assignFbEl) {
-            if (!state.assignFeedback) {
-                assignFbEl.textContent = '';
-                assignFbEl.className = 'hidden';
-            } else {
-                assignFbEl.textContent = state.assignFeedback.message;
-                assignFbEl.className = state.assignFeedback.ok
-                    ? 'mc-body-text mc-status-text bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] rounded-[8px] px-3.5 py-2.5'
-                    : 'mc-body-text mc-status-text bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] rounded-[8px] px-3.5 py-2.5';
-            }
+        if (global.MedicopterUIHelpers && typeof global.MedicopterUIHelpers.renderFeedbackBanner === 'function') {
+            global.MedicopterUIHelpers.renderFeedbackBanner(assignFbEl, state.assignFeedback);
         }
     }
 

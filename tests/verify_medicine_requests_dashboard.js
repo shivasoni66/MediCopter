@@ -254,7 +254,7 @@ function setupDashboardHarness({ apiBaseUrl }) {
         Pages.renderMedicineRequestsPage(svc.getLatestTelemetry(), {
             items: [], summary: null, total: 0, page: 1, limit: 20, statusFilter: 'all'
         });
-        assert.ok(elems['medreq-table-body'].innerHTML.includes('No medicine requests have been submitted yet'));
+        assert.ok(elems['medreq-table-body'].innerHTML.includes('No medicine requests.'));
 
         // 2. Operator login + patients submit requests
         const loginRes = await svc.loginOperator(TEST_OPERATOR_TOKEN, baseUrl);
@@ -308,13 +308,13 @@ function setupDashboardHarness({ apiBaseUrl }) {
         assert.strictEqual(elems['medreq-stat-pending'].textContent, '2');
         assert.ok(elems['medreq-table-body'].innerHTML.includes('Meera Kapoor'));
         assert.ok(elems['medreq-table-body'].innerHTML.includes('Dolo'));
-        assert.strictEqual(elems['medreq-pagination-info'].textContent, 'Page 1 of 2 · 2 total requests');
+        assert.strictEqual(elems['medreq-pagination-info'].textContent, 'Page 1 of 2 · 2 total');
         assert.strictEqual(elems['medreq-det-patient-name'].textContent, 'Meera Kapoor');
         assert.ok(elems['medreq-det-patient-phone'].textContent.includes('*'));
         assert.ok(!elems['medreq-confirm-box'].classList.contains('hidden'));
         assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Start Review'));
-        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Approve Request'));
-        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Reject Request'));
+        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Approve'));
+        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Reject'));
 
         // Execute review -> approve -> fulfill & reject on req2
         const revUp = await svc.updateMedicineRequestStatus(req1.requestId, { status: 'under_review', note: 'Checking batch.' });
@@ -338,7 +338,7 @@ function setupDashboardHarness({ apiBaseUrl }) {
         assert.strictEqual(elems['medreq-stat-rejected'].textContent, '1');
         assert.strictEqual(elems['medreq-det-status-badge'].textContent, 'Approved');
         assert.ok(elems['medreq-det-timeline'].innerHTML.includes('Cleared by pharmacy.'));
-        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Mark Fulfilled'));
+        assert.ok(elems['medreq-actions-buttons'].innerHTML.includes('Mark Completed'));
 
         svc.logoutOperator();
         console.log('[PASS] Dashboard Medicine Requests UI, filters, pagination, empty/error states, details & review actions verified');

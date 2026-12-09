@@ -93,26 +93,13 @@ function validatePayloadSensor(rawPayload, errors) {
         rawStatus = 'UNKNOWN';
     }
 
-    let sensorConnected = false;
-    if (rawPayload.sensorConnected !== undefined && rawPayload.sensorConnected !== null) {
-        if (typeof rawPayload.sensorConnected !== 'boolean') {
-            errors.push('payload.sensorConnected must be boolean');
-            return null;
-        }
-        sensorConnected = rawPayload.sensorConnected;
-    } else if (rawPayload.sensorValid === true) {
-        sensorConnected = true;
+    if (rawPayload.sensorConnected !== undefined && rawPayload.sensorConnected !== null && typeof rawPayload.sensorConnected !== 'boolean') {
+        errors.push('payload.sensorConnected must be boolean');
+        return null;
     }
-
-    let sensorValid = false;
-    if (rawPayload.sensorValid !== undefined && rawPayload.sensorValid !== null) {
-        if (typeof rawPayload.sensorValid !== 'boolean') {
-            errors.push('payload.sensorValid must be boolean');
-            return null;
-        }
-        sensorValid = rawPayload.sensorValid;
-    } else if (rawPayload.sensorConnected === true && (rawStatus === 'PRESENT' || rawStatus === 'ABSENT')) {
-        sensorValid = true;
+    if (rawPayload.sensorValid !== undefined && rawPayload.sensorValid !== null && typeof rawPayload.sensorValid !== 'boolean') {
+        errors.push('payload.sensorValid must be boolean');
+        return null;
     }
 
     const sensorMode =
@@ -125,15 +112,30 @@ function validatePayloadSensor(rawPayload, errors) {
     const lastUpdatedAtMs = checkTimestampIfPresent(rawPayload.lastUpdatedAt, 'payload.lastUpdatedAt', errors);
     const lastChangedAtMs = checkTimestampIfPresent(rawPayload.lastChangedAt, 'payload.lastChangedAt', errors);
 
-    // Never allow a disconnected or invalid sensor to report PRESENT or ABSENT
-    const effectiveConnected = Boolean(sensorConnected);
-    const effectiveValid = Boolean(effectiveConnected && sensorValid && rawStatus !== 'UNKNOWN');
-    const medicineStatus = effectiveValid ? rawStatus : 'UNKNOWN';
+    // Concept A: Input availability (configured/readable GPIO or sensor channel, never claimed when disabled or unstated).
+    const inputAvailable = Boolean(rawPayload.sensorConnected === true && sensorMode !== 'disabled');
+    // GPIO33 digital_explicit cannot electrically detect an unplugged sensor cable; only dedicated sense/ADC-window modes can.
+    const connectionVerified = Boolean(
+        inputAvailable && (sensorMode === 'digital_with_sense' || sensorMode === 'analog_window')
+    );
+
+    // Concept B: Reading validity requires explicit sensorValid:true and recognized state (never infer PRESENT/ABSENT from missing sensorValid).
+    const readingValid = Boolean(
+        inputAvailable &&
+        rawPayload.sensorValid === true &&
+        (rawStatus === 'PRESENT' || rawStatus === 'ABSENT')
+    );
+
+    // Concept C: Sensor state degrades safely to UNKNOWN unless both input availability and reading validity hold.
+    const medicineStatus = readingValid ? rawStatus : 'UNKNOWN';
 
     return {
         medicineStatus,
-        sensorConnected: effectiveConnected,
-        sensorValid: effectiveValid,
+        inputAvailable,
+        connectionVerified,
+        readingValid,
+        sensorConnected: inputAvailable,
+        sensorValid: readingValid,
         sensorMode,
         sampleAgeMs: sampleAgeMs !== null ? Math.round(sampleAgeMs) : null,
         changedAgoMs: changedAgoMs !== null ? Math.round(changedAgoMs) : null,
@@ -661,11 +663,19 @@ function validateAndNormalizeTelemetry(rawInput, authenticatedDeviceId, options 
         typeof rawInput.payloadStatus === 'string' && rawInput.payloadStatus.trim()
             ? rawInput.payloadStatus.trim().slice(0, 64)
             : null;
+    const isUnsafeClaimedPayloadText =
+        explicitPayloadStatus &&
+        (explicitPayloadStatus === 'Medicine Present' || explicitPayloadStatus === 'Medicine Absent');
     const derivedPayloadStatus =
-        explicitPayloadStatus ||
-        (payloadEval && payloadEval.sensorConnected && payloadEval.sensorValid
-            ? (payloadEval.medicineStatus === 'PRESENT' ? 'Medicine Present' : payloadEval.medicineStatus === 'ABSENT' ? 'Medicine Absent' : 'Not Reported')
-            : 'Not Reported');
+        payloadEval && payloadEval.sensorConnected && payloadEval.sensorValid
+            ? (payloadEval.medicineStatus === 'PRESENT'
+                ? 'Medicine Present'
+                : payloadEval.medicineStatus === 'ABSENT'
+                    ? 'Medicine Absent'
+                    : 'Not Reported')
+            : (explicitPayloadStatus && !isUnsafeClaimedPayloadText && !hasPayloadSensorData
+                ? explicitPayloadStatus
+                : 'Not Reported');
 
     return {
         ok: true,
@@ -895,6 +905,57 @@ function evaluateEscMotorsState({ wsOpen, isStale, isServoStale, isEscRpmStale, 
     };
 }
 
+function evaluatePayloadSensorState({
+    wsOpen,
+    isStale,
+    isPayloadStale = false,
+    isInputStale = false,
+    payload
+}) {
+    const mode = payload && typeof payload.sensorMode === 'string' ? payload.sensorMode : 'unconfigured';
+    const rawInputAvailable = Boolean(payload && (payload.inputAvailable !== undefined ? payload.inputAvailable : payload.sensorConnected));
+    const inputAvailable = Boolean(
+        wsOpen &&
+        !isStale &&
+        !isInputStale &&
+        rawInputAvailable &&
+        mode !== 'disabled' &&
+        mode !== 'unconfigured'
+    );
+    const readingValid = Boolean(
+        wsOpen &&
+        !isStale &&
+        !isPayloadStale &&
+        payload &&
+        payload.sensorConnected &&
+        payload.sensorValid &&
+        (payload.medicineStatus === 'PRESENT' || payload.medicineStatus === 'ABSENT')
+    );
+    const connectionVerified = Boolean(
+        readingValid && (mode === 'digital_with_sense' || mode === 'analog_window')
+    );
+    const medicineStatus = readingValid ? payload.medicineStatus : 'UNKNOWN';
+
+    let status = 'Unavailable';
+    if (!wsOpen) status = 'Disconnected';
+    else if (isStale || isPayloadStale) status = 'Stale';
+    else if (mode === 'disabled') status = 'Disabled';
+    else if (!rawInputAvailable || mode === 'unconfigured') status = 'Unavailable';
+    else if (readingValid) status = 'Valid';
+    else status = 'Unverified';
+
+    return {
+        status,
+        healthy: readingValid,
+        inputAvailable,
+        connectionVerified,
+        readingValid,
+        medicineStatus,
+        sensorMode: wsOpen && !isStale && payload ? mode : 'unconfigured',
+        stale: Boolean(isStale || isPayloadStale)
+    };
+}
+
 module.exports = {
     STAGES,
     UINT16_MAX,
@@ -919,5 +980,7 @@ module.exports = {
     evaluateRcLinkState,
     evaluateEscOutputs,
     evaluateEscMotorsState,
+    evaluatePayloadSensorState,
+    validatePayloadSensor,
     validateAndNormalizeTelemetry
 };

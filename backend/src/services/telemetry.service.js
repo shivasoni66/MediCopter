@@ -7,6 +7,7 @@ const {
     evaluateGpsQuality,
     evaluateRcLinkState,
     evaluateEscMotorsState,
+    evaluatePayloadSensorState,
     validateAndNormalizeTelemetry
 } = require('../utils/telemetry-validator');
 const { createLogger } = require('../utils/logger');
@@ -52,12 +53,15 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             lastValidMotorPwmAt: null,
             lastEscRpmAt: null,
             lastPayloadSensorAt: null,
+            lastPayloadInputAt: null,
             payloadStaleEmitted: false,
             lastSampleSavedAt: 0,
             state: {
                 stageIndex: null,
                 stageTimestamps: {},
                 stageTimestampsMs: {},
+                stageCompletedTimestamps: {},
+                stageCompletedTimestampsMs: {},
                 source: 'N/A',
                 timestampMs: null,
                 wifiRssiDbm: null,
@@ -104,6 +108,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 payloadStatus: 'Not Reported',
                 payload: {
                     medicineStatus: 'UNKNOWN',
+                    inputAvailable: false,
+                    connectionVerified: false,
+                    readingValid: false,
                     sensorConnected: false,
                     sensorValid: false,
                     sensorMode: 'unconfigured',
@@ -197,28 +204,33 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         const isServoStale = rec.lastValidMotorPwmAt !== null && nowMs - rec.lastValidMotorPwmAt > SUBSYSTEM_STALE_MS;
         const isEscRpmStale = rec.lastEscRpmAt !== null && nowMs - rec.lastEscRpmAt > SUBSYSTEM_STALE_MS;
         const payloadAgeMs = rec.lastPayloadSensorAt !== null ? Math.max(0, nowMs - rec.lastPayloadSensorAt) : null;
+        const inputAgeMs = rec.lastPayloadInputAt !== null ? Math.max(0, nowMs - rec.lastPayloadInputAt) : null;
         const isPayloadStale = rec.lastPayloadSensorAt !== null && payloadAgeMs > SUBSYSTEM_STALE_MS;
-        const payloadOnline = Boolean(
-            rec.wsConnected &&
-            !isStale &&
-            s.payload &&
-            s.payload.sensorConnected &&
-            s.payload.sensorValid &&
-            !isPayloadStale &&
-            s.payload.medicineStatus !== 'UNKNOWN'
-        );
+        const isInputStale = rec.lastPayloadInputAt !== null && inputAgeMs > SUBSYSTEM_STALE_MS;
+        const payloadHealth = evaluatePayloadSensorState({
+            wsOpen: rec.wsConnected,
+            isStale,
+            isPayloadStale,
+            isInputStale,
+            payload: s.payload
+        });
+        const payloadOnline = payloadHealth.readingValid;
         const effectivePayload = {
-            medicineStatus: payloadOnline ? s.payload.medicineStatus : 'UNKNOWN',
+            medicineStatus: payloadHealth.medicineStatus,
+            inputAvailable: payloadHealth.inputAvailable,
+            connectionVerified: payloadHealth.connectionVerified,
+            readingValid: payloadHealth.readingValid,
             sensorConnected: Boolean(payloadOnline),
             sensorValid: Boolean(payloadOnline),
-            sensorMode: !isStale && rec.wsConnected && s.payload ? s.payload.sensorMode : 'unconfigured',
-            isStale: Boolean(isStale || isPayloadStale),
+            sensorHealthStatus: payloadHealth.status,
+            sensorMode: payloadHealth.sensorMode,
+            isStale: payloadHealth.stale,
             lastChangedAt: s.payload ? s.payload.lastChangedAt : null,
             lastChangedAtMs: s.payload ? s.payload.lastChangedAtMs : null,
             lastUpdatedAt: s.payload ? s.payload.lastUpdatedAt : null,
             lastUpdatedAtMs: s.payload ? s.payload.lastUpdatedAtMs : null,
             lastUpdatedTimeStr: s.payload && s.payload.lastUpdatedAtMs ? formatTime(new Date(s.payload.lastUpdatedAtMs)) : 'N/A',
-            sampleAgeMs: payloadAgeMs
+            sampleAgeMs: payloadAgeMs !== null ? payloadAgeMs : inputAgeMs
         };
 
         const rcLink = evaluateRcLinkState({
@@ -400,6 +412,8 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             voltageHistory: [...s.voltageHistory],
             stageTimestamps: { ...s.stageTimestamps },
             stageTimestampsMs: { ...s.stageTimestampsMs },
+            stageCompletedTimestamps: { ...s.stageCompletedTimestamps },
+            stageCompletedTimestampsMs: { ...s.stageCompletedTimestampsMs },
             health: {
                 connection: {
                     status: effectiveConn,
@@ -420,6 +434,7 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                     escStatus: escMotors.status,
                     motorPwmStatus: escMotors.motorPwmStatus,
                     escRpmStatus: escMotors.escRpmStatus,
+                    payloadSensor: payloadHealth,
                     autonomousReady
                 }
             }
@@ -753,15 +768,18 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         }
         s.payloadStatus = n.payloadStatus;
         if (n.payload) {
+            const sampleTs = n.payload.sampleAgeMs !== null
+                ? Math.max(0, nowMs - n.payload.sampleAgeMs)
+                : (n.payload.lastUpdatedAtMs !== null ? Math.min(nowMs, n.payload.lastUpdatedAtMs) : nowMs);
+
+            rec.lastPayloadInputAt = n.payload.inputAvailable ? sampleTs : null;
+
             if (n.payload.sensorConnected && n.payload.sensorValid) {
-                const sampleTs = n.payload.sampleAgeMs !== null
-                    ? Math.max(0, nowMs - n.payload.sampleAgeMs)
-                    : (n.payload.lastUpdatedAtMs !== null ? Math.min(nowMs, n.payload.lastUpdatedAtMs) : nowMs);
                 const prevMedStatus = s.payload ? s.payload.medicineStatus : 'UNKNOWN';
                 const changedTs = n.payload.changedAgoMs !== null
                     ? Math.max(0, nowMs - n.payload.changedAgoMs)
                     : n.payload.lastChangedAtMs !== null
-                        ? Math.min(nowMs, n.payload.lastChangedAtMs)
+                        ? Math.min(sampleTs, n.payload.lastChangedAtMs)
                         : (prevMedStatus !== n.payload.medicineStatus || !(s.payload && s.payload.lastChangedAtMs)
                             ? sampleTs
                             : s.payload.lastChangedAtMs);
@@ -770,6 +788,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 rec.payloadStaleEmitted = false;
                 s.payload = {
                     medicineStatus: n.payload.medicineStatus,
+                    inputAvailable: n.payload.inputAvailable,
+                    connectionVerified: n.payload.connectionVerified,
+                    readingValid: true,
                     sensorConnected: true,
                     sensorValid: true,
                     sensorMode: n.payload.sensorMode,
@@ -790,7 +811,10 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                 rec.payloadStaleEmitted = false;
                 s.payload = {
                     medicineStatus: 'UNKNOWN',
-                    sensorConnected: false,
+                    inputAvailable: Boolean(n.payload.inputAvailable),
+                    connectionVerified: false,
+                    readingValid: false,
+                    sensorConnected: Boolean(n.payload.inputAvailable),
                     sensorValid: false,
                     sensorMode: n.payload.sensorMode,
                     lastChangedAt: changedNow ? new Date(nowMs).toISOString() : prevChangedAt,
@@ -806,8 +830,22 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         if (n.isValidVoltage || n.isUnverifiedBattery) s.voltageHistory = [...s.voltageHistory.slice(-39), n.candidateV];
 
         if (hasHeartbeatData) {
+            const prevIdx = s.stageIndex;
             const effectiveStageIdx = s.armed === false ? 0 : n.stageIndex !== null ? n.stageIndex : 0;
-            if (effectiveStageIdx !== s.stageIndex) {
+            if (effectiveStageIdx !== prevIdx) {
+                if (prevIdx !== null && (effectiveStageIdx > prevIdx || (prevIdx === STAGES.length - 1 && s.armed === false && effectiveStageIdx === 0))) {
+                    const prevId = STAGES[prevIdx].id;
+                    s.stageCompletedTimestamps[prevId] = formatTime(new Date(nowMs));
+                    s.stageCompletedTimestampsMs[prevId] = nowMs;
+                }
+                if (prevIdx === 0 && effectiveStageIdx === 1) {
+                    for (let i = 1; i < STAGES.length; i += 1) {
+                        delete s.stageCompletedTimestamps[STAGES[i].id];
+                        delete s.stageCompletedTimestampsMs[STAGES[i].id];
+                        delete s.stageTimestamps[STAGES[i].id];
+                        delete s.stageTimestampsMs[STAGES[i].id];
+                    }
+                }
                 s.stageIndex = effectiveStageIdx;
                 s.stageTimestamps[STAGES[effectiveStageIdx].id] = formatTime(new Date(nowMs));
                 s.stageTimestampsMs[STAGES[effectiveStageIdx].id] = nowMs;

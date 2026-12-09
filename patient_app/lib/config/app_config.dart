@@ -43,7 +43,7 @@ class AppConfig {
       defaultValue: defaultApiBaseUrl,
     );
     return AppConfig(
-      apiBaseUrl: sanitizeBaseUrl(rawUrl),
+      apiBaseUrl: sanitizeBaseUrl(rawUrl, isReleaseBuild: kReleaseMode),
       firebaseApiKey: const String.fromEnvironment('FIREBASE_API_KEY'),
       firebaseAppId: const String.fromEnvironment('FIREBASE_APP_ID'),
       firebaseMessagingSenderId: const String.fromEnvironment(
@@ -54,7 +54,30 @@ class AppConfig {
     );
   }
 
-  static String sanitizeBaseUrl(String raw) {
+  static bool _isPrivateOrLocalHost(String host) {
+    final h = host.trim().toLowerCase();
+    if (h == 'localhost' ||
+        h == '::1' ||
+        h.endsWith('.local') ||
+        h.startsWith('127.') ||
+        h == '10.0.2.2' ||
+        h.startsWith('10.') ||
+        h.startsWith('192.168.') ||
+        h == '0.0.0.0') {
+      return true;
+    }
+    final m = RegExp(r'^172\.(\d+)\.').firstMatch(h);
+    if (m != null) {
+      final second = int.tryParse(m.group(1) ?? '');
+      if (second != null && second >= 16 && second <= 31) return true;
+    }
+    return false;
+  }
+
+  static String sanitizeBaseUrl(
+    String raw, {
+    bool isReleaseBuild = kReleaseMode,
+  }) {
     var trimmed = raw.trim();
     while (trimmed.endsWith('/')) {
       trimmed = trimmed.substring(0, trimmed.length - 1);
@@ -68,6 +91,12 @@ class AppConfig {
     }
     final scheme = uri.scheme.toLowerCase();
     final host = uri.host.toLowerCase();
+    if (isReleaseBuild) {
+      if (scheme != 'https' || _isPrivateOrLocalHost(host)) {
+        return defaultApiBaseUrl;
+      }
+      return trimmed;
+    }
     final isLocalHost =
         host == 'localhost' || host == '127.0.0.1' || host == '10.0.2.2';
     if (scheme != 'https' && !(scheme == 'http' && isLocalHost)) {

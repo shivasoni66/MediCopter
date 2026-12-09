@@ -47,16 +47,16 @@
         const voltEl = document.getElementById('tel-batt-volt');
         if (snap.voltageStatus === 'valid' && typeof snap.voltage === 'number') {
             voltEl.textContent = tr('tel.voltVerified', '{{v}} V · Verified ({{time}})', { v: snap.voltage.toFixed(1), time: voltTime });
-            voltEl.className = 'text-[13px] font-semibold text-[#16A34A] text-right leading-snug tabular-nums';
+            voltEl.className = 'mc-body-text mc-status-text text-[#16A34A] text-right tabular-nums';
         } else if (snap.voltageStatus === 'unverified' && typeof snap.voltage === 'number') {
             voltEl.textContent = tr('tel.voltUnverified', '{{v}} V · Battery State Unverified ({{time}})', { v: snap.voltage.toFixed(1), time: voltTime });
-            voltEl.className = 'text-[13px] font-semibold text-[#D97706] text-right leading-snug tabular-nums';
+            voltEl.className = 'mc-body-text mc-status-text text-[#D97706] text-right tabular-nums';
         } else if (snap.voltageStatus === 'invalid') {
             voltEl.textContent = tr('tel.voltInvalid', 'Invalid Reading ({{v}} V · {{time}})', { v: snap.voltageRawRejected ?? tr('common.invalid', 'Low'), time: voltTime });
-            voltEl.className = 'text-[13px] font-semibold text-[#DC2626] text-right leading-snug tabular-nums';
+            voltEl.className = 'mc-body-text mc-status-text text-[#DC2626] text-right tabular-nums';
         } else {
             voltEl.textContent = 'N/A';
-            voltEl.className = 'font-mono font-semibold text-[18px] text-[#64748B]';
+            voltEl.className = 'mc-kpi-text mc-tech-value text-[#64748B]';
         }
 
         document.getElementById('tel-batt-amps').textContent =
@@ -76,9 +76,9 @@
                     const pct = validRpm ? Math.min(100, Math.round((val / 6000) * 100)) : 0;
                     const rpmStr = validRpm ? `${val.toLocaleString()} RPM` : 'N/A';
                     return `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                        <div class="flex justify-between text-[13px] mb-2">
-                            <span class="font-medium text-[#64748B]">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n: i + 1 }))}</span>
-                            <span class="font-mono font-semibold text-[#1E293B]">${escapeHtml(rpmStr)}</span>
+                        <div class="flex justify-between mb-2">
+                            <span class="mc-label">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n: i + 1 }))}</span>
+                            <span class="mc-body-text mc-tech-value font-semibold">${escapeHtml(rpmStr)}</span>
                         </div>
                         <div class="w-full bg-[#E2E8F0] h-2 rounded-full overflow-hidden">
                             <div class="bg-[#16A34A] h-full transition-all duration-300" style="width:${pct}%"></div>
@@ -89,9 +89,9 @@
         } else {
             motorsEl.innerHTML = [1, 2, 3, 4]
                 .map(
-                    (n) => `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center gap-2 text-[12px]">
-                        <span class="font-medium text-[#64748B] shrink-0">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n }))}</span>
-                        <span class="text-[#64748B] text-right leading-snug">${escapeHtml(tr('tel.rpmNa', 'RPM Not Available — ESC Telemetry Not Connected'))}</span>
+                    (n) => `<div class="p-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex justify-between items-center gap-2">
+                        <span class="mc-label shrink-0">${escapeHtml(tr('tel.motorLabel', 'Motor {{n}}', { n }))}</span>
+                        <span class="mc-supporting-text text-right">${escapeHtml(tr('tel.rpmNa', 'RPM Not Available — ESC Telemetry Not Connected'))}</span>
                     </div>`
                 )
                 .join('');

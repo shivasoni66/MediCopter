@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createPatientMedicineRequestController({ medicineRequestService }) {
     async function createRequest(req, res, next) {
         try {
@@ -62,9 +64,17 @@ function createPatientMedicineRequestController({ medicineRequestService }) {
 
     async function getMyRequestById(req, res, next) {
         try {
+            const requestId = normalizeIdParam(req.params.requestId, 64);
+            if (!requestId) {
+                return res.status(400).json({
+                    ok: false,
+                    code: 'VALIDATION_ERROR',
+                    error: 'Invalid medicine request identifier.'
+                });
+            }
             const request = await medicineRequestService.getPatientRequestById(
                 req.patient.patientId,
-                req.params.requestId
+                requestId
             );
             if (!request) {
                 return res.status(404).json({

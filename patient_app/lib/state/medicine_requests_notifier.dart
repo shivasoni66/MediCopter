@@ -6,7 +6,6 @@ import '../core/errors/app_exception.dart';
 import '../models/medicine_request.dart';
 import '../repositories/medicine_request_repository.dart';
 import 'auth_notifier.dart';
-import 'delivery_notifier.dart';
 import 'notifications_notifier.dart';
 import 'providers.dart';
 
@@ -76,6 +75,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       ref.read(medicineRequestRepositoryProvider);
 
   StreamSubscription<dynamic>? _realtimeSub;
+  int _sessionGeneration = 0;
 
   @override
   MedicineRequestsState build() {
@@ -101,7 +101,8 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       (item) => item.requestId == incoming.requestId,
     );
     final previous = existingIdx >= 0 ? state.requests[existingIdx] : null;
-    if (previous != null && !_isIncomingFresher(previous, incoming)) {
+    if (previous != null &&
+        !MedicineRequest.isIncomingFresher(previous, incoming)) {
       return;
     }
 
@@ -132,47 +133,49 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         );
   }
 
-  static bool _isIncomingFresher(
-    MedicineRequest previous,
-    MedicineRequest incoming,
-  ) {
-    if (incoming.timeline.length > previous.timeline.length) return true;
-    if (incoming.timeline.length < previous.timeline.length) return false;
-    final prevAt = previous.updatedAt;
-    final nextAt = incoming.updatedAt;
-    if (prevAt != null && nextAt != null) {
-      return !nextAt.isBefore(prevAt);
-    }
-    return true;
-  }
-
   Future<void> refreshRequests({bool silent = false}) async {
+    final generation = _sessionGeneration;
     if (!silent) {
       state = state.copyWith(isLoading: true, clearError: true);
     }
 
     try {
-      final previousById = <String, MedicineRequest>{
+      final page = await _repo.getMyRequests(page: 1, limit: 20);
+      if (generation != _sessionGeneration) return;
+
+      // Capture state after the await so real-time updates that landed while
+      // the GET was in flight are preserved rather than clobbered.
+      final currentById = <String, MedicineRequest>{
         for (final item in state.requests) item.requestId: item,
       };
-      final page = await _repo.getMyRequests(page: 1, limit: 20);
-      for (final item in page.requests) {
+      final reconciled = <MedicineRequest>[
+        for (final item in page.requests)
+          if (currentById[item.requestId] != null &&
+              !MedicineRequest.isIncomingFresher(
+                currentById[item.requestId]!,
+                item,
+              ))
+            currentById[item.requestId]!
+          else
+            item,
+      ];
+      for (final item in reconciled) {
         ref
             .read(notificationsProvider.notifier)
             .observeMedicineRequestStatusUpdate(
-              previousById[item.requestId],
+              currentById[item.requestId],
               item,
               fromRealtime: false,
             );
       }
       final refreshedLast = state.lastSubmittedRequest == null
           ? null
-          : page.requests.cast<MedicineRequest?>().firstWhere(
+          : reconciled.cast<MedicineRequest?>().firstWhere(
               (r) => r?.requestId == state.lastSubmittedRequest?.requestId,
               orElse: () => state.lastSubmittedRequest,
             );
       state = state.copyWith(
-        requests: page.requests,
+        requests: reconciled,
         total: page.total,
         page: page.page,
         hasMore: page.hasMore,
@@ -182,8 +185,13 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         lastSubmittedRequest: refreshedLast,
       );
     } on AppException catch (e) {
+      if (generation != _sessionGeneration) return;
       if (e.requiresSignOut) {
-        await ref.read(deliveryProvider.notifier).resetSession();
+        state = state.copyWith(
+          hasLoaded: true,
+          isLoading: false,
+          errorMessage: e.message,
+        );
         await ref
             .read(authProvider.notifier)
             .authorizeExistingFirebaseSession();
@@ -195,6 +203,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         errorMessage: e.message,
       );
     } catch (_) {
+      if (generation != _sessionGeneration) return;
       state = state.copyWith(
         hasLoaded: true,
         isLoading: false,
@@ -205,11 +214,13 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
 
   Future<void> loadMoreRequests() async {
     if (state.isLoadingMore || !state.hasMore) return;
+    final generation = _sessionGeneration;
     state = state.copyWith(isLoadingMore: true);
 
     try {
       final nextPage = state.page + 1;
       final page = await _repo.getMyRequests(page: nextPage, limit: 20);
+      if (generation != _sessionGeneration) return;
       final existingIds = state.requests.map((r) => r.requestId).toSet();
       final combined = <MedicineRequest>[
         ...state.requests,
@@ -223,6 +234,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         isLoadingMore: false,
       );
     } on AppException catch (e) {
+      if (generation != _sessionGeneration) return;
       if (e.requiresSignOut) {
         state = state.copyWith(isLoadingMore: false, errorMessage: e.message);
         await ref
@@ -232,6 +244,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       }
       state = state.copyWith(isLoadingMore: false, errorMessage: e.message);
     } catch (_) {
+      if (generation != _sessionGeneration) return;
       state = state.copyWith(
         isLoadingMore: false,
         errorMessage: 'Could not load older medicine requests.',
@@ -243,10 +256,12 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
     CreateMedicineRequestInput input,
   ) async {
     if (state.isSubmitting) return null;
+    final generation = _sessionGeneration;
     state = state.copyWith(isSubmitting: true, clearSubmitError: true);
 
     try {
       final created = await _repo.submitRequest(input);
+      if (generation != _sessionGeneration) return null;
       final updatedList = <MedicineRequest>[
         created,
         ...state.requests.where((item) => item.requestId != created.requestId),
@@ -264,6 +279,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
           .observeMedicineRequestSubmitted(created);
       return created;
     } on AppException catch (e) {
+      if (generation != _sessionGeneration) return null;
       if (e.requiresSignOut) {
         state = state.copyWith(isSubmitting: false, submitError: e.message);
         await ref
@@ -274,6 +290,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       state = state.copyWith(isSubmitting: false, submitError: e.message);
       return null;
     } catch (_) {
+      if (generation != _sessionGeneration) return null;
       state = state.copyWith(
         isSubmitting: false,
         submitError: 'Unable to submit your medicine request. Please retry.',
@@ -288,6 +305,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
   }
 
   void resetSession() {
+    _sessionGeneration += 1;
     state = const MedicineRequestsState();
   }
 }

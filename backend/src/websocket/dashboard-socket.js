@@ -52,7 +52,8 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
         'flight:completed',
         'alert:new',
         'alert:resolved',
-        'medicine-request:updated'
+        'medicine-request:updated',
+        'delivery:updated'
     ];
 
     const handlers = new Map();
@@ -137,10 +138,18 @@ function createDashboardSocket({ httpServer, config, telemetryService, cameraSer
         }
 
         socket.on('device:request_status', (reqPayload) => {
+            if (rejectIfSessionExpired(socket)) return;
             const devId =
                 reqPayload && typeof reqPayload.deviceId === 'string' && reqPayload.deviceId.trim()
                     ? reqPayload.deviceId.trim()
                     : config.defaultDeviceId;
+            if (
+                Array.isArray(config.allowedDeviceIds) &&
+                config.allowedDeviceIds.length > 0 &&
+                !config.allowedDeviceIds.includes(devId)
+            ) {
+                return;
+            }
             const st = telemetryService.getDeviceStatus(devId);
             if (st) socket.emit('device:status', st);
             const s = telemetryService.getLatestSnapshot(devId);

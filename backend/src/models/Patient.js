@@ -31,7 +31,6 @@ const patientSchema = new mongoose.Schema(
             type: String,
             required: true,
             unique: true,
-            index: true,
             trim: true,
             minlength: 1,
             maxlength: 48
@@ -46,7 +45,6 @@ const patientSchema = new mongoose.Schema(
             type: String,
             required: true,
             unique: true,
-            index: true,
             trim: true,
             validate: {
                 validator: (v) => E164_REGEX.test(String(v || '')),

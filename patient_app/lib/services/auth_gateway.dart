@@ -83,7 +83,16 @@ class FirebaseAuthGateway implements AuthGateway {
   Future<String?> getIdToken({bool forceRefresh = false}) async {
     final user = _auth?.currentUser;
     if (user == null) return null;
-    return user.getIdToken(forceRefresh);
+    try {
+      return await user.getIdToken(forceRefresh);
+    } on FirebaseAuthException catch (e) {
+      throw _mapFirebaseAuthException(e);
+    } catch (_) {
+      throw const AuthVerificationFailure(
+        code: 'token-refresh-failed',
+        message: 'Could not refresh your sign-in session. Please try again.',
+      );
+    }
   }
 
   @override

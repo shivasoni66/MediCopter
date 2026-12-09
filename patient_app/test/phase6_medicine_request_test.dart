@@ -849,4 +849,174 @@ void main() {
       container.dispose();
     },
   );
+
+  group('Phase 2: Medicine Request <-> Delivery Assignment Integration', () {
+    test(
+      'parses nullable deliveryId and preserves compatibility when omitted',
+      () {
+        final withoutDelivery = MedicineRequest.fromJson(
+          _sampleMedicineRequestJson(status: 'approved'),
+        );
+        expect(withoutDelivery.deliveryId, isNull);
+
+        final withDelivery = MedicineRequest.fromJson(<String, dynamic>{
+          ..._sampleMedicineRequestJson(status: 'approved'),
+          'deliveryId': 'DEL-20261209-AA11BB',
+        });
+        expect(withDelivery.deliveryId, 'DEL-20261209-AA11BB');
+
+        final cleared = withDelivery.copyWith(clearDeliveryId: true);
+        expect(cleared.deliveryId, isNull);
+      },
+    );
+
+    testWidgets(
+      'RequestDetailsScreen shows waiting state cleanly, updates via Socket.IO on delivery assignment, and navigates to DeliveryDetailsScreen via Track Delivery',
+      (tester) async {
+        final authGateway = FakeAuthGateway(
+          initialUser: const AuthSessionUser(id: 'u-p2-del'),
+        );
+        final socketClient = FakeTrackingSocketClient();
+
+        String? serverDeliveryId;
+        String serverReqStatus = 'approved';
+        String serverDelStatus = 'assigned';
+        var deliveryFetchCount = 0;
+
+        Map<String, dynamic> reqPayload() => <String, dynamic>{
+          ..._sampleMedicineRequestJson(
+            requestId: 'REQ-20261209-DEL001',
+            medicineName: 'Epinephrine Injection',
+            status: serverReqStatus,
+          ),
+          'deliveryId': serverDeliveryId,
+          'updatedAt': '2026-12-09T02:00:00Z',
+        };
+
+        final container = _buildPhase6Container(
+          authGateway: authGateway,
+          socketClient: socketClient,
+          apiHandler: (options) async {
+            if (options.path == '/api/patient/auth/me') {
+              return MockResponse(statusCode: 200, body: _signedInMeResponse());
+            }
+            if (options.path == '/api/patient/deliveries/current') {
+              if (serverDeliveryId == null) {
+                return const MockResponse(
+                  statusCode: 200,
+                  body: <String, dynamic>{
+                    'ok': true,
+                    'hasActiveDelivery': false,
+                    'delivery': null,
+                  },
+                );
+              }
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'hasActiveDelivery': true,
+                  'delivery': <String, dynamic>{
+                    ...sampleDeliveryJson(status: serverDelStatus),
+                    'deliveryId': serverDeliveryId,
+                    'medicineRequestId': 'REQ-20261209-DEL001',
+                  },
+                },
+              );
+            }
+            if (options.path == '/api/patient/medicine-requests') {
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'total': 1,
+                  'page': 1,
+                  'limit': 20,
+                  'requests': <Map<String, dynamic>>[reqPayload()],
+                },
+              );
+            }
+            if (options.path ==
+                '/api/patient/medicine-requests/REQ-20261209-DEL001') {
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{'ok': true, 'request': reqPayload()},
+              );
+            }
+            if (options.path == '/api/patient/deliveries/DEL-20261209-TRK999') {
+              deliveryFetchCount += 1;
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'delivery': <String, dynamic>{
+                    ...sampleDeliveryJson(status: serverDelStatus),
+                    'deliveryId': 'DEL-20261209-TRK999',
+                    'medicineRequestId': 'REQ-20261209-DEL001',
+                  },
+                },
+              );
+            }
+            return const MockResponse(
+              statusCode: 200,
+              body: <String, dynamic>{
+                'ok': true,
+                'count': 0,
+                'total': 0,
+                'page': 1,
+                'limit': 20,
+                'deliveries': <dynamic>[],
+              },
+            );
+          },
+        );
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const MedicopterPatientApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('My Medicine Requests'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Epinephrine Injection'));
+        await tester.pumpAndSettle();
+
+        // Initially un-assigned -> shows waiting message and no Track Delivery CTA
+        expect(find.text('Awaiting delivery assignment'), findsOneWidget);
+        expect(find.text('Track Delivery'), findsNothing);
+
+        // Operator assigns delivery -> Socket.IO emits updated request with deliveryId
+        serverDeliveryId = 'DEL-20261209-TRK999';
+        serverDelStatus = 'assigned';
+        socketClient.emitEvent(
+          TrackingSocketEvent(
+            type: 'medicine_request_updated',
+            medicineRequest: MedicineRequest.fromJson(reqPayload()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('DEL-20261209-TRK999'), findsOneWidget);
+        expect(find.text('Assigned'), findsOneWidget);
+        expect(find.text('Track Delivery'), findsOneWidget);
+
+        // Tap Track Delivery -> navigates to DeliveryDetailsScreen
+        await tester.tap(find.text('Track Delivery'));
+        await tester.pumpAndSettle();
+
+        expect(deliveryFetchCount, greaterThanOrEqualTo(1));
+        expect(find.text('Delivery Details'), findsOneWidget);
+        expect(find.textContaining('DEL-20261209-TRK999'), findsWidgets);
+        expect(find.textContaining('REQ-20261209-DEL001'), findsOneWidget);
+        expect(find.text('Track on Live Map'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        socketClient.dispose();
+        container.dispose();
+      },
+    );
+  });
 }

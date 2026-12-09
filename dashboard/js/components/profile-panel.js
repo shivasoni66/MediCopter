@@ -363,13 +363,13 @@
             }
             if (badge && badgeText && badgeDot) {
                 if (stateKind === 'online') {
-                    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0]';
+                    badge.className = 'mc-badge inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0]';
                     badgeText.textContent = tr('profile.overview.online', 'Online');
                 } else if (stateKind === 'standby') {
-                    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]';
+                    badge.className = 'mc-badge inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]';
                     badgeText.textContent = tr('profile.overview.standby', 'Standby');
                 } else {
-                    badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
+                    badge.className = 'mc-badge inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]';
                     badgeText.textContent = tr('profile.overview.offline', 'Offline');
                 }
             }
@@ -395,14 +395,14 @@
                 profRoleIn.disabled = true;
                 if (badge) {
                     badge.textContent = tr('profile.personal.backendBadge', 'Backend auth (read-only)');
-                    badge.className = 'px-2 py-0.5 rounded-[6px] text-[12px] font-medium bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]';
+                    badge.className = 'mc-badge px-2 py-0.5 rounded-[6px] font-medium bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE]';
                 }
                 if (note) note.textContent = tr('profile.personal.roleBackendReadOnly', 'Role assigned by backend authentication (read-only).');
             } else {
                 profRoleIn.disabled = false;
                 if (badge) {
                     badge.textContent = tr('profile.personal.localBadge', 'Local profile');
-                    badge.className = 'px-2 py-0.5 rounded-[6px] text-[12px] font-medium bg-[#F8FAFC] text-[#64748B] border border-[#E2E8F0]';
+                    badge.className = 'mc-badge px-2 py-0.5 rounded-[6px] font-medium bg-[#F8FAFC] text-[#64748B] border border-[#E2E8F0]';
                 }
                 if (note) note.textContent = tr('profile.personal.roleNote', 'Standard ground station operator role. Elevated administrative roles require backend authorization.');
             }
@@ -841,7 +841,7 @@
                     hydrateModalFromSaved();
                     const fb = document.getElementById('profile-save-feedback');
                     if (fb) {
-                        fb.className = 'text-[12px] font-medium text-[#2563EB]';
+                        fb.className = 'mc-supporting-text mc-status-text font-medium text-[#2563EB]';
                         fb.textContent = tr('profile.local.resetDone', 'Local preferences reset to defaults.');
                     }
                 });
@@ -855,7 +855,7 @@
                     if (!nameCheck.ok) {
                         setNameError(nameCheck.error);
                         if (fb) {
-                            fb.className = 'text-[12px] font-medium text-[#DC2626]';
+                            fb.className = 'mc-supporting-text mc-status-text font-medium text-[#DC2626]';
                             fb.textContent = tr('profile.saveFailed', 'Fix validation errors before saving.');
                         }
                         if (profNameIn) profNameIn.focus();
@@ -875,7 +875,7 @@
                     if (!storeRes.ok) {
                         setAvatarError(storeRes.error);
                         if (fb) {
-                            fb.className = 'text-[12px] font-medium text-[#DC2626]';
+                            fb.className = 'mc-supporting-text mc-status-text font-medium text-[#DC2626]';
                             fb.textContent = storeRes.error;
                         }
                         return;
@@ -911,7 +911,7 @@
                     syncProfileModalPreview();
 
                     if (fb) {
-                        fb.className = 'text-[12px] font-medium text-[#16A34A]';
+                        fb.className = 'mc-supporting-text mc-status-text font-medium text-[#16A34A]';
                         fb.textContent = tr('profile.saved', 'Profile saved.');
                     }
                     forceCloseModal();

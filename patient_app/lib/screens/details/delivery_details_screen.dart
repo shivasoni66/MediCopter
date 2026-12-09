@@ -76,12 +76,32 @@ class _DeliveryDetailsScreenState extends ConsumerState<DeliveryDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<DeliveryState>(deliveryProvider, (prev, next) {
+      if (prev?.currentDelivery?.deliveryId == widget.deliveryId &&
+          next.currentDelivery == null &&
+          mounted) {
+        _loadDelivery();
+      }
+    });
+
     final isDemoMode = ref.watch(isDemoModeProvider);
-    final liveCurrent = ref.watch(deliveryProvider).currentDelivery;
+    final deliveryState = ref.watch(deliveryProvider);
+    final liveCurrent = deliveryState.currentDelivery;
+    Delivery? historyMatch;
+    for (final item in deliveryState.history) {
+      if (item.deliveryId == widget.deliveryId) {
+        historyMatch = item;
+        break;
+      }
+    }
     final displayDelivery =
         liveCurrent != null && liveCurrent.deliveryId == widget.deliveryId
         ? liveCurrent
-        : _delivery;
+        : (historyMatch != null &&
+                  (_delivery == null ||
+                      historyMatch.status != _delivery!.status)
+              ? historyMatch
+              : _delivery);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -184,6 +204,17 @@ class _DeliveryDetailsScreenState extends ConsumerState<DeliveryDetailsScreen> {
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(fontWeight: FontWeight.w600),
                   ),
+                  if (delivery.medicineRequestId != null &&
+                      delivery.medicineRequestId!.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      'Medicine Request ID: ${delivery.medicineRequestId}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   Text(
                     deliveryStatusExplanation(

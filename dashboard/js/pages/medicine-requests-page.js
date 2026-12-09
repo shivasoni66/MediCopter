@@ -163,24 +163,27 @@
                 const emptyText = hasActiveFilters
                     ? tr('medreq.noFilterResults', 'No medicine requests match the current filters.')
                     : tr('medreq.empty', 'No medicine requests have been submitted yet.');
-                tbody.innerHTML = `<tr><td colspan="8" class="px-4 py-10 text-center text-[13px] text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" class="px-4 py-10 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
             } else {
                 tbody.innerHTML = state.items.map((item) => {
                     const st = getStatusMeta(item.status, tr);
                     const isSelected = state.selectedRequestId === item.requestId;
                     const rowHighlight = isSelected ? 'bg-[#EFF6FF]/60' : 'hover:bg-[#F8FAFC]';
                     const patientLabel = item.patientDisplayName || item.patientId || 'N/A';
-                    const strengthPart = item.strength ? `<div class="text-[12px] text-[#64748B]">${escapeHtml(item.strength)}</div>` : '';
+                    const strengthPart = item.strength ? `<div class="mc-supporting-text">${escapeHtml(item.strength)}</div>` : '';
+                    const linkedDelPart = item.deliveryId
+                        ? `<div class="mc-caption-label mc-tech-value mt-0.5 text-[#2563EB]">${escapeHtml(item.deliveryId)}</div>`
+                        : '';
                     const qtyText = `${item.quantity} ${formatReqUnit(item.quantityUnit)}`;
                     return `<tr class="${rowHighlight} transition-colors">
-                        <td class="px-4 py-3.5 font-mono font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(item.requestId)}</td>
+                        <td class="px-4 py-3.5 mc-tech-value font-semibold text-[#1E293B] whitespace-nowrap">${escapeHtml(item.requestId)}${linkedDelPart}</td>
                         <td class="px-4 py-3.5 text-[#1E293B] whitespace-nowrap">${escapeHtml(patientLabel)}</td>
                         <td class="px-4 py-3.5 text-[#1E293B] min-w-[140px]"><div class="font-medium">${escapeHtml(item.medicineName)}</div>${strengthPart}</td>
                         <td class="px-4 py-3.5 text-[#1E293B] whitespace-nowrap tabular-nums">${escapeHtml(formatReqForm(item.medicineForm))} · ${escapeHtml(qtyText)}</td>
-                        <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap">${escapeHtml(item.locality)} · <span class="font-mono">${escapeHtml(item.pinCode)}</span></td>
+                        <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap">${escapeHtml(item.locality)} · <span class="mc-tech-value">${escapeHtml(item.pinCode)}</span></td>
                         <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap tabular-nums">${escapeHtml(formatLocalDateTime(item.createdAt, 'N/A'))}</td>
-                        <td class="px-4 py-3.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-[6px] border text-[12px] font-medium ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
-                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-medreq-view="${escapeHtml(item.requestId)}" class="h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] text-[12px] font-semibold transition-colors">${escapeHtml(tr('medreq.viewDetails', 'View Details'))}</button></td>
+                        <td class="px-4 py-3.5 whitespace-nowrap"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
+                        <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-medreq-view="${escapeHtml(item.requestId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('medreq.viewDetails', 'View Details'))}</button></td>
                     </tr>`;
                 }).join('');
             }
@@ -216,7 +219,7 @@
         if (badgeEl) {
             const st = getStatusMeta(selected.status, tr);
             badgeEl.textContent = st.label;
-            badgeEl.className = `px-2.5 py-0.5 rounded-[6px] border text-[12px] font-semibold ${st.badgeCls}`;
+            badgeEl.className = `mc-badge px-2.5 py-0.5 rounded-[6px] border ${st.badgeCls}`;
         }
 
         setText('medreq-det-patient-name', selected.patientDisplayName || tr('common.unavailable', 'Unavailable'));
@@ -230,21 +233,29 @@
         setText('medreq-det-landmark', selected.landmark || tr('medreq.noneProvided', 'None provided'));
         setText('medreq-det-submitted', formatLocalDateTime(selected.createdAt, 'N/A'));
 
+        const delRow = document.getElementById('medreq-det-delivery-row');
+        const delIdEl = document.getElementById('medreq-det-delivery-id');
+        if (delRow && delIdEl) {
+            const hasLinkedDel = Boolean(selected.deliveryId);
+            delRow.classList.toggle('hidden', !hasLinkedDel);
+            delIdEl.textContent = selected.deliveryId || '';
+        }
+
         const timelineEl = document.getElementById('medreq-det-timeline');
         if (timelineEl) {
             const entries = Array.isArray(selected.timeline) ? [...selected.timeline].reverse() : [];
             if (!entries.length) {
-                timelineEl.innerHTML = `<p class="text-[12px] text-[#64748B]">${escapeHtml(tr('medreq.noTimeline', 'No timeline entries recorded yet.'))}</p>`;
+                timelineEl.innerHTML = `<p class="mc-supporting-text">${escapeHtml(tr('medreq.noTimeline', 'No timeline entries recorded yet.'))}</p>`;
             } else {
                 timelineEl.innerHTML = entries.map((entry) => {
                     const st = getStatusMeta(entry.status, tr);
                     const actorTxt = entry.actor ? ` · ${entry.actor}` : '';
                     return `<div class="p-2.5 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] flex flex-col gap-1">
                         <div class="flex items-center justify-between gap-2 flex-wrap">
-                            <span class="px-2 py-0.5 rounded-[6px] border text-[11px] font-semibold ${st.badgeCls}">${escapeHtml(st.label)}</span>
-                            <span class="text-[11px] text-[#64748B] font-mono tabular-nums">${escapeHtml(formatLocalDateTime(entry.timestamp, 'N/A'))}${escapeHtml(actorTxt)}</span>
+                            <span class="mc-badge px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span>
+                            <span class="mc-supporting-text mc-tech-value">${escapeHtml(formatLocalDateTime(entry.timestamp, 'N/A'))}${escapeHtml(actorTxt)}</span>
                         </div>
-                        <p class="text-[13px] text-[#1E293B] leading-snug">${escapeHtml(entry.message)}</p>
+                        <p class="mc-body-text leading-snug">${escapeHtml(entry.message)}</p>
                     </div>`;
                 }).join('');
             }
@@ -259,15 +270,29 @@
 
         if (noteInput) noteInput.disabled = Boolean(state.updating);
 
+        const activeDeliveryLock = Boolean(selected.status === 'approved' && selected.deliveryId);
+        const lockBanner = document.getElementById('medreq-linked-delivery-lock');
+        if (lockBanner) {
+            lockBanner.classList.toggle('hidden', !activeDeliveryLock);
+            if (activeDeliveryLock) {
+                lockBanner.textContent = tr(
+                    'medreq.linkedDeliveryActiveLock',
+                    'Linked delivery {{id}} is active. Manage delivery status, completion, or cancellation in Delivery Operations.',
+                    { id: selected.deliveryId }
+                );
+            }
+        }
+
         if (actionsWrap) {
             const choices = ACTION_CONFIGS[selected.status] || [];
             if (!choices.length) {
-                actionsWrap.innerHTML = `<span class="text-[12px] text-[#64748B]">${escapeHtml(tr('medreq.terminalStateNotice', 'This request has reached a final review state.'))}</span>`;
+                actionsWrap.innerHTML = `<span class="mc-supporting-text">${escapeHtml(tr('medreq.terminalStateNotice', 'This request has reached a final review state.'))}</span>`;
             } else {
                 actionsWrap.innerHTML = choices.map((act) => {
-                    const disabledAttr = state.updating ? 'disabled' : '';
+                    const blockedByDelivery = activeDeliveryLock && (act.status === 'fulfilled' || act.status === 'cancelled');
+                    const disabledAttr = (state.updating || blockedByDelivery) ? 'disabled' : '';
                     return `<button type="button" data-medreq-action="${escapeHtml(act.status)}" ${disabledAttr}
-                        class="h-9 px-3.5 rounded-[8px] text-[13px] font-semibold transition-colors disabled:opacity-50 ${act.cls}">${escapeHtml(tr(act.labelKey, act.fallback))}</button>`;
+                        class="mc-btn h-9 px-3.5 rounded-[8px] transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${act.cls}">${escapeHtml(tr(act.labelKey, act.fallback))}</button>`;
                 }).join('');
             }
         }
@@ -298,8 +323,8 @@
             } else {
                 fbEl.textContent = state.actionFeedback.message;
                 fbEl.className = state.actionFeedback.ok
-                    ? 'text-[12px] font-semibold text-[#16A34A] mt-2'
-                    : 'text-[12px] font-semibold text-[#DC2626] mt-2';
+                    ? 'mc-supporting-text mc-status-text text-[#16A34A] mt-2'
+                    : 'mc-supporting-text mc-status-text text-[#DC2626] mt-2';
             }
         }
     }

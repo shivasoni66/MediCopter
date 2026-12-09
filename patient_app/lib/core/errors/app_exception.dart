@@ -29,6 +29,22 @@ class AppException implements Exception {
       );
     }
 
+    if (err.type == DioExceptionType.badCertificate) {
+      return const AppException(
+        code: 'NETWORK_TLS_ERROR',
+        message: 'Could not verify a secure connection to MEDICOPTER server.',
+        isTransientNetwork: true,
+      );
+    }
+
+    if (err.type == DioExceptionType.cancel) {
+      return const AppException(
+        code: 'REQUEST_CANCELLED',
+        message: 'Request was cancelled.',
+        isTransientNetwork: true,
+      );
+    }
+
     if (err.type == DioExceptionType.connectionError) {
       return const AppException(
         code: 'NETWORK_UNAVAILABLE',

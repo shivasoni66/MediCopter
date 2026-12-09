@@ -2,6 +2,7 @@
 
 const { WebSocketServer } = require('ws');
 const { authenticateCameraRequest } = require('../middleware/camera-auth');
+const { createWsRateLimiter } = require('../utils/ws-rate-limiter');
 const { createLogger } = require('../utils/logger');
 
 const log = createLogger('camera-ws');
@@ -10,17 +11,22 @@ const REASON_PHRASES = {
     401: 'Unauthorized',
     403: 'Forbidden',
     404: 'Not Found',
+    429: 'Too Many Requests',
     503: 'Service Unavailable'
 };
 
-function rejectCameraUpgrade(socket, statusCode, reason) {
+function rejectCameraUpgrade(socket, statusCode, reason, extraHeaders = {}) {
     const phrase = REASON_PHRASES[statusCode] || 'Error';
     const body = JSON.stringify({ ok: false, error: reason });
+    const extraLines = Object.entries(extraHeaders)
+        .map(([k, v]) => `${k}: ${v}\r\n`)
+        .join('');
     try {
         socket.write(
             `HTTP/1.1 ${statusCode} ${phrase}\r\n` +
             'Content-Type: application/json\r\n' +
             `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+            extraLines +
             'Connection: close\r\n\r\n' +
             body
         );
@@ -38,6 +44,14 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
     });
 
     const activeSockets = new Map(); // deviceId -> WebSocket
+    const rateLimiter = createWsRateLimiter({
+        burstMax: 20,
+        refillPerSec: 6,
+        maxInvalidPerWindow: 12,
+        upgradeMaxPerWindow: config.wsUpgradeMaxPerMin,
+        authFailMaxPerWindow: config.wsAuthFailMaxPerMin,
+        trustProxy: 1
+    });
 
     function sendJson(ws, payload) {
         if (ws && ws.readyState === 1) {
@@ -122,6 +136,26 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
                 const res = cameraService.ingestFrame(deviceId, data);
                 if (!res.ok) {
                     sendJson(ws, { ok: false, code: res.code, error: res.error });
+                    if (rateLimiter.recordInvalid(deviceId).exceeded) {
+                        try {
+                            ws.close(1008, 'Too many invalid camera frames');
+                        } catch (_) { }
+                    }
+                }
+                return;
+            }
+
+            const ctrlBudget = rateLimiter.consumeMessage(deviceId);
+            if (!ctrlBudget.allowed) {
+                sendJson(ws, {
+                    ok: false,
+                    code: 'WS_RATE_LIMITED',
+                    error: 'Camera control message rate limit exceeded.'
+                });
+                if (rateLimiter.recordInvalid(deviceId).exceeded) {
+                    try {
+                        ws.close(1008, 'Rate limit exceeded');
+                    } catch (_) { }
                 }
                 return;
             }
@@ -131,6 +165,11 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
                 parsed = JSON.parse(data.toString('utf8'));
             } catch (_) {
                 sendJson(ws, { ok: false, code: 'INVALID_JSON', error: 'Malformed JSON camera control frame.' });
+                if (rateLimiter.recordInvalid(deviceId).exceeded) {
+                    try {
+                        ws.close(1008, 'Too many malformed control frames');
+                    } catch (_) { }
+                }
                 return;
             }
 
@@ -140,6 +179,11 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
                     code: 'COMMANDS_NOT_ALLOWED',
                     error: 'Camera relay does not process drone flight or servo commands.'
                 });
+                if (rateLimiter.recordInvalid(deviceId).exceeded) {
+                    try {
+                        ws.close(1008, 'Command messages prohibited');
+                    } catch (_) { }
+                }
                 return;
             }
 
@@ -185,8 +229,20 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
     if (heartbeatTimer.unref) heartbeatTimer.unref();
 
     function handleUpgrade(request, socket, head) {
+        const upgCheck = rateLimiter.checkUpgrade(request);
+        if (!upgCheck.allowed) {
+            log.warn('Rate-limited /camera WebSocket upgrade', {
+                remoteAddr: upgCheck.ip,
+                retryAfterSec: upgCheck.retryAfterSec
+            });
+            rejectCameraUpgrade(socket, 429, upgCheck.reason, { 'Retry-After': upgCheck.retryAfterSec });
+            return;
+        }
         const auth = authenticateCameraRequest(request, config);
         if (!auth.ok) {
+            if (auth.statusCode === 401 || auth.statusCode === 403) {
+                rateLimiter.recordAuthFailure(request);
+            }
             log.warn('Rejected unauthorized /camera WebSocket upgrade', {
                 statusCode: auth.statusCode
             });
@@ -203,6 +259,7 @@ function createCameraWebSocketServer({ config, cameraService, emitter = null }) 
             emitter.off('camera:stream_control', onStreamControl);
         }
         clearInterval(heartbeatTimer);
+        rateLimiter.destroy();
         for (const [deviceId, ws] of activeSockets.entries()) {
             cameraService.markCameraDisconnected(deviceId, 'Server shutting down');
             try {

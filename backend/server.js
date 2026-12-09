@@ -116,13 +116,29 @@ function createBackendApp(configOverrides = {}, deps = {}) {
 
     app.use(express.json({ limit: '64kb' }));
 
-    const apiLimiter = rateLimit({
+    function createJsonRateLimiter({ windowMs, max, error, skipSuccessfulRequests = false, skip }) {
+        return rateLimit({
+            windowMs,
+            max,
+            standardHeaders: true,
+            legacyHeaders: false,
+            skipSuccessfulRequests,
+            skip,
+            handler: (_req, res) => {
+                return res.status(429).json({
+                    ok: false,
+                    code: 'RATE_LIMITED',
+                    error
+                });
+            }
+        });
+    }
+
+    const apiLimiter = createJsonRateLimiter({
         windowMs: config.rateLimitWindowMs,
         max: config.rateLimitMax,
-        standardHeaders: true,
-        legacyHeaders: false,
-        skip: (req) => req.path === '/health',
-        message: { ok: false, error: 'Too many requests; slow down.', code: 'RATE_LIMITED' }
+        skip: (req) => req.path === '/health' || req.path === '/health/ready',
+        error: 'Too many requests; slow down.'
     });
     app.use('/api', apiLimiter);
 
@@ -140,28 +156,29 @@ function createBackendApp(configOverrides = {}, deps = {}) {
     const operatorMedicineRequestController = createOperatorMedicineRequestController({ medicineRequestService });
     const cameraController = createCameraController({ cameraService });
 
-    const operatorAuthLimiter = rateLimit({
-        windowMs: config.rateLimitWindowMs,
-        max: Math.min(config.rateLimitMax, 60),
-        standardHeaders: true,
-        legacyHeaders: false,
-        message: { ok: false, error: 'Too many operator sign-in attempts; slow down.', code: 'RATE_LIMITED' }
+    const operatorLoginLimiter = createJsonRateLimiter({
+        windowMs: config.operatorLoginWindowMs,
+        max: config.operatorLoginMaxAttempts,
+        skipSuccessfulRequests: true,
+        error: 'Too many failed operator sign-in attempts; please wait before trying again.'
     });
 
-    const patientAuthLimiter = rateLimit({
-        windowMs: config.rateLimitWindowMs,
-        max: Math.min(config.rateLimitMax, 60),
-        standardHeaders: true,
-        legacyHeaders: false,
-        message: { ok: false, error: 'Too many patient authentication attempts; slow down.', code: 'RATE_LIMITED' }
-    });
-
-    const patientRequestSubmitLimiter = rateLimit({
+    const authStatusLimiter = createJsonRateLimiter({
         windowMs: config.rateLimitWindowMs,
         max: Math.min(config.rateLimitMax, 30),
-        standardHeaders: true,
-        legacyHeaders: false,
-        message: { ok: false, error: 'Too many medicine requests submitted; please wait briefly before trying again.', code: 'RATE_LIMITED' }
+        error: 'Too many authentication status checks; slow down.'
+    });
+
+    const patientAuthLimiter = createJsonRateLimiter({
+        windowMs: config.rateLimitWindowMs,
+        max: Math.min(config.rateLimitMax, 60),
+        error: 'Too many patient authentication attempts; slow down.'
+    });
+
+    const patientRequestSubmitLimiter = createJsonRateLimiter({
+        windowMs: config.rateLimitWindowMs,
+        max: Math.min(config.rateLimitMax, 30),
+        error: 'Too many medicine requests submitted; please wait briefly before trying again.'
     });
 
     app.get('/', (req, res) => {
@@ -180,7 +197,8 @@ function createBackendApp(configOverrides = {}, deps = {}) {
     });
 
     app.use('/', createHealthRoutes({ dbManager, telemetryService }));
-    app.use('/api/auth/login', operatorAuthLimiter);
+    app.use('/api/auth/login', operatorLoginLimiter);
+    app.use('/api/auth/status', authStatusLimiter);
     app.use('/api/auth', createAuthRoutes({ config }));
     app.use('/api/patient/auth', patientAuthLimiter, createPatientAuthRoutes({ patientAuthController, requirePatientAuth }));
     app.use('/api/patient/deliveries', createPatientDeliveriesRoutes({ patientDeliveryController, requireDb, requirePatientAuth }));

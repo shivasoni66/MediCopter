@@ -27,7 +27,11 @@
         let latestSnap = telemetry.getLatestTelemetry();
 
         const historyState = { historySearch: '', historyFilter: 'all', selectedFlightId: null };
-        const alertState = { alertFilter: 'all', selectedAlertId: null };
+        const alertState = { alertFilter: 'all', selectedAlertId: null, loading: false, actionFeedback: null };
+        const appEventsAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const globalListenerOpts = appEventsAbort ? { signal: appEventsAbort.signal } : undefined;
+        let lastHistoryOpener = null;
+        let lastAlertOpener = null;
         const medReqState = {
             items: [],
             summary: null,
@@ -51,6 +55,226 @@
         };
         let medReqSearchTimer = null;
         let editingMissionId = null;
+
+        const delOpsState = {
+            deliveries: [],
+            approvedRequests: [],
+            missions: [],
+            devices: [],
+            statusFilter: 'all',
+            loading: false,
+            error: null,
+            authError: false,
+            lastFetchedAt: null,
+            seenDeliveryVersion: 0,
+            seenMedReqVersion: 0,
+            selectedDeliveryId: null,
+            selectedDetail: null,
+            pendingStatusTransition: null,
+            updatingStatus: false,
+            statusFeedback: null,
+            selectedRequestId: '',
+            selectedDeviceId: '',
+            selectedMissionId: '',
+            verifiedAddressMatch: false,
+            creatingAssignment: false,
+            assignFeedback: null
+        };
+        let delOpsLoadPromise = null;
+
+        function isDeliveryOpsVisible() {
+            return currentRoute === 'missions' && activeMissionSection === 'delivery-operations';
+        }
+
+        function resetDelOpsForAuthLoss() {
+            delOpsState.deliveries = [];
+            delOpsState.approvedRequests = [];
+            delOpsState.missions = [];
+            delOpsState.lastFetchedAt = null;
+            delOpsState.selectedDeliveryId = null;
+            delOpsState.selectedDetail = null;
+            delOpsState.pendingStatusTransition = null;
+            delOpsState.selectedRequestId = '';
+            delOpsState.selectedMissionId = '';
+            delOpsState.verifiedAddressMatch = false;
+            delOpsState.authError = true;
+        }
+
+        async function loadDeliveryOperations({ selectDeliveryId = null } = {}) {
+            if (delOpsLoadPromise) {
+                if (selectDeliveryId) delOpsState.selectedDeliveryId = selectDeliveryId;
+                return delOpsLoadPromise;
+            }
+            delOpsState.loading = true;
+            delOpsState.error = null;
+            delOpsState.authError = false;
+            if (selectDeliveryId) delOpsState.selectedDeliveryId = selectDeliveryId;
+            if (isDeliveryOpsVisible() && typeof Pages.renderDeliveryOperationsPage === 'function') {
+                Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+            }
+
+            delOpsLoadPromise = (async () => {
+                try {
+                    const [delRes, reqRes, misRes, devRes] = await Promise.all([
+                        telemetry.fetchDeliveries({ limit: 200 }),
+                        telemetry.fetchMedicineRequests({ status: 'approved', page: 1, limit: 100 }),
+                        telemetry.fetchMissions(),
+                        telemetry.fetchDevices()
+                    ]);
+
+                    delOpsState.loading = false;
+                    delOpsState.seenDeliveryVersion = latestSnap ? (latestSnap.deliveryVersion || 0) : delOpsState.seenDeliveryVersion;
+                    delOpsState.seenMedReqVersion = latestSnap ? (latestSnap.medicineRequestVersion || 0) : delOpsState.seenMedReqVersion;
+
+                    if (
+                        (delRes && (delRes.status === 401 || delRes.status === 403)) ||
+                        (reqRes && (reqRes.status === 401 || reqRes.status === 403))
+                    ) {
+                        resetDelOpsForAuthLoss();
+                    } else if (!delRes.ok) {
+                        delOpsState.error = Pages.formatOperatorDeliveryError
+                            ? Pages.formatOperatorDeliveryError(delRes, tr)
+                            : (delRes.error || tr('delops.err.loadFailed', 'Failed to load deliveries.'));
+                    } else {
+                        delOpsState.deliveries = Array.isArray(delRes.data && delRes.data.deliveries)
+                            ? delRes.data.deliveries
+                            : [];
+                        delOpsState.lastFetchedAt = new Date().toISOString();
+                        if (delOpsState.selectedDeliveryId) {
+                            const updated = delOpsState.deliveries.find((d) => d.deliveryId === delOpsState.selectedDeliveryId) || null;
+                            delOpsState.selectedDetail = updated;
+                        }
+                        if (reqRes && reqRes.ok && reqRes.data) {
+                            delOpsState.approvedRequests = Array.isArray(reqRes.data.requests) ? reqRes.data.requests : [];
+                        }
+                        if (misRes && misRes.ok && misRes.data && Array.isArray(misRes.data.missions)) {
+                            delOpsState.missions = misRes.data.missions;
+                        }
+                        if (devRes && devRes.ok && devRes.data) {
+                            const list = Array.isArray(devRes.data.allowedDeviceIds) && devRes.data.allowedDeviceIds.length
+                                ? devRes.data.allowedDeviceIds
+                                : Array.isArray(devRes.data.devices)
+                                    ? devRes.data.devices.map((d) => d && d.deviceId).filter(Boolean)
+                                    : [];
+                            delOpsState.devices = list;
+                        }
+                    }
+                } finally {
+                    delOpsLoadPromise = null;
+                    if (isDeliveryOpsVisible() && typeof Pages.renderDeliveryOperationsPage === 'function') {
+                        Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                    }
+                }
+            })();
+
+            return delOpsLoadPromise;
+        }
+
+        async function openDeliveryDetail(deliveryId) {
+            delOpsState.selectedDeliveryId = deliveryId;
+            delOpsState.pendingStatusTransition = null;
+            delOpsState.statusFeedback = null;
+            delOpsState.selectedDetail = delOpsState.deliveries.find((d) => d.deliveryId === deliveryId) || null;
+            if (typeof Pages.renderDeliveryOperationsPage === 'function') {
+                Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+            }
+            const res = await telemetry.fetchDeliveryById(deliveryId);
+            if (res && res.ok && res.data && res.data.delivery && delOpsState.selectedDeliveryId === deliveryId) {
+                delOpsState.selectedDetail = res.data.delivery;
+                if (typeof Pages.renderDeliveryOperationsPage === 'function') {
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                }
+            }
+        }
+
+        async function executeCreateDeliveryAssignment() {
+            if (delOpsState.creatingAssignment) return;
+            if (!delOpsState.selectedRequestId || !delOpsState.selectedDeviceId || !delOpsState.selectedMissionId || !delOpsState.verifiedAddressMatch) {
+                return;
+            }
+            delOpsState.creatingAssignment = true;
+            delOpsState.assignFeedback = null;
+            Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+
+            const res = await telemetry.createDeliveryAssignment({
+                medicineRequestId: delOpsState.selectedRequestId,
+                missionId: delOpsState.selectedMissionId,
+                deviceId: delOpsState.selectedDeviceId
+            });
+
+            delOpsState.creatingAssignment = false;
+            if (!res || !res.ok) {
+                delOpsState.assignFeedback = {
+                    ok: false,
+                    message: Pages.formatOperatorDeliveryError
+                        ? Pages.formatOperatorDeliveryError(res, tr)
+                        : ((res && res.error) || tr('delops.err.assignFailed', 'Failed to create delivery assignment.'))
+                };
+                Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                return;
+            }
+
+            const createdDel = res.data && res.data.delivery ? res.data.delivery : null;
+            delOpsState.selectedRequestId = '';
+            delOpsState.verifiedAddressMatch = false;
+            delOpsState.assignFeedback = {
+                ok: true,
+                message: tr('delops.assign.success', 'Delivery {{id}} assigned safely in "Assigned" state.', {
+                    id: createdDel ? createdDel.deliveryId : ''
+                })
+            };
+            await loadDeliveryOperations({ selectDeliveryId: createdDel ? createdDel.deliveryId : null });
+            if (medReqState.lastFetchedAt) {
+                await loadMedicineRequests();
+            }
+        }
+
+        async function executeDeliveryStatusUpdate(deliveryId, nextStatus, noteText) {
+            if (delOpsState.updatingStatus) return;
+            delOpsState.updatingStatus = true;
+            delOpsState.statusFeedback = null;
+            Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+
+            const payload = { status: nextStatus };
+            if (nextStatus === 'cancelled' && noteText) {
+                payload.reason = noteText;
+            } else if (noteText) {
+                payload.note = noteText;
+            }
+            const res = await telemetry.updateDeliveryStatus(deliveryId, payload);
+
+            delOpsState.updatingStatus = false;
+            delOpsState.pendingStatusTransition = null;
+
+            if (!res || !res.ok) {
+                delOpsState.statusFeedback = {
+                    ok: false,
+                    message: Pages.formatOperatorDeliveryError
+                        ? Pages.formatOperatorDeliveryError(res, tr)
+                        : ((res && res.error) || tr('delops.err.statusFailed', 'Could not update delivery status.'))
+                };
+                Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                return;
+            }
+
+            const updatedDel = res.data && res.data.delivery ? res.data.delivery : null;
+            if (updatedDel) {
+                delOpsState.selectedDetail = updatedDel;
+                const noteInput = document.getElementById('delops-status-note');
+                if (noteInput) noteInput.value = '';
+            }
+            delOpsState.statusFeedback = {
+                ok: true,
+                message: tr('delops.status.updateSuccess', 'Delivery {{id}} updated to {{status}}.', {
+                    id: deliveryId,
+                    status: Pages.getDeliveryStatusMeta ? Pages.getDeliveryStatusMeta(nextStatus, tr).label : nextStatus
+                })
+            };
+            await loadDeliveryOperations({ selectDeliveryId: deliveryId });
+            if ((nextStatus === 'completed' || nextStatus === 'cancelled') && medReqState.lastFetchedAt) {
+                await loadMedicineRequests();
+            }
+        }
 
         async function loadMedicineRequests() {
             if (medReqState.loading) return;
@@ -264,16 +488,16 @@
                 ? `${Number(coordArr[0]).toFixed(6)}, ${Number(coordArr[1]).toFixed(6)}`
                 : 'N/A';
 
-            return `<div class="text-[12px] text-[#1E293B] space-y-1 min-w-[180px] leading-snug">
+            return `<div class="mc-supporting-text text-[#1E293B] space-y-1 min-w-[180px]">
                 <div class="flex items-center justify-between gap-2 pb-1 border-b border-[#E2E8F0]">
-                    <span class="font-semibold font-mono">${idTxt}</span>
-                    <span class="inline-flex items-center gap-1 font-medium text-[12px]" style="color:${statusColor}">
+                    <span class="mc-tech-value font-semibold">${idTxt}</span>
+                    <span class="mc-caption-label inline-flex items-center gap-1" style="color:${statusColor}">
                         <span class="inline-block w-2 h-2 rounded-full" style="background:${statusColor}"></span>${escapeHtml(statusText)}
                     </span>
                 </div>
-                <div class="flex justify-between gap-3"><span class="text-[#64748B]">${escapeHtml(tr('map.popup.heading', 'Heading'))}</span><strong class="font-mono">${hdgTxt}</strong></div>
+                <div class="flex justify-between gap-3"><span class="text-[#64748B]">${escapeHtml(tr('map.popup.heading', 'Heading'))}</span><strong class="mc-tech-value font-semibold">${hdgTxt}</strong></div>
                 <div class="flex justify-between gap-3"><span class="text-[#64748B]">${escapeHtml(tr('map.popup.gnss', 'GNSS'))}</span><strong class="font-semibold tabular-nums">${fixLabel}</strong></div>
-                <div class="flex justify-between gap-3"><span class="text-[#64748B]">${escapeHtml(tr('map.popup.position', 'Position'))}</span><span class="font-mono">${escapeHtml(coordTxt)}</span></div>
+                <div class="flex justify-between gap-3"><span class="text-[#64748B]">${escapeHtml(tr('map.popup.position', 'Position'))}</span><span class="mc-tech-value">${escapeHtml(coordTxt)}</span></div>
             </div>`;
         }
 
@@ -329,8 +553,8 @@
             return L.divIcon({
                 className: 'drone-marker-icon',
                 html: `<div class="flex flex-col items-center -translate-x-1/2 -translate-y-1/2">
-                    <div class="w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center font-semibold text-[12px] ring-2 ring-white">H</div>
-                    <span class="mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white font-medium text-[12px] leading-snug whitespace-nowrap">${escapeHtml(label)}</span>
+                    <div class="mc-badge w-8 h-8 rounded-full bg-[#16A34A] text-white flex items-center justify-center ring-2 ring-white">H</div>
+                    <span class="mc-caption-label mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white whitespace-nowrap">${escapeHtml(label)}</span>
                 </div>`,
                 iconSize: [0, 0]
             });
@@ -341,9 +565,9 @@
                 className: 'drone-marker-icon',
                 html: `<div class="flex flex-col items-center -translate-x-1/2 -translate-y-1/2">
                     <div class="relative w-8 h-8 rounded-full bg-[#DC2626] text-white flex items-center justify-center ring-2 ring-white">
-                        <span class="material-symbols-outlined text-[18px]">local_hospital</span>
+                        <span class="material-symbols-outlined text-[16px]">local_hospital</span>
                     </div>
-                    <span class="mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white font-medium text-[12px] leading-snug whitespace-nowrap border-l-2 border-[#DC2626]">${escapeHtml(label)}</span>
+                    <span class="mc-caption-label mt-1 px-2 py-0.5 rounded-[6px] bg-[#0F172A]/90 text-white whitespace-nowrap border-l-2 border-[#DC2626]">${escapeHtml(label)}</span>
                 </div>`,
                 iconSize: [0, 0]
             });
@@ -414,13 +638,13 @@
             }
             if (!btnSat || !btnStd) return;
             if (layer === 'satellite') {
-                btnSat.className = 'h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] transition-colors';
-                btnStd.className = 'h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] transition-colors';
+                btnSat.className = 'mc-btn-compact h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] border border-[#E2E8F0] transition-colors';
+                btnStd.className = 'mc-btn-compact h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] font-medium transition-colors';
                 btnSat.setAttribute('aria-pressed', 'true');
                 btnStd.setAttribute('aria-pressed', 'false');
             } else {
-                btnStd.className = 'h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] font-semibold border border-[#E2E8F0] transition-colors';
-                btnSat.className = 'h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] transition-colors';
+                btnStd.className = 'mc-btn-compact h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] border border-[#E2E8F0] transition-colors';
+                btnSat.className = 'mc-btn-compact h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] font-medium transition-colors';
                 btnStd.setAttribute('aria-pressed', 'true');
                 btnSat.setAttribute('aria-pressed', 'false');
             }
@@ -565,8 +789,8 @@
             if (banner) banner.classList.toggle('hidden', !setTargetMode);
             if (btn) {
                 btn.className = setTargetMode
-                    ? 'h-9 px-3 rounded-[8px] border border-[#DC2626] bg-[#FEF2F2] text-[#DC2626] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors'
-                    : 'h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors';
+                    ? 'mc-btn-compact h-9 px-3 rounded-[8px] border border-[#DC2626] bg-[#FEF2F2] text-[#DC2626] inline-flex items-center gap-1.5 transition-colors'
+                    : 'mc-btn-compact h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] font-medium inline-flex items-center gap-1.5 transition-colors';
             }
         }
 
@@ -796,7 +1020,7 @@
             }
 
             if (msg) {
-                banner.className = `absolute top-3 left-3 z-[450] px-3 py-1.5 rounded-[8px] text-[12px] font-semibold flex items-center gap-2 ${cls}`;
+                banner.className = `mc-badge absolute top-3 left-3 z-[450] px-3 py-1.5 rounded-[8px] flex items-center gap-2 ${cls}`;
                 banner.textContent = msg;
             } else {
                 banner.className = 'hidden';
@@ -891,6 +1115,20 @@
             Pages.renderGpsStrip(snap);
         }
 
+        function normalizeMissionSection(section) {
+            const clean = String(section || '').toLowerCase();
+            if (clean === 'medicine-requests') return 'medicine-requests';
+            if (clean === 'delivery-operations') return 'delivery-operations';
+            return 'operations';
+        }
+
+        function getMissionHashForSection(section) {
+            const norm = normalizeMissionSection(section);
+            if (norm === 'medicine-requests') return '#/missions?section=medicine-requests';
+            if (norm === 'delivery-operations') return '#/missions?section=delivery-operations';
+            return '#/missions';
+        }
+
         function parseRouteFromHash() {
             const cleaned = (global.location.hash || '').replace(/^#\/?/, '');
             const [rawPath, rawQuery = ''] = cleaned.split('?');
@@ -898,12 +1136,14 @@
             if (pathKey === 'medicine-requests') {
                 return { route: 'missions', section: 'medicine-requests' };
             }
+            if (pathKey === 'delivery-operations') {
+                return { route: 'missions', section: 'delivery-operations' };
+            }
             if (pathKey === 'missions') {
                 const params = new URLSearchParams(rawQuery);
-                const sec = (params.get('section') || '').toLowerCase();
                 return {
                     route: 'missions',
-                    section: sec === 'medicine-requests' ? 'medicine-requests' : 'operations'
+                    section: normalizeMissionSection(params.get('section'))
                 };
             }
             return {
@@ -915,12 +1155,15 @@
         function syncMissionSectionDom() {
             const opsPanel = document.getElementById('mc-section-operations');
             const medPanel = document.getElementById('page-medicine-requests');
+            const delPanel = document.getElementById('page-delivery-operations');
             if (opsPanel) opsPanel.classList.toggle('hidden', activeMissionSection !== 'operations');
             if (medPanel) medPanel.classList.toggle('hidden', activeMissionSection !== 'medicine-requests');
+            if (delPanel) delPanel.classList.toggle('hidden', activeMissionSection !== 'delivery-operations');
 
             const tabs = [
                 { id: 'mc-tab-operations', section: 'operations' },
-                { id: 'mc-tab-medicine-requests', section: 'medicine-requests' }
+                { id: 'mc-tab-medicine-requests', section: 'medicine-requests' },
+                { id: 'mc-tab-delivery-operations', section: 'delivery-operations' }
             ];
             tabs.forEach(({ id, section }) => {
                 const el = document.getElementById(id);
@@ -928,19 +1171,17 @@
                 const isActive = activeMissionSection === section;
                 el.setAttribute('aria-selected', isActive ? 'true' : 'false');
                 el.className = isActive
-                    ? 'h-9 px-3.5 rounded-[8px] bg-white text-[#2563EB] shadow-sm text-[13px] font-semibold inline-flex items-center gap-2 transition-colors'
-                    : 'h-9 px-3.5 rounded-[8px] text-[#64748B] hover:text-[#1E293B] text-[13px] font-medium inline-flex items-center gap-2 transition-colors';
+                    ? 'mc-btn h-9 px-3.5 rounded-[8px] bg-white text-[#2563EB] shadow-sm inline-flex items-center gap-2 transition-colors'
+                    : 'mc-btn h-9 px-3.5 rounded-[8px] text-[#64748B] hover:text-[#1E293B] font-medium inline-flex items-center gap-2 transition-colors';
             });
         }
 
         function setMissionSection(section, { updateHash = true } = {}) {
-            const normalized = section === 'medicine-requests' ? 'medicine-requests' : 'operations';
+            const normalized = normalizeMissionSection(section);
             activeMissionSection = normalized;
             syncMissionSectionDom();
             if (updateHash && currentRoute === 'missions') {
-                const targetHash = normalized === 'medicine-requests'
-                    ? '#/missions?section=medicine-requests'
-                    : '#/missions';
+                const targetHash = getMissionHashForSection(normalized);
                 if (global.location.hash !== targetHash) {
                     global.location.hash = targetHash;
                     return;
@@ -948,6 +1189,8 @@
             }
             if (normalized === 'medicine-requests' && currentRoute === 'missions') {
                 loadMedicineRequests();
+            } else if (normalized === 'delivery-operations' && currentRoute === 'missions') {
+                loadDeliveryOperations();
             }
             renderCurrentPage(latestSnap);
         }
@@ -956,15 +1199,16 @@
             if (route === 'medicine-requests') {
                 route = 'missions';
                 section = 'medicine-requests';
+            } else if (route === 'delivery-operations') {
+                route = 'missions';
+                section = 'delivery-operations';
             }
             if (!ROUTES.includes(route)) route = 'dashboard';
             let targetHash = `#/${route}`;
             if (route === 'missions') {
                 const chosen = section || (restoreMissionSection ? activeMissionSection : 'operations');
-                activeMissionSection = chosen === 'medicine-requests' ? 'medicine-requests' : 'operations';
-                targetHash = activeMissionSection === 'medicine-requests'
-                    ? '#/missions?section=medicine-requests'
-                    : '#/missions';
+                activeMissionSection = normalizeMissionSection(chosen);
+                targetHash = getMissionHashForSection(activeMissionSection);
             }
             if (global.location.hash !== targetHash) {
                 global.location.hash = targetHash;
@@ -982,6 +1226,9 @@
             const prevRoute = currentRoute;
             currentRoute = route;
 
+            if (prevRoute === 'alerts' && route !== 'alerts') {
+                alertState.actionFeedback = null;
+            }
             if (prevRoute === 'live-video' && route !== 'live-video') {
                 if (typeof telemetry.unsubscribeCamera === 'function') {
                     telemetry.unsubscribeCamera();
@@ -992,7 +1239,7 @@
             }
 
             if (route === 'missions' && parsed.section) {
-                activeMissionSection = parsed.section === 'medicine-requests' ? 'medicine-requests' : 'operations';
+                activeMissionSection = normalizeMissionSection(parsed.section);
             }
             syncMissionSectionDom();
 
@@ -1046,6 +1293,17 @@
             if (global.innerWidth < 768) toggleSidebar(false);
             if (route === 'missions' && activeMissionSection === 'medicine-requests') {
                 loadMedicineRequests();
+            } else if (route === 'missions' && activeMissionSection === 'delivery-operations') {
+                loadDeliveryOperations();
+            } else if (route === 'alerts' && telemetry.getSettings().apiBaseUrl && latestSnap && latestSnap.operatorAuthenticated) {
+                alertState.loading = true;
+                Pages.renderAlertsPage(latestSnap, alertState);
+                telemetry.fetchAlerts()
+                    .catch(() => { })
+                    .finally(() => {
+                        alertState.loading = false;
+                        if (currentRoute === 'alerts') Pages.renderAlertsPage(latestSnap, alertState);
+                    });
             }
             if (route === 'live-video' && prevRoute !== 'live-video') {
                 if (typeof telemetry.enterLiveVideoView === 'function') {
@@ -1072,6 +1330,9 @@
                 medReqState.pendingAction = null;
                 medReqState.authError = true;
             }
+            if (snap.operatorAuthRequired && !snap.operatorAuthenticated && delOpsState.lastFetchedAt) {
+                resetDelOpsForAuthLoss();
+            }
             if (profileCtrl) profileCtrl.updateConnectionStatus(snap);
             if (currentRoute === 'dashboard') {
                 Pages.renderDashboardPage(snap);
@@ -1087,6 +1348,17 @@
                         loadMedicineRequests();
                     }
                     Pages.renderMedicineRequestsPage(snap, medReqState);
+                } else if (activeMissionSection === 'delivery-operations') {
+                    const dvChanged = (snap.deliveryVersion || 0) !== delOpsState.seenDeliveryVersion;
+                    const mvChanged = (snap.medicineRequestVersion || 0) !== delOpsState.seenMedReqVersion;
+                    if ((dvChanged || mvChanged) && !delOpsState.loading) {
+                        delOpsState.seenDeliveryVersion = snap.deliveryVersion || 0;
+                        delOpsState.seenMedReqVersion = snap.medicineRequestVersion || 0;
+                        loadDeliveryOperations();
+                    }
+                    if (typeof Pages.renderDeliveryOperationsPage === 'function') {
+                        Pages.renderDeliveryOperationsPage(snap, delOpsState);
+                    }
                 } else {
                     Pages.renderMissionsPage(snap, telemetry.getStages());
                 }
@@ -1248,8 +1520,8 @@
             const followBtn = document.getElementById('btn-follow-drone');
             const updateFollowBtnClass = () => {
                 followBtn.className = followDrone
-                    ? 'h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors'
-                    : 'h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors';
+                    ? 'mc-btn-compact h-9 px-3 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] inline-flex items-center gap-1.5 transition-colors'
+                    : 'mc-btn-compact h-9 px-3 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] font-medium inline-flex items-center gap-1.5 transition-colors';
             };
             updateFollowBtnFn = updateFollowBtnClass;
             updateFollowBtnClass();
@@ -1281,8 +1553,8 @@
                 mapOverlays.route = !mapOverlays.route;
                 syncMapOverlaysGeometry();
                 e.currentTarget.className = mapOverlays.route
-                    ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors'
-                    : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                    ? 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] font-medium transition-colors'
+                    : 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] font-medium transition-colors';
             });
             document.getElementById('toggle-layer-trail').addEventListener('click', (e) => {
                 mapOverlays.trail = !mapOverlays.trail;
@@ -1291,8 +1563,8 @@
                 }
                 if (map) mapOverlays.trail ? map.addLayer(trailLine) : map.removeLayer(trailLine);
                 e.currentTarget.className = mapOverlays.trail
-                    ? 'h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] text-[12px] font-medium transition-colors'
-                    : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                    ? 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0] font-medium transition-colors'
+                    : 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] font-medium transition-colors';
             });
             const geofenceToggleBtn = document.getElementById('toggle-layer-corridor');
             if (geofenceToggleBtn) {
@@ -1301,8 +1573,8 @@
                     mapOverlays.geofence = !mapOverlays.geofence;
                     syncMapOverlaysGeometry();
                     e.currentTarget.className = mapOverlays.geofence
-                        ? 'h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] text-[12px] font-medium transition-colors'
-                        : 'h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] text-[12px] font-medium transition-colors';
+                        ? 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] font-medium transition-colors'
+                        : 'mc-btn-compact h-8 px-2.5 rounded-[6px] bg-white text-[#64748B] border border-[#E2E8F0] font-medium transition-colors';
                     e.currentTarget.setAttribute('aria-pressed', mapOverlays.geofence ? 'true' : 'false');
                 });
             }
@@ -1330,7 +1602,7 @@
                 if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
                     if (misFeedback) {
                         misFeedback.textContent = tr('mis.formErrCoords', 'Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.className = 'mc-supporting-text mc-status-text text-[#DC2626] sm:col-span-2';
                     }
                     return;
                 }
@@ -1340,7 +1612,7 @@
                     const updatedOk = await telemetry.editMission(editingMissionId, { title, destinationName, lat, lng, payloadName, priority });
                     if (!updatedOk && misFeedback) {
                         misFeedback.textContent = tr('mis.formErrUpdate', 'Failed to update mission (check backend & MongoDB status).');
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.className = 'mc-supporting-text mc-status-text text-[#DC2626] sm:col-span-2';
                         return;
                     }
                     editingMissionId = null;
@@ -1350,7 +1622,7 @@
                     const res = await telemetry.createMission({ title, destinationName, lat, lng, payloadName, priority });
                     if (res && !res.ok && misFeedback) {
                         misFeedback.textContent = res.error || tr('mis.formErrSave', 'Failed to save mission.');
-                        misFeedback.className = 'text-[12px] font-semibold text-[#DC2626] sm:col-span-2';
+                        misFeedback.className = 'mc-supporting-text mc-status-text text-[#DC2626] sm:col-span-2';
                         return;
                     }
                 }
@@ -1423,6 +1695,26 @@
                 downloadFile(`medicopter-mission-log-${Date.now()}.csv`, rows.map((r) => r.join(',')).join('\n'), 'text/csv');
             });
 
+            const closeHistoryDetail = ({ restoreFocus = false } = {}) => {
+                if (!historyState.selectedFlightId) return;
+                historyState.selectedFlightId = null;
+                Pages.renderHistoryPage(latestSnap, historyState);
+                if (restoreFocus && lastHistoryOpener && lastHistoryOpener.isConnected && typeof lastHistoryOpener.focus === 'function') {
+                    lastHistoryOpener.focus();
+                }
+                lastHistoryOpener = null;
+            };
+
+            const closeAlertDetail = ({ restoreFocus = false } = {}) => {
+                if (!alertState.selectedAlertId) return;
+                alertState.selectedAlertId = null;
+                Pages.renderAlertsPage(latestSnap, alertState);
+                if (restoreFocus && lastAlertOpener && lastAlertOpener.isConnected && typeof lastAlertOpener.focus === 'function') {
+                    lastAlertOpener.focus();
+                }
+                lastAlertOpener = null;
+            };
+
             // Flight history controls
             document.getElementById('history-search').addEventListener('input', (e) => {
                 historyState.historySearch = e.target.value;
@@ -1433,12 +1725,22 @@
                 Pages.renderHistoryPage(latestSnap, historyState);
             });
             document.getElementById('history-table-body').addEventListener('click', (e) => {
-                const fid = e.target.getAttribute('data-flight-id');
+                const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-flight-id]') : e.target;
+                const fid = btn && btn.getAttribute ? btn.getAttribute('data-flight-id') : null;
                 if (fid) {
+                    lastHistoryOpener = btn;
                     historyState.selectedFlightId = fid;
                     Pages.renderHistoryPage(latestSnap, historyState);
+                    const detailBox = document.getElementById('history-detail-panel');
+                    if (detailBox && typeof detailBox.scrollIntoView === 'function') {
+                        detailBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    }
                 }
             });
+            const histCloseBtn = document.getElementById('btn-hist-detail-close');
+            if (histCloseBtn) {
+                histCloseBtn.addEventListener('click', () => closeHistoryDetail({ restoreFocus: true }));
+            }
             document.getElementById('btn-export-history-csv').addEventListener('click', () => {
                 const { formatLocalTime } = global.MedicopterUIHelpers;
                 const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
@@ -1469,7 +1771,41 @@
                     Pages.renderAlertsPage(latestSnap, alertState);
                 });
             });
-            document.getElementById('btn-alerts-mark-all').addEventListener('click', () => telemetry.markAllAlertsRead());
+            document.getElementById('btn-alerts-mark-all').addEventListener('click', async () => {
+                alertState.actionFeedback = null;
+                const res = await telemetry.markAllAlertsRead();
+                if (res && res.inFlight) return;
+                if (res && res.ok) {
+                    alertState.actionFeedback = {
+                        kind: 'success',
+                        message: res.updatedCount > 0
+                            ? tr('alerts.markAllSuccess', 'Marked {{count}} alert(s) as read.', { count: res.updatedCount })
+                            : tr('alerts.markAllNone', 'All alerts are already read.')
+                    };
+                } else if (res && res.partialFailure) {
+                    alertState.actionFeedback = {
+                        kind: 'warning',
+                        message: tr('alerts.markAllPartial', 'Marked {{updated}} of {{total}} alert(s) as read; {{failed}} failed ({{err}}).', {
+                            updated: res.updatedCount,
+                            total: res.total,
+                            failed: res.failedCount,
+                            err: res.error || tr('common.unavailable', 'Unavailable')
+                        })
+                    };
+                } else {
+                    alertState.actionFeedback = {
+                        kind: 'error',
+                        message: tr('alerts.markAllFailed', 'Failed to mark alerts as read: {{err}}', {
+                            err: (res && res.error) || tr('common.unavailable', 'Unavailable')
+                        })
+                    };
+                }
+                Pages.renderAlertsPage(latestSnap, alertState);
+            });
+            const alertCloseBtn = document.getElementById('btn-alert-detail-close');
+            if (alertCloseBtn) {
+                alertCloseBtn.addEventListener('click', () => closeAlertDetail({ restoreFocus: true }));
+            }
 
             // Medicine Requests page controls
             const medReqRefreshBtn = document.getElementById('btn-medreq-refresh');
@@ -1608,16 +1944,168 @@
                     executeMedicineRequestStatusUpdate(medReqState.pendingAction.requestId, medReqState.pendingAction.status, noteVal);
                 });
             }
-            document.getElementById('alerts-page-list').addEventListener('click', (e) => {
+            const medReqOpenDelOpsBtn = document.getElementById('btn-medreq-open-delops');
+            if (medReqOpenDelOpsBtn) {
+                medReqOpenDelOpsBtn.addEventListener('click', () => {
+                    const selectedReq = medReqState.selectedDetail || medReqState.items.find((r) => r.requestId === medReqState.selectedRequestId) || null;
+                    if (selectedReq && selectedReq.deliveryId) {
+                        delOpsState.selectedDeliveryId = selectedReq.deliveryId;
+                    }
+                    setMissionSection('delivery-operations', { updateHash: true });
+                });
+            }
+
+            // Delivery Operations controls
+            const delOpsRefreshBtn = document.getElementById('btn-delops-refresh');
+            if (delOpsRefreshBtn) delOpsRefreshBtn.addEventListener('click', () => loadDeliveryOperations());
+            const delOpsRetryBtn = document.getElementById('btn-delops-retry');
+            if (delOpsRetryBtn) delOpsRetryBtn.addEventListener('click', () => loadDeliveryOperations());
+            const delOpsFilterWrap = document.getElementById('delops-filter-tabs');
+            if (delOpsFilterWrap) {
+                delOpsFilterWrap.addEventListener('click', (e) => {
+                    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-delops-filter]') : e.target;
+                    const filterVal = btn && btn.getAttribute ? btn.getAttribute('data-delops-filter') : null;
+                    if (!filterVal) return;
+                    delOpsState.statusFilter = filterVal;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsTableBody = document.getElementById('delops-table-body');
+            if (delOpsTableBody) {
+                delOpsTableBody.addEventListener('click', (e) => {
+                    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-delops-select]') : e.target;
+                    const delId = btn && btn.getAttribute ? btn.getAttribute('data-delops-select') : null;
+                    if (delId) openDeliveryDetail(delId);
+                });
+            }
+            const delOpsCloseDetBtn = document.getElementById('btn-delops-close-detail');
+            if (delOpsCloseDetBtn) {
+                delOpsCloseDetBtn.addEventListener('click', () => {
+                    delOpsState.selectedDeliveryId = null;
+                    delOpsState.selectedDetail = null;
+                    delOpsState.pendingStatusTransition = null;
+                    delOpsState.statusFeedback = null;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsStatusBtns = document.getElementById('delops-status-buttons');
+            if (delOpsStatusBtns) {
+                delOpsStatusBtns.addEventListener('click', (e) => {
+                    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-delops-transition]') : e.target;
+                    const targetStatus = btn && btn.getAttribute ? btn.getAttribute('data-delops-transition') : null;
+                    if (!targetStatus || !delOpsState.selectedDeliveryId || delOpsState.updatingStatus) return;
+                    const noteEl = document.getElementById('delops-status-note');
+                    const noteVal = noteEl ? noteEl.value.trim() : '';
+                    if (targetStatus === 'cancelled' || targetStatus === 'completed') {
+                        delOpsState.statusFeedback = null;
+                        delOpsState.pendingStatusTransition = {
+                            deliveryId: delOpsState.selectedDeliveryId,
+                            status: targetStatus
+                        };
+                        Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                    } else {
+                        executeDeliveryStatusUpdate(delOpsState.selectedDeliveryId, targetStatus, noteVal);
+                    }
+                });
+            }
+            const delOpsConfirmCancelBtn = document.getElementById('btn-delops-status-confirm-cancel');
+            if (delOpsConfirmCancelBtn) {
+                delOpsConfirmCancelBtn.addEventListener('click', () => {
+                    delOpsState.pendingStatusTransition = null;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsConfirmSubmitBtn = document.getElementById('btn-delops-status-confirm');
+            if (delOpsConfirmSubmitBtn) {
+                delOpsConfirmSubmitBtn.addEventListener('click', () => {
+                    if (!delOpsState.pendingStatusTransition || delOpsState.updatingStatus) return;
+                    const noteEl = document.getElementById('delops-status-note');
+                    const noteVal = noteEl ? noteEl.value.trim() : '';
+                    executeDeliveryStatusUpdate(
+                        delOpsState.pendingStatusTransition.deliveryId,
+                        delOpsState.pendingStatusTransition.status,
+                        noteVal
+                    );
+                });
+            }
+            const delOpsReqSelect = document.getElementById('delops-req-select');
+            if (delOpsReqSelect) {
+                delOpsReqSelect.addEventListener('change', () => {
+                    delOpsState.selectedRequestId = delOpsReqSelect.value || '';
+                    delOpsState.verifiedAddressMatch = false;
+                    delOpsState.assignFeedback = null;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsDeviceSelect = document.getElementById('delops-device-select');
+            if (delOpsDeviceSelect) {
+                delOpsDeviceSelect.addEventListener('change', () => {
+                    delOpsState.selectedDeviceId = delOpsDeviceSelect.value || '';
+                    delOpsState.selectedMissionId = '';
+                    delOpsState.verifiedAddressMatch = false;
+                    delOpsState.assignFeedback = null;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsMissionSelect = document.getElementById('delops-mission-select');
+            if (delOpsMissionSelect) {
+                delOpsMissionSelect.addEventListener('change', () => {
+                    delOpsState.selectedMissionId = delOpsMissionSelect.value || '';
+                    delOpsState.verifiedAddressMatch = false;
+                    delOpsState.assignFeedback = null;
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsVerifyCheckbox = document.getElementById('delops-verify-checkbox');
+            if (delOpsVerifyCheckbox) {
+                delOpsVerifyCheckbox.addEventListener('change', () => {
+                    delOpsState.verifiedAddressMatch = Boolean(delOpsVerifyCheckbox.checked);
+                    Pages.renderDeliveryOperationsPage(latestSnap, delOpsState);
+                });
+            }
+            const delOpsCreateBtn = document.getElementById('btn-delops-create-assignment');
+            if (delOpsCreateBtn) {
+                delOpsCreateBtn.addEventListener('click', () => executeCreateDeliveryAssignment());
+            }
+            document.getElementById('alerts-page-list').addEventListener('click', async (e) => {
                 const readBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-read-alert]') : e.target;
                 const detBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-detail-alert]') : e.target;
                 const readId = readBtn && readBtn.getAttribute ? readBtn.getAttribute('data-read-alert') : null;
                 const detId = detBtn && detBtn.getAttribute ? detBtn.getAttribute('data-detail-alert') : null;
-                if (readId) telemetry.markAlertRead(readId);
+                if (readId) {
+                    alertState.actionFeedback = null;
+                    const res = await telemetry.markAlertRead(readId);
+                    if (res && !res.ok && !res.inFlight) {
+                        alertState.actionFeedback = {
+                            kind: 'error',
+                            message: tr('alerts.markOneFailed', 'Failed to mark alert {{id}} as read: {{err}}', {
+                                id: readId,
+                                err: res.error || tr('common.unavailable', 'Unavailable')
+                            })
+                        };
+                        Pages.renderAlertsPage(latestSnap, alertState);
+                    }
+                }
                 if (detId) {
+                    lastAlertOpener = detBtn;
+                    alertState.actionFeedback = null;
                     alertState.selectedAlertId = detId;
-                    telemetry.markAlertRead(alertState.selectedAlertId);
                     Pages.renderAlertsPage(latestSnap, alertState);
+                    const detPanel = document.getElementById('alert-detail-panel');
+                    if (detPanel && typeof detPanel.scrollIntoView === 'function') {
+                        detPanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                    }
+                    const res = await telemetry.markAlertRead(detId);
+                    if (res && !res.ok && !res.inFlight) {
+                        alertState.actionFeedback = {
+                            kind: 'error',
+                            message: tr('alerts.markOneFailed', 'Failed to mark alert {{id}} as read: {{err}}', {
+                                id: detId,
+                                err: res.error || tr('common.unavailable', 'Unavailable')
+                            })
+                        };
+                        Pages.renderAlertsPage(latestSnap, alertState);
+                    }
                 }
             });
 
@@ -1642,12 +2130,12 @@
 
                 if (apiUrl && !/^https?:\/\//i.test(apiUrl)) {
                     fb.textContent = tr('set.err.apiUrl', 'Invalid Backend API URL (must start with https:// or http://).');
-                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    fb.className = 'mc-body-text mc-status-text text-[#DC2626]';
                     return;
                 }
                 if (socketUrl && !/^https?:\/\/|^wss?:\/\//i.test(socketUrl)) {
                     fb.textContent = tr('set.err.wsUrl', 'Invalid Socket.IO URL (must start with https:// or http://).');
-                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    fb.className = 'mc-body-text mc-status-text text-[#DC2626]';
                     return;
                 }
 
@@ -1658,10 +2146,10 @@
                 const showGeoErr = (msg) => {
                     if (geoFb) {
                         geoFb.textContent = msg;
-                        geoFb.className = 'font-semibold text-[#DC2626]';
+                        geoFb.className = 'mc-supporting-text mc-status-text text-[#DC2626]';
                     }
                     fb.textContent = msg;
-                    fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                    fb.className = 'mc-body-text mc-status-text text-[#DC2626]';
                 };
                 if (geoFb) {
                     geoFb.textContent = '';
@@ -1705,6 +2193,26 @@
                     }
                 }
 
+                const refreshEl = document.getElementById('set-refresh-ms');
+                const refreshRaw = refreshEl ? String(refreshEl.value || '').trim() : '';
+                const refreshMs = Number(refreshRaw);
+                const refreshFb = document.getElementById('refresh-ms-feedback');
+                if (refreshFb) {
+                    refreshFb.textContent = '';
+                    refreshFb.className = 'hidden';
+                }
+                if (refreshRaw === '' || !Number.isFinite(refreshMs) || refreshMs < 250 || refreshMs > 5000) {
+                    const errMsg = tr('set.err.refreshRange', 'REST Poll Interval must be between 250 and 5,000 ms.');
+                    if (refreshFb) {
+                        refreshFb.textContent = errMsg;
+                        refreshFb.className = 'mc-supporting-text mc-status-text text-[#DC2626] mt-1';
+                    }
+                    fb.textContent = errMsg;
+                    fb.className = 'mc-body-text mc-status-text text-[#DC2626]';
+                    if (refreshEl && typeof refreshEl.focus === 'function') refreshEl.focus();
+                    return;
+                }
+
                 const battCellsRaw = document.getElementById('set-battery-cells')?.value || '';
                 const batteryCellCount = battCellsRaw ? Number(battCellsRaw) : null;
                 const opTokenEl = document.getElementById('set-operator-token');
@@ -1728,7 +2236,7 @@
                     followDroneDefault: document.getElementById('set-follow-default').checked,
                     notifyLowBattery: document.getElementById('set-notify-batt').checked,
                     notifyStale: document.getElementById('set-notify-stale').checked,
-                    refreshMs: Number(document.getElementById('set-refresh-ms').value) || 500
+                    refreshMs: Math.round(refreshMs)
                 });
                 Pages.syncSettingsForm(telemetry.getSettings());
                 followDrone = telemetry.getSettings().followDroneDefault;
@@ -1747,21 +2255,21 @@
                             authFb.textContent = authRes.expiresAt
                                 ? tr('set.auth.activeExpires', 'Session active (expires {{time}}).', { time: new Date(authRes.expiresAt).toLocaleTimeString() })
                                 : tr('set.auth.active', 'Session active.');
-                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                            authFb.className = 'mc-supporting-text mc-status-text text-[#16A34A] mt-1.5';
                         }
                         fb.textContent = tr('set.savedAuthed', 'Settings saved and operator session authenticated.');
-                        fb.className = 'text-[13px] font-semibold text-[#16A34A]';
+                        fb.className = 'mc-body-text mc-status-text text-[#16A34A]';
                     } else {
                         if (authFb) {
                             authFb.textContent = authRes.error || tr('set.auth.failed', 'Operator authentication failed.');
-                            authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                            authFb.className = 'mc-supporting-text mc-status-text text-[#DC2626] mt-1.5';
                         }
                         fb.textContent = tr('set.savedAuthFailed', 'Settings saved, but sign-in failed: {{err}}', { err: authRes.error || 'Unauthorized' });
-                        fb.className = 'text-[13px] font-semibold text-[#DC2626]';
+                        fb.className = 'mc-body-text mc-status-text text-[#DC2626]';
                     }
                 } else {
                     fb.textContent = tr('set.savedApplied', 'Settings saved and applied.');
-                    fb.className = 'text-[13px] font-semibold text-[#16A34A]';
+                    fb.className = 'mc-body-text mc-status-text text-[#16A34A]';
                 }
                 setTimeout(() => { fb.textContent = ''; }, 4000);
             });
@@ -1775,6 +2283,11 @@
                     geoFb.textContent = '';
                     geoFb.className = 'hidden';
                 }
+                const refreshFb = document.getElementById('refresh-ms-feedback');
+                if (refreshFb) {
+                    refreshFb.textContent = '';
+                    refreshFb.className = 'hidden';
+                }
                 telemetry.resetSettings();
                 followDrone = telemetry.getSettings().followDroneDefault;
                 updateFollowBtnClass();
@@ -1782,7 +2295,7 @@
                 syncMapOverlaysGeometry();
                 const fb = document.getElementById('settings-feedback');
                 fb.textContent = tr('set.resetDone', 'Settings reset to defaults.');
-                fb.className = 'text-[13px] font-semibold text-[#2563EB]';
+                fb.className = 'mc-body-text mc-status-text text-[#2563EB]';
             });
 
             const testBtn = document.getElementById('btn-test-ws');
@@ -1791,7 +2304,7 @@
                 testBtn.disabled = true;
                 testBtn.textContent = tr('set.testingBtn', 'Testing...');
                 fb.textContent = tr('set.testingMsg', 'Testing backend REST & Socket.IO connectivity...');
-                fb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
+                fb.className = 'mc-caption-label text-[#2563EB] mt-1.5';
                 const res = await telemetry.testConnection(
                     document.getElementById('set-ws-url').value,
                     document.getElementById('set-api-url').value
@@ -1802,8 +2315,8 @@
                     ? tr('set.testConnected', 'Connected: {{msg}}', { msg: res.message })
                     : tr('set.testFailed', 'Failed: {{msg}}', { msg: res.message });
                 fb.className = res.ok
-                    ? 'text-[12px] font-semibold text-[#16A34A] mt-1.5'
-                    : 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                    ? 'mc-supporting-text mc-status-text text-[#16A34A] mt-1.5'
+                    : 'mc-supporting-text mc-status-text text-[#DC2626] mt-1.5';
             });
 
             const loginBtn = document.getElementById('btn-operator-login');
@@ -1817,7 +2330,7 @@
                     loginBtn.textContent = tr('set.auth.signingInBtn', 'Signing in...');
                     if (authFb) {
                         authFb.textContent = tr('set.auth.verifying', 'Verifying operator credentials...');
-                        authFb.className = 'text-[12px] font-medium text-[#2563EB] mt-1.5';
+                        authFb.className = 'mc-caption-label text-[#2563EB] mt-1.5';
                     }
                     const res = await telemetry.loginOperator(tokenInput ? tokenInput.value : '', apiInput);
                     loginBtn.disabled = false;
@@ -1828,11 +2341,11 @@
                             authFb.textContent = res.expiresAt
                                 ? tr('set.auth.activeExpires', 'Session active (expires {{time}}).', { time: new Date(res.expiresAt).toLocaleTimeString() })
                                 : tr('set.auth.active', 'Session active.');
-                            authFb.className = 'text-[12px] font-semibold text-[#16A34A] mt-1.5';
+                            authFb.className = 'mc-supporting-text mc-status-text text-[#16A34A] mt-1.5';
                         }
                     } else if (authFb) {
                         authFb.textContent = res.error || tr('set.auth.failed', 'Operator authentication failed.');
-                        authFb.className = 'text-[12px] font-semibold text-[#DC2626] mt-1.5';
+                        authFb.className = 'mc-supporting-text mc-status-text text-[#DC2626] mt-1.5';
                     }
                 });
             }
@@ -1844,7 +2357,7 @@
                     if (tokenInput) tokenInput.value = '';
                     if (authFb) {
                         authFb.textContent = tr('set.auth.signedOut', 'Signed out. Operator session cleared.');
-                        authFb.className = 'text-[12px] font-medium text-[#64748B] mt-1.5';
+                        authFb.className = 'mc-caption-label mt-1.5';
                     }
                 });
             }
@@ -1888,20 +2401,40 @@
             }
 
             document.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') {
+                if (e.key !== 'Escape') return;
+                if (!rtlModal.classList.contains('hidden')) {
                     rtlModal.classList.add('hidden');
-                    if (profileCtrl) profileCtrl.requestCloseModal();
-                    if (setTargetMode) toggleSetTargetMode(false);
+                    return;
                 }
-            });
+                const profileModal = document.getElementById('profile-modal');
+                if (profileModal && !profileModal.classList.contains('hidden')) {
+                    if (profileCtrl) profileCtrl.requestCloseModal();
+                    return;
+                }
+                if (currentRoute === 'history' && historyState.selectedFlightId) {
+                    closeHistoryDetail({ restoreFocus: true });
+                    return;
+                }
+                if (currentRoute === 'alerts' && alertState.selectedAlertId) {
+                    closeAlertDetail({ restoreFocus: true });
+                    return;
+                }
+                if (setTargetMode) toggleSetTargetMode(false);
+            }, globalListenerOpts);
         }
 
-        global.addEventListener('hashchange', () => activateRoute(parseRouteFromHash()));
+        global.addEventListener('hashchange', () => activateRoute(parseRouteFromHash()), globalListenerOpts);
         global.addEventListener('beforeunload', () => {
+            if (medReqSearchTimer) {
+                clearTimeout(medReqSearchTimer);
+                medReqSearchTimer = null;
+            }
+            if (appEventsAbort) appEventsAbort.abort();
             cleanupDroneMarkerHandlers();
             if (typeof telemetry.unsubscribeCamera === 'function') telemetry.unsubscribeCamera();
+            if (typeof telemetry.stop === 'function') telemetry.stop();
             if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
-        });
+        }, globalListenerOpts);
         initMapOnce();
         bindAllHandlers();
         if (typeof telemetry.subscribeCameraFrames === 'function' && typeof Pages.handleIncomingCameraFrame === 'function') {

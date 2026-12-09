@@ -126,6 +126,7 @@ class MedicineRequest {
     required this.pinCode,
     this.landmark,
     required this.status,
+    this.deliveryId,
     required this.timeline,
     this.createdAt,
     this.updatedAt,
@@ -143,6 +144,7 @@ class MedicineRequest {
   final String pinCode;
   final String? landmark;
   final String status;
+  final String? deliveryId;
   final List<MedicineRequestTimelineEntry> timeline;
   final DateTime? createdAt;
   final DateTime? updatedAt;
@@ -168,6 +170,8 @@ class MedicineRequest {
 
   MedicineRequest copyWith({
     String? status,
+    String? deliveryId,
+    bool clearDeliveryId = false,
     List<MedicineRequestTimelineEntry>? timeline,
     DateTime? updatedAt,
   }) {
@@ -184,10 +188,30 @@ class MedicineRequest {
       pinCode: pinCode,
       landmark: landmark,
       status: status ?? this.status,
+      deliveryId: clearDeliveryId ? null : (deliveryId ?? this.deliveryId),
       timeline: timeline ?? this.timeline,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
+  }
+
+  static bool isIncomingFresher(
+    MedicineRequest previous,
+    MedicineRequest incoming,
+  ) {
+    final prevAt = previous.updatedAt;
+    final nextAt = incoming.updatedAt;
+    if (prevAt != null && nextAt != null) {
+      if (nextAt.isAfter(prevAt)) return true;
+      if (nextAt.isBefore(prevAt)) return false;
+      if (incoming.timeline.length > previous.timeline.length) return true;
+      if (incoming.status != previous.status) return true;
+      if (incoming.timeline.length < previous.timeline.length) return false;
+      return true;
+    }
+    if (incoming.timeline.length > previous.timeline.length) return true;
+    if (incoming.timeline.length < previous.timeline.length) return false;
+    return true;
   }
 
   factory MedicineRequest.fromJson(Map<String, dynamic> json) {
@@ -208,6 +232,12 @@ class MedicineRequest {
         ? rawQty.toInt()
         : int.tryParse('${rawQty ?? 1}') ?? 1;
 
+    final rawDeliveryId = json['deliveryId'];
+    final deliveryId =
+        rawDeliveryId is String && rawDeliveryId.trim().isNotEmpty
+        ? rawDeliveryId.trim()
+        : null;
+
     return MedicineRequest(
       requestId: (json['requestId'] as String?)?.trim() ?? '',
       medicineName: (json['medicineName'] as String?)?.trim() ?? '',
@@ -221,6 +251,7 @@ class MedicineRequest {
       pinCode: (json['pinCode'] as String?)?.trim() ?? '',
       landmark: (json['landmark'] as String?)?.trim(),
       status: (json['status'] as String?)?.trim() ?? 'pending_review',
+      deliveryId: deliveryId,
       timeline: timeline,
       createdAt: _parseDate(json['createdAt']),
       updatedAt: _parseDate(json['updatedAt']),

@@ -131,6 +131,7 @@ class DeliveryTimelineEntry {
 class Delivery {
   const Delivery({
     required this.deliveryId,
+    this.medicineRequestId,
     required this.status,
     required this.title,
     required this.payloadSummary,
@@ -145,6 +146,7 @@ class Delivery {
   });
 
   final String deliveryId;
+  final String? medicineRequestId;
   final String status;
   final String title;
   final String payloadSummary;
@@ -177,8 +179,15 @@ class Delivery {
               .toList()
         : <DeliveryTimelineEntry>[];
 
+    final rawMedReqId = json['medicineRequestId'];
+    final medicineRequestId =
+        rawMedReqId is String && rawMedReqId.trim().isNotEmpty
+        ? rawMedReqId.trim()
+        : null;
+
     return Delivery(
       deliveryId: (json['deliveryId'] ?? '').toString().trim(),
+      medicineRequestId: medicineRequestId,
       status: (json['status'] ?? 'assigned').toString().trim(),
       title: (json['title'] ?? 'Medical Delivery').toString().trim(),
       payloadSummary: (json['payloadSummary'] ?? '').toString().trim(),

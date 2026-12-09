@@ -20,11 +20,30 @@ function requireDatabase(dbManager) {
 }
 
 function notFoundHandler(req, res) {
+    const safeMethod = String(req.method || 'GET').replace(/[\r\n\t]/g, '').slice(0, 12);
+    const safePath = String(req.path || '/').replace(/[\r\n\t\x00-\x1f\x7f]/g, '').slice(0, 120);
     res.status(404).json({
         ok: false,
-        error: `Endpoint not found: ${req.method} ${req.originalUrl}`,
+        error: `Endpoint not found: ${safeMethod} ${safePath}`,
         code: 'NOT_FOUND'
     });
+}
+
+function summarizeValidationError(err) {
+    if (!err) return 'Invalid request payload.';
+    if (err.name === 'CastError') {
+        return 'Invalid identifier or query parameter format.';
+    }
+    if (err.errors && typeof err.errors === 'object') {
+        const parts = Object.values(err.errors)
+            .map((e) => (e && typeof e.message === 'string' ? log.redactSensitive(e.message) : ''))
+            .filter(Boolean)
+            .slice(0, 3);
+        if (parts.length > 0) {
+            return parts.join('; ').slice(0, 240);
+        }
+    }
+    return 'Request failed schema validation.';
 }
 
 function errorHandler(err, req, res, _next) {
@@ -35,6 +54,14 @@ function errorHandler(err, req, res, _next) {
             ok: false,
             error: 'Malformed JSON request body.',
             code: 'INVALID_JSON'
+        });
+    }
+
+    if (err && err.type === 'entity.too.large') {
+        return res.status(413).json({
+            ok: false,
+            error: 'Request payload exceeds maximum allowed size.',
+            code: 'PAYLOAD_TOO_LARGE'
         });
     }
 
@@ -49,7 +76,7 @@ function errorHandler(err, req, res, _next) {
     if (err && (err.name === 'ValidationError' || err.name === 'CastError')) {
         return res.status(400).json({
             ok: false,
-            error: log.redactSensitive(err.message),
+            error: summarizeValidationError(err),
             code: 'VALIDATION_ERROR'
         });
     }
@@ -77,18 +104,32 @@ function errorHandler(err, req, res, _next) {
         });
     }
 
-    const status = Number.isInteger(err && err.statusCode) ? err.statusCode : 500;
+    const status = Number.isInteger(err && err.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+        ? err.statusCode
+        : 500;
+    const safePath = String(req.path || '/').replace(/[\r\n\t\x00-\x1f\x7f]/g, '').slice(0, 120);
     log.error('Unhandled API error', {
         method: req.method,
-        path: req.originalUrl,
+        path: safePath,
         status,
         error: log.redactSensitive((err && err.message) || 'Internal error')
     });
 
+    const KNOWN_5XX_CODES = new Set([
+        'DB_UNAVAILABLE',
+        'OPERATOR_AUTH_UNCONFIGURED',
+        'FIREBASE_AUTH_UNAVAILABLE',
+        'SERVICE_UNAVAILABLE'
+    ]);
+    const rawCode = err && typeof err.code === 'string' ? err.code : '';
+    const responseCode = status >= 500
+        ? (KNOWN_5XX_CODES.has(rawCode) ? rawCode : 'INTERNAL_ERROR')
+        : (rawCode || 'BAD_REQUEST');
+
     return res.status(status).json({
         ok: false,
         error: status >= 500 ? 'Internal server error.' : log.redactSensitive(err.message),
-        code: (err && err.code) || 'INTERNAL_ERROR'
+        code: responseCode
     });
 }
 

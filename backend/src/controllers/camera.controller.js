@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createCameraController({ cameraService }) {
     function listCameras(_req, res) {
         const list = cameraService.getCameraList();
@@ -12,7 +14,14 @@ function createCameraController({ cameraService }) {
     }
 
     function getCameraStatus(req, res) {
-        const deviceId = String((req.params && req.params.deviceId) || '').trim();
+        const deviceId = normalizeIdParam(req.params && req.params.deviceId, 64);
+        if (!deviceId) {
+            return res.status(400).json({
+                ok: false,
+                code: 'VALIDATION_ERROR',
+                error: 'Invalid deviceId parameter.'
+            });
+        }
         const status = cameraService.getCameraStatus(deviceId);
         if (!status) {
             return res.status(404).json({

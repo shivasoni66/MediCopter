@@ -158,6 +158,7 @@ class _RequestMedicineScreenState extends ConsumerState<RequestMedicineScreen> {
   }
 
   Future<void> _handleSubmit() async {
+    if (ref.read(medicineRequestsProvider).isSubmitting) return;
     final isValid = _formKey.currentState?.validate() ?? false;
     if (!isValid) return;
 

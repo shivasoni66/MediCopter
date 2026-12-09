@@ -79,7 +79,7 @@
         const qBanner = document.getElementById('gps-quality-banner');
         if (qBanner) {
             if (q.qualityLevel === 'poor' || q.qualityLevel === 'moderate') {
-                qBanner.className = 'p-3.5 rounded-[8px] border text-[13px] bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] font-medium flex flex-wrap items-center justify-between gap-2';
+                qBanner.className = 'mc-body-text font-medium p-3.5 rounded-[8px] border bg-[#FFFBEB] border-[#FDE68A] text-[#D97706] flex flex-wrap items-center justify-between gap-2';
                 qBanner.textContent = `${trQual.warning || q.warning} (${pktLocalStr})`;
             } else {
                 qBanner.className = 'hidden';
@@ -92,7 +92,7 @@
         if (geoBanner) {
             const g = snap.geofence;
             if (g && g.configured && g.status === 'outside') {
-                geoBanner.className = 'p-3.5 rounded-[8px] border text-[13px] bg-[#FEF2F2] border-[#FECACA] text-[#DC2626] font-semibold flex flex-wrap items-center justify-between gap-2';
+                geoBanner.className = 'mc-body-text mc-status-text p-3.5 rounded-[8px] border bg-[#FEF2F2] border-[#FECACA] text-[#DC2626] flex flex-wrap items-center justify-between gap-2';
                 const advMsg = tr('gps.geofenceAdvisory', g.warningMessage, {
                     dist: g.distanceM,
                     home: g.homeName,
@@ -116,20 +116,20 @@
             fixEl.textContent = fixDisp;
             fixEl.className =
                 isLiveGps && q.qualityLevel === 'good'
-                    ? 'text-[22px] xl:text-[24px] font-semibold leading-tight text-[#16A34A] mt-2'
+                    ? 'mc-kpi-text text-[#16A34A] mt-2'
                     : snap.connectionState === 'disconnected'
-                        ? 'text-[22px] xl:text-[24px] font-semibold leading-tight text-[#DC2626] mt-2'
-                        : 'text-[22px] xl:text-[24px] font-semibold leading-tight text-[#D97706] mt-2';
+                        ? 'mc-kpi-text text-[#DC2626] mt-2'
+                        : 'mc-kpi-text text-[#D97706] mt-2';
 
             const qualEl = document.getElementById('gps-val-quality');
             if (qualEl) {
                 qualEl.textContent = trQual.label || tr('common.unavailable', 'Unavailable');
                 qualEl.className =
                     q.qualityLevel === 'good'
-                        ? 'text-[12px] font-medium text-[#16A34A] mt-2 leading-snug'
+                        ? 'mc-caption-label text-[#16A34A] mt-2'
                         : q.qualityLevel === 'poor' || q.qualityLevel === 'moderate'
-                            ? 'text-[12px] font-medium text-[#D97706] mt-2 leading-snug'
-                            : 'text-[12px] text-[#64748B] mt-2 leading-snug';
+                            ? 'mc-caption-label text-[#D97706] mt-2'
+                            : 'mc-supporting-text mt-2';
             }
 
             document.getElementById('gps-val-sats').textContent =

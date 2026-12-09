@@ -12,6 +12,7 @@ class PatientApiService {
     required AppConfig config,
     required this._authGateway,
     Dio? dio,
+    this.transientRetryDelay = const Duration(milliseconds: 400),
   }) : _dio =
            dio ??
            Dio(
@@ -29,15 +30,44 @@ class PatientApiService {
 
   final AuthGateway _authGateway;
   final Dio _dio;
+  final Duration transientRetryDelay;
+
+  static bool _isTransientRetryableError(DioException err) {
+    if (err.type == DioExceptionType.connectionError ||
+        err.type == DioExceptionType.connectionTimeout ||
+        err.type == DioExceptionType.receiveTimeout ||
+        err.type == DioExceptionType.sendTimeout) {
+      return true;
+    }
+    final status = err.response?.statusCode;
+    return status == 502 || status == 503 || status == 504;
+  }
 
   Future<Map<String, dynamic>> _sendAuthorizedJson(
     String path, {
     required Future<Response<dynamic>> Function(String token) perform,
+    bool allowTransientRetry = false,
+    bool isMedicineRequestCreate = false,
   }) async {
     Future<Response<dynamic>> execute({required bool forceRefresh}) async {
       String? token;
       try {
         token = await _authGateway.getIdToken(forceRefresh: forceRefresh);
+      } on AuthVerificationFailure catch (e) {
+        if (e.code == 'network-request-failed') {
+          throw const AppException(
+            code: 'NETWORK_UNAVAILABLE',
+            isTransientNetwork: true,
+            requiresSignOut: false,
+            message: 'Unable to verify your session without internet access. Check your connection and retry.',
+          );
+        }
+        throw const AppException(
+          code: 'PATIENT_AUTH_INVALID',
+          statusCode: 401,
+          requiresSignOut: true,
+          message: 'Your sign-in session expired; please sign in again.',
+        );
       } catch (_) {
         throw const AppException(
           code: 'PATIENT_AUTH_INVALID',
@@ -58,22 +88,42 @@ class PatientApiService {
       return perform(token);
     }
 
-    try {
-      final res = await execute(forceRefresh: false);
-      return _ensureJsonMap(res.data);
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 401) {
-        final serverCode = _extractErrorCode(e.response?.data);
-        if (serverCode == 'PATIENT_TOKEN_EXPIRED') {
-          try {
-            final retried = await execute(forceRefresh: true);
-            return _ensureJsonMap(retried.data);
-          } on DioException catch (retryErr) {
-            throw AppException.fromDioException(retryErr);
+    var tokenRefreshed = false;
+    var transientRetried = false;
+
+    while (true) {
+      try {
+        final res = await execute(forceRefresh: tokenRefreshed);
+        return _ensureJsonMap(res.data);
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 401 && !tokenRefreshed) {
+          final serverCode = _extractErrorCode(e.response?.data);
+          if (serverCode == 'PATIENT_TOKEN_EXPIRED') {
+            tokenRefreshed = true;
+            continue;
           }
         }
+        if (allowTransientRetry &&
+            !transientRetried &&
+            _isTransientRetryableError(e)) {
+          transientRetried = true;
+          if (transientRetryDelay > Duration.zero) {
+            await Future<void>.delayed(transientRetryDelay);
+          }
+          continue;
+        }
+        if (isMedicineRequestCreate &&
+            (e.type == DioExceptionType.connectionTimeout ||
+                e.type == DioExceptionType.sendTimeout ||
+                e.type == DioExceptionType.receiveTimeout)) {
+          throw const AppException(
+            code: 'NETWORK_TIMEOUT',
+            isTransientNetwork: true,
+            message: 'Request timed out waiting for server confirmation. Please check My Requests before submitting again so a duplicate request is not created.',
+          );
+        }
+        throw AppException.fromDioException(e);
       }
-      throw AppException.fromDioException(e);
     }
   }
 
@@ -83,6 +133,7 @@ class PatientApiService {
   }) {
     return _sendAuthorizedJson(
       path,
+      allowTransientRetry: true,
       perform: (token) => _dio.get<dynamic>(
         path,
         queryParameters: queryParameters,
@@ -96,9 +147,12 @@ class PatientApiService {
   Future<Map<String, dynamic>> _postAuthorizedJson(
     String path, {
     required Map<String, dynamic> data,
+    bool isMedicineRequestCreate = false,
   }) {
     return _sendAuthorizedJson(
       path,
+      allowTransientRetry: false,
+      isMedicineRequestCreate: isMedicineRequestCreate,
       perform: (token) => _dio.post<dynamic>(
         path,
         data: data,
@@ -178,6 +232,7 @@ class PatientApiService {
     final json = await _postAuthorizedJson(
       '/api/patient/medicine-requests',
       data: input.toJson(),
+      isMedicineRequestCreate: true,
     );
     final reqRaw = json['request'];
     if (reqRaw is! Map) {

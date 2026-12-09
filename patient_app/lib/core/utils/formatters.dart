@@ -39,6 +39,19 @@ String formatRelativeUpdate(DateTime? dt, {DateTime? now}) {
   return formatDateTime(dt);
 }
 
+String _formatUnknownStatusFallback(String raw) {
+  final cleaned = raw.trim();
+  if (cleaned.isEmpty) return 'Status Update';
+  return cleaned
+      .split(RegExp(r'[_\s\-]+'))
+      .where((p) => p.isNotEmpty)
+      .map(
+        (p) =>
+            '${p[0].toUpperCase()}${p.length > 1 ? p.substring(1).toLowerCase() : ''}',
+      )
+      .join(' ');
+}
+
 String deliveryStatusLabel(String status) {
   switch (status) {
     case 'assigned':
@@ -56,7 +69,7 @@ String deliveryStatusLabel(String status) {
     case 'cancelled':
       return 'Cancelled';
     default:
-      return status;
+      return _formatUnknownStatusFallback(status);
   }
 }
 
@@ -131,7 +144,7 @@ String medicineRequestStatusLabel(String status) {
     case 'fulfilled':
       return 'Fulfilled';
     default:
-      return status;
+      return _formatUnknownStatusFallback(status);
   }
 }
 

@@ -2,7 +2,10 @@
 
 const mongoose = require('mongoose');
 const Mission = require('../models/Mission');
+const Delivery = require('../models/Delivery');
+const { ACTIVE_DELIVERY_STATUSES } = require('../models/Delivery');
 const { formatTime } = require('../utils/telemetry-validator');
+const { normalizeIdParam } = require('../utils/request-validation');
 
 const VALID_PRIORITIES = new Set(['Critical', 'Urgent', 'Routine']);
 const VALID_STATUSES = new Set(['Saved Config', 'Pending', 'Active', 'Completed', 'Cancelled']);
@@ -110,7 +113,7 @@ function validateMissionPayload(body, isUpdate = false) {
 
 function createMissionController({ config, emitter }) {
     async function nextMissionId() {
-        const docs = await Mission.find({}, { missionId: 1 }).lean();
+        const docs = await Mission.find({}, { missionId: 1 }).sort({ createdAt: -1 }).limit(500).lean();
         let maxNum = docs.length;
         for (const doc of docs) {
             const m = typeof doc.missionId === 'string' ? doc.missionId.match(/^OP-(\d+)$/) : null;
@@ -141,7 +144,11 @@ function createMissionController({ config, emitter }) {
 
     async function getMissionById(req, res, next) {
         try {
-            const doc = await Mission.findOne(buildMissionFilter(req.params.id));
+            const missionParam = normalizeIdParam(req.params.id, 64);
+            if (!missionParam) {
+                return res.status(400).json({ ok: false, error: 'Invalid mission identifier.', code: 'VALIDATION_ERROR' });
+            }
+            const doc = await Mission.findOne(buildMissionFilter(missionParam));
             if (!doc) {
                 return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
             }
@@ -187,16 +194,36 @@ function createMissionController({ config, emitter }) {
 
     async function updateMission(req, res, next) {
         try {
+            const missionParam = normalizeIdParam(req.params.id, 64);
+            if (!missionParam) {
+                return res.status(400).json({ ok: false, error: 'Invalid mission identifier.', code: 'VALIDATION_ERROR' });
+            }
             const validation = validateMissionPayload(req.body, true);
             if (!validation.ok) {
                 return res.status(400).json({ ok: false, error: validation.error, code: 'VALIDATION_ERROR' });
             }
-            const existing = await Mission.findOne(buildMissionFilter(req.params.id));
+            const existing = await Mission.findOne(buildMissionFilter(missionParam));
             if (!existing) {
                 return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
             }
 
             const d = validation.data;
+            const willDisableMission = d.status === 'Cancelled' || d.status === 'Completed';
+            const willChangeDevice = d.deviceId !== undefined && d.deviceId !== existing.deviceId;
+            if (willDisableMission || willChangeDevice) {
+                const activeDelivery = await Delivery.findOne({
+                    missionId: existing.missionId,
+                    status: { $in: ACTIVE_DELIVERY_STATUSES }
+                }).lean();
+                if (activeDelivery) {
+                    return res.status(409).json({
+                        ok: false,
+                        code: 'ACTIVE_DELIVERY_LINKED',
+                        error: `Cannot ${willDisableMission ? `mark mission '${existing.missionId}' as ${d.status}` : 'change mission device'} while active delivery '${activeDelivery.deliveryId}' references it.`
+                    });
+                }
+            }
+
             if (d.deviceId !== undefined) existing.deviceId = d.deviceId;
             if (d.title !== undefined) existing.title = d.title;
             if (d.destinationName !== undefined) existing.destinationName = d.destinationName;
@@ -231,7 +258,26 @@ function createMissionController({ config, emitter }) {
 
     async function deleteMission(req, res, next) {
         try {
-            const deleted = await Mission.findOneAndDelete(buildMissionFilter(req.params.id));
+            const missionParam = normalizeIdParam(req.params.id, 64);
+            if (!missionParam) {
+                return res.status(400).json({ ok: false, error: 'Invalid mission identifier.', code: 'VALIDATION_ERROR' });
+            }
+            const target = await Mission.findOne(buildMissionFilter(missionParam)).lean();
+            if (!target) {
+                return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
+            }
+            const activeDelivery = await Delivery.findOne({
+                missionId: target.missionId,
+                status: { $in: ACTIVE_DELIVERY_STATUSES }
+            }).lean();
+            if (activeDelivery) {
+                return res.status(409).json({
+                    ok: false,
+                    code: 'ACTIVE_DELIVERY_LINKED',
+                    error: `Cannot delete mission '${target.missionId}' while active delivery '${activeDelivery.deliveryId}' references it.`
+                });
+            }
+            const deleted = await Mission.findOneAndDelete({ missionId: target.missionId });
             if (!deleted) {
                 return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
             }

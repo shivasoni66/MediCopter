@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createFlightController({ flightService }) {
     async function listFlights(req, res, next) {
         try {
@@ -17,7 +19,11 @@ function createFlightController({ flightService }) {
 
     async function getFlightById(req, res, next) {
         try {
-            const flight = await flightService.getFlightById(req.params.id);
+            const flightId = normalizeIdParam(req.params.id, 64);
+            if (!flightId) {
+                return res.status(400).json({ ok: false, error: 'Invalid flight identifier.', code: 'VALIDATION_ERROR' });
+            }
+            const flight = await flightService.getFlightById(flightId);
             if (!flight) {
                 return res.status(404).json({ ok: false, error: 'Flight record not found.', code: 'FLIGHT_NOT_FOUND' });
             }

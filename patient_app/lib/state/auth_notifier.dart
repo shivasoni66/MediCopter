@@ -87,6 +87,9 @@ class AuthNotifier extends Notifier<AuthState> {
   PatientAuthRepository get _repo => ref.read(patientAuthRepositoryProvider);
   bool get _isDemoMode => ref.read(isDemoModeProvider);
 
+  Future<bool>? _inFlightAuthorize;
+  bool _isSigningOut = false;
+
   @override
   AuthState build() {
     return AuthState(
@@ -98,7 +101,9 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> bootstrapSession() async {
     state = state.copyWith(
       status: AuthStatus.checking,
+      clearProfile: true,
       clearError: true,
+      clearOtpSession: true,
       firebaseAvailable: _repo.isFirebaseConfigured,
     );
 
@@ -135,6 +140,25 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<bool> authorizeExistingFirebaseSession({
+    bool isSplashBootstrap = false,
+  }) async {
+    final inFlight = _inFlightAuthorize;
+    if (inFlight != null) return inFlight;
+
+    final future = _executeAuthorizeExistingFirebaseSession(
+      isSplashBootstrap: isSplashBootstrap,
+    );
+    _inFlightAuthorize = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightAuthorize, future)) {
+        _inFlightAuthorize = null;
+      }
+    }
+  }
+
+  Future<bool> _executeAuthorizeExistingFirebaseSession({
     bool isSplashBootstrap = false,
   }) async {
     try {
@@ -322,10 +346,14 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> _clearSignedOutSession(AppException e) async {
-    await ref.read(deliveryProvider.notifier).resetSession();
-    ref.read(medicineRequestsProvider.notifier).resetSession();
-    ref.read(notificationsProvider.notifier).clear();
-    await _repo.signOut();
+    try {
+      await ref.read(deliveryProvider.notifier).resetSession();
+      ref.read(medicineRequestsProvider.notifier).resetSession();
+      ref.read(notificationsProvider.notifier).clear();
+      await _repo.signOut();
+    } catch (_) {
+      // Ensure local state always resets even if cleanup encounters a transient error
+    }
     final isDenied =
         e.code == 'PATIENT_NOT_ENROLLED' ||
         e.code == 'PATIENT_SUSPENDED' ||
@@ -342,14 +370,22 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> signOut() async {
-    await ref.read(deliveryProvider.notifier).resetSession();
-    ref.read(medicineRequestsProvider.notifier).resetSession();
-    ref.read(notificationsProvider.notifier).clear();
-    await _repo.signOut();
-    state = AuthState(
-      status: AuthStatus.unauthenticated,
-      firebaseAvailable: _repo.isFirebaseConfigured,
-    );
+    if (_isSigningOut) return;
+    _isSigningOut = true;
+    try {
+      await ref.read(deliveryProvider.notifier).resetSession();
+      ref.read(medicineRequestsProvider.notifier).resetSession();
+      ref.read(notificationsProvider.notifier).clear();
+      await _repo.signOut();
+    } catch (_) {
+      // Ensure local auth state clears cleanly
+    } finally {
+      _isSigningOut = false;
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        firebaseAvailable: _repo.isFirebaseConfigured,
+      );
+    }
   }
 }
 

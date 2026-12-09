@@ -12,6 +12,7 @@ const { createBackendApp } = require('../server');
 const Patient = require('../src/models/Patient');
 const Mission = require('../src/models/Mission');
 const Delivery = require('../src/models/Delivery');
+const MedicineRequest = require('../src/models/MedicineRequest');
 
 const TEST_DEVICE_TOKEN = 'test-dev-token-p2b-0123456789abcdef0123456789abcdef';
 const TEST_OPERATOR_TOKEN = 'test-op-token-p2b-fedcba9876543210fedcba9876543210';
@@ -198,7 +199,7 @@ function assertSanitizedPatientDelivery(d) {
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
             defaultDeviceId: TEST_DEVICE_ID,
-            allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02'],
+            allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02', 'MEDICOPTER-03'],
             allowedOrigins: [TEST_ORIGIN],
             staleThresholdMs: 600
         },
@@ -210,17 +211,19 @@ function assertSanitizedPatientDelivery(d) {
         const baseUrl = `http://127.0.0.1:${port}`;
         const wsDeviceUrl = `ws://127.0.0.1:${port}/device`;
 
-        await Promise.all([Patient.deleteMany({}), Mission.deleteMany({}), Delivery.deleteMany({})]);
+        await Promise.all([Patient.deleteMany({}), Mission.deleteMany({}), Delivery.deleteMany({}), MedicineRequest.deleteMany({})]);
 
         // Seed distinct enrolled patients (A active, B active, C suspended)
         await Patient.create([
             { patientId: 'PAT-A', firebaseUid: null, phoneE164: '+919811111111', displayName: 'Patient Alpha', languagePref: 'en', status: 'active' },
             { patientId: 'PAT-B', firebaseUid: null, phoneE164: '+919822222222', displayName: 'Patient Beta', languagePref: 'hi', status: 'active' },
+            { patientId: 'PAT-C', firebaseUid: null, phoneE164: '+919844444444', displayName: 'Patient Gamma', languagePref: 'en', status: 'active' },
             { patientId: 'PAT-SUSP', firebaseUid: null, phoneE164: '+919833333333', displayName: 'Patient Suspended', languagePref: 'en', status: 'suspended' }
         ]);
 
         fakeFirebaseAuth.tokens.set('tok-patient-a', { uid: 'fb-uid-a', phone_number: '+919811111111' });
         fakeFirebaseAuth.tokens.set('tok-patient-b', { uid: 'fb-uid-b', phone_number: '+919822222222' });
+        fakeFirebaseAuth.tokens.set('tok-patient-c', { uid: 'fb-uid-c', phone_number: '+919844444444' });
 
         // Sign in operator
         const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
@@ -627,7 +630,7 @@ function assertSanitizedPatientDelivery(d) {
                 operatorToken: TEST_OPERATOR_TOKEN,
                 operatorSessionSecret: TEST_OP_SESSION_SECRET,
                 defaultDeviceId: TEST_DEVICE_ID,
-                allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02'],
+                allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02', 'MEDICOPTER-03'],
                 allowedOrigins: [TEST_ORIGIN],
                 staleThresholdMs: 600
             },
@@ -679,6 +682,286 @@ function assertSanitizedPatientDelivery(d) {
             assert.strictEqual(afterCompleteDetail.delivery.tracking.available, false);
             assert.strictEqual(afterCompleteDetail.delivery.tracking.state, 'OFFLINE');
             console.log('[PASS] 6. Patient Socket.IO reconnect resubscription & persisted OFFLINE GPS across restart verified');
+
+            // 7. Linked MedicineRequest <-> Delivery Operations Integration (14 scenarios)
+            const opHeaders2 = { 'Content-Type': 'application/json', Authorization: `Bearer ${opLogin2.sessionToken}` };
+            const patAJsonHeaders = { 'Content-Type': 'application/json', ...patAHeaders };
+            const patBJsonHeaders = { 'Content-Type': 'application/json', ...patBHeaders };
+            const patCJsonHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer tok-patient-c' };
+
+            // Create saved missions specifically configured for MEDICOPTER-02 & MEDICOPTER-03
+            const misDev2Res = await fetch(`${restartedUrl}/api/missions`, {
+                method: 'POST',
+                headers: opHeaders2,
+                body: JSON.stringify({
+                    deviceId: 'MEDICOPTER-02',
+                    title: 'Drone 2 Cold-Chain Drop',
+                    destinationName: 'East Clinic Helipad',
+                    lat: 23.265,
+                    lng: 77.432,
+                    payloadName: 'Backup Vaccine Pack',
+                    priority: 'Urgent'
+                })
+            });
+            assert.strictEqual(misDev2Res.status, 201);
+            const misDev2 = (await misDev2Res.json()).mission;
+
+            const misDev3Res = await fetch(`${restartedUrl}/api/missions`, {
+                method: 'POST',
+                headers: opHeaders2,
+                body: JSON.stringify({
+                    deviceId: 'MEDICOPTER-03',
+                    title: 'Drone 3 Rollback Test Mission',
+                    destinationName: 'South Depot Helipad',
+                    lat: 23.245,
+                    lng: 77.412,
+                    payloadName: 'Emergency Vial Kit',
+                    priority: 'Urgent'
+                })
+            });
+            assert.strictEqual(misDev3Res.status, 201);
+            const misDev3 = (await misDev3Res.json()).mission;
+
+            const submitPatReq = async (headers, name) => {
+                const r = await fetch(`${restartedUrl}/api/patient/medicine-requests`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({
+                        medicineName: name,
+                        strength: '500 mg',
+                        medicineForm: 'tablet',
+                        quantity: 2,
+                        quantityUnit: 'strips',
+                        deliveryAddress: '45 Lake View Colony, Sector 3',
+                        locality: 'Arera Colony',
+                        pinCode: '462016'
+                    })
+                });
+                assert.strictEqual(r.status, 201);
+                return (await r.json()).request;
+            };
+
+            const reqPend = await submitPatReq(patAJsonHeaders, 'Amoxicillin Pending');
+            const reqUnder = await submitPatReq(patAJsonHeaders, 'Ibuprofen UnderReview');
+            const reqRej = await submitPatReq(patAJsonHeaders, 'Cefixime Rejected');
+            const reqApprA = await submitPatReq(patAJsonHeaders, 'Insulin Glargine ApprovedA');
+            const reqApprB = await submitPatReq(patBJsonHeaders, 'Atropine ApprovedB');
+            const reqRollback = await submitPatReq(patCJsonHeaders, 'Epinephrine Rollback');
+
+            // Legacy/unassigned request has deliveryId: null
+            assert.strictEqual(reqPend.deliveryId, null);
+
+            await fetch(`${restartedUrl}/api/medicine-requests/${reqUnder.requestId}/status`, {
+                method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'under_review' })
+            });
+            await fetch(`${restartedUrl}/api/medicine-requests/${reqRej.requestId}/status`, {
+                method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'rejected', note: 'Out of stock' })
+            });
+            for (const apprReq of [reqApprA, reqApprB, reqRollback]) {
+                const aRes = await fetch(`${restartedUrl}/api/medicine-requests/${apprReq.requestId}/status`, {
+                    method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'approved' })
+                });
+                assert.strictEqual(aRes.status, 200);
+            }
+
+            // Verify approving did not auto-create deliveries
+            assert.strictEqual((await Delivery.findOne({ medicineRequestId: reqApprA.requestId })), null);
+
+            // Scenario 4: non-approved request assignments rejected (409)
+            for (const badReqId of [reqPend.requestId, reqUnder.requestId, reqRej.requestId]) {
+                const badRes = await fetch(`${restartedUrl}/api/deliveries`, {
+                    method: 'POST',
+                    headers: opHeaders2,
+                    body: JSON.stringify({ medicineRequestId: badReqId, missionId: mis1.id })
+                });
+                assert.strictEqual(badRes.status, 409, `Non-approved request ${badReqId} must be rejected`);
+            }
+
+            // Scenario 5: mismatched patientId rejected (409)
+            const mismatchRes = await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST',
+                headers: opHeaders2,
+                body: JSON.stringify({ medicineRequestId: reqApprA.requestId, patientId: 'PAT-B', missionId: mis1.id })
+            });
+            assert.strictEqual(mismatchRes.status, 409);
+
+            // Scenario 6: unavailable mission (404 / 409) & mission/device mismatch (409)
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: 'OP-999' })
+            })).status, 404);
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: mis2.id })
+            })).status, 409);
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: mis1.id, deviceId: 'MEDICOPTER-02' })
+            })).status, 409);
+
+            // Scenario 7: unauthorized device fails (400)
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: mis1.id, deviceId: 'UNAUTHORIZED-DRONE' })
+            })).status, 400);
+
+            // Linked delivery cannot bypass 'assigned' initial status
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: mis1.id, status: 'dispatched' })
+            })).status, 400);
+
+            // Connect sockets for live verification (operator '/', PAT-A '/patient', PAT-B '/patient')
+            const { sock: dashSock2, events: dashEvents2 } = await connectSocket(restartedUrl, {
+                token: opLogin2.sessionToken,
+                origin: TEST_ORIGIN,
+                listenEvents: ['delivery:updated', 'medicine-request:updated']
+            });
+            const { sock: patASock2, events: patAEvents2 } = await connectSocket(`${restartedUrl}/patient`, {
+                token: 'tok-patient-a',
+                listenEvents: ['delivery:status', 'medicine-request:updated']
+            });
+            const { sock: patBSock2, events: patBEvents2 } = await connectSocket(`${restartedUrl}/patient`, {
+                token: 'tok-patient-b',
+                listenEvents: ['delivery:status', 'medicine-request:updated']
+            });
+
+            // Scenario 1, 2, 3: Valid assignment from approved request (patientId derived from request!)
+            const assignARes = await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST',
+                headers: opHeaders2,
+                body: JSON.stringify({
+                    medicineRequestId: reqApprA.requestId,
+                    missionId: mis1.id
+                })
+            });
+            assert.strictEqual(assignARes.status, 201);
+            const delA = (await assignARes.json()).delivery;
+            assert.strictEqual(delA.status, 'assigned');
+            assert.strictEqual(delA.patientId, 'PAT-A');
+            assert.strictEqual(delA.medicineRequestId, reqApprA.requestId);
+            assert.strictEqual(delA.deviceId, TEST_DEVICE_ID);
+
+            // Request stores current deliveryId & remains 'approved', Mission remains 'Saved Config'
+            const reqAAfterAssign = (await (await fetch(`${restartedUrl}/api/medicine-requests/${reqApprA.requestId}`, { headers: opHeaders2 })).json()).request;
+            assert.strictEqual(reqAAfterAssign.deliveryId, delA.deliveryId);
+            assert.strictEqual(reqAAfterAssign.status, 'approved');
+            const mis1AfterAssign = (await (await fetch(`${restartedUrl}/api/missions/${mis1.id}`, { headers: opHeaders2 })).json()).mission;
+            assert.strictEqual(mis1AfterAssign.status, 'Saved Config');
+
+            // Patient owns linked view & Patient B cannot see PAT-A's delivery (404 parity)
+            const patAReqView = (await (await fetch(`${restartedUrl}/api/patient/medicine-requests/${reqApprA.requestId}`, { headers: patAHeaders })).json()).request;
+            assert.strictEqual(patAReqView.deliveryId, delA.deliveryId);
+            const patACurView = (await (await fetch(`${restartedUrl}/api/patient/deliveries/current`, { headers: patAHeaders })).json()).delivery;
+            assert.strictEqual(patACurView.medicineRequestId, reqApprA.requestId);
+            assertSanitizedPatientDelivery(patACurView);
+            assert.strictEqual((await fetch(`${restartedUrl}/api/patient/deliveries/${delA.deliveryId}`, { headers: patBHeaders })).status, 404);
+
+            // Realtime operator + patient events fired, zero cross-patient leakage
+            await waitForEvent(dashEvents2, 'delivery:updated', (p) => p.delivery && p.delivery.deliveryId === delA.deliveryId);
+            await waitForEvent(patAEvents2, 'medicine-request:updated', (p) => p.request && p.request.requestId === reqApprA.requestId && p.request.deliveryId === delA.deliveryId);
+            assert.strictEqual(patBEvents2.filter((e) => e.payload && JSON.stringify(e.payload).includes(reqApprA.requestId)).length, 0);
+
+            // Active linked delivery blocks manual fulfillment / cancellation of the MedicineRequest (409)
+            assert.strictEqual((await fetch(`${restartedUrl}/api/medicine-requests/${reqApprA.requestId}/status`, {
+                method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'fulfilled' })
+            })).status, 409);
+            assert.strictEqual((await fetch(`${restartedUrl}/api/medicine-requests/${reqApprA.requestId}/status`, {
+                method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'cancelled' })
+            })).status, 409);
+
+            // Scenario 8: Duplicate active assignment prevented (sequential + concurrent Promise.all)
+            assert.strictEqual((await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprA.requestId, missionId: misDev2.id, deviceId: 'MEDICOPTER-02' })
+            })).status, 409);
+
+            const [raceB1, raceB2] = await Promise.all([
+                fetch(`${restartedUrl}/api/deliveries`, { method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprB.requestId, missionId: misDev2.id, deviceId: 'MEDICOPTER-02' }) }),
+                fetch(`${restartedUrl}/api/deliveries`, { method: 'POST', headers: opHeaders2, body: JSON.stringify({ medicineRequestId: reqApprB.requestId, missionId: misDev2.id, deviceId: 'MEDICOPTER-02' }) })
+            ]);
+            assert.deepStrictEqual([raceB1.status, raceB2.status].sort(), [201, 409]);
+            const delB1 = (await (raceB1.status === 201 ? raceB1 : raceB2).json()).delivery;
+            assert.strictEqual(delB1.medicineRequestId, reqApprB.requestId);
+
+            // Scenario 8b: Failure compensation rollback leaves ZERO dangling request deliveryId or orphan Delivery
+            const origDeliveryCreate = Delivery.create.bind(Delivery);
+            Delivery.create = async () => {
+                const err = new Error('Simulated Delivery write error');
+                throw err;
+            };
+            let rollbackResStatus = null;
+            try {
+                const rbRes = await fetch(`${restartedUrl}/api/deliveries`, {
+                    method: 'POST',
+                    headers: opHeaders2,
+                    body: JSON.stringify({ medicineRequestId: reqRollback.requestId, missionId: misDev3.id, deviceId: 'MEDICOPTER-03' })
+                });
+                rollbackResStatus = rbRes.status;
+            } finally {
+                Delivery.create = origDeliveryCreate;
+            }
+            assert.strictEqual(rollbackResStatus, 500);
+            const rbReqAfter = await MedicineRequest.findOne({ requestId: reqRollback.requestId }).lean();
+            assert.strictEqual(rbReqAfter.deliveryId, null, 'Failed assignment must roll back MedicineRequest.deliveryId');
+            assert.strictEqual((await Delivery.countDocuments({ medicineRequestId: reqRollback.requestId })), 0, 'Failed assignment must leave zero orphan Delivery');
+
+            // Scenarios 10, 11, 12, 14: Dispatch/arrived keeps request approved -> concurrent complete -> single fulfilled timeline; cancel -> clears link -> safe reassign
+            for (const step of ['approved', 'dispatched', 'in_transit', 'arrived']) {
+                const sRes = await fetch(`${restartedUrl}/api/deliveries/${delA.deliveryId}/status`, {
+                    method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: step })
+                });
+                assert.strictEqual(sRes.status, 200);
+            }
+            const reqABeforeComp = (await (await fetch(`${restartedUrl}/api/medicine-requests/${reqApprA.requestId}`, { headers: opHeaders2 })).json()).request;
+            assert.strictEqual(reqABeforeComp.status, 'approved', 'Dispatch/arrived must NOT mark medicine request fulfilled prematurely');
+
+            // Concurrent completion race -> one 200 and one 409, strictly ONE fulfilled timeline entry!
+            patAEvents2.length = 0;
+            const [compRace1, compRace2] = await Promise.all([
+                fetch(`${restartedUrl}/api/deliveries/${delA.deliveryId}/status`, { method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'completed' }) }),
+                fetch(`${restartedUrl}/api/deliveries/${delA.deliveryId}/status`, { method: 'PATCH', headers: opHeaders2, body: JSON.stringify({ status: 'completed' }) })
+            ]);
+            assert.deepStrictEqual([compRace1.status, compRace2.status].sort(), [200, 409]);
+
+            const reqAComp = (await (await fetch(`${restartedUrl}/api/medicine-requests/${reqApprA.requestId}`, { headers: opHeaders2 })).json()).request;
+            assert.strictEqual(reqAComp.status, 'fulfilled');
+            assert.strictEqual(reqAComp.deliveryId, delA.deliveryId, 'Completed delivery must retain historical request association');
+            assert.strictEqual(reqAComp.timeline.filter((e) => e.status === 'fulfilled').length, 1, 'Duplicate completion must not push duplicate timeline entries');
+            await waitForEvent(patAEvents2, 'medicine-request:updated', (p) => p.request && p.request.status === 'fulfilled');
+
+            // Cancellation keeps PAT-B request 'approved', clears deliveryId, preserves cancelled Delivery.medicineRequestId, blocks duplicate cancel, and allows reassignment
+            const [cancRace1, cancRace2] = await Promise.all([
+                fetch(`${restartedUrl}/api/deliveries/${delB1.deliveryId}/cancel`, { method: 'POST', headers: opHeaders2, body: JSON.stringify({ reason: 'Battery check required' }) }),
+                fetch(`${restartedUrl}/api/deliveries/${delB1.deliveryId}/cancel`, { method: 'POST', headers: opHeaders2, body: JSON.stringify({ reason: 'Duplicate cancel click' }) })
+            ]);
+            assert.deepStrictEqual([cancRace1.status, cancRace2.status].sort(), [200, 409]);
+
+            const reqBAfterCancel = (await (await fetch(`${restartedUrl}/api/medicine-requests/${reqApprB.requestId}`, { headers: opHeaders2 })).json()).request;
+            assert.strictEqual(reqBAfterCancel.status, 'approved');
+            assert.strictEqual(reqBAfterCancel.deliveryId, null);
+            assert.strictEqual(reqBAfterCancel.timeline.filter((e) => e.message && e.message.includes('cancelled')).length, 1);
+
+            const delB1Cancelled = (await (await fetch(`${restartedUrl}/api/deliveries/${delB1.deliveryId}`, { headers: opHeaders2 })).json()).delivery;
+            assert.strictEqual(delB1Cancelled.status, 'cancelled');
+            assert.strictEqual(delB1Cancelled.medicineRequestId, reqApprB.requestId, 'Cancelled delivery must keep historical medicineRequestId');
+
+            // Reassign cancelled request safely on now-free device
+            const delB2Res = await fetch(`${restartedUrl}/api/deliveries`, {
+                method: 'POST',
+                headers: opHeaders2,
+                body: JSON.stringify({ medicineRequestId: reqApprB.requestId, missionId: misDev2.id, deviceId: 'MEDICOPTER-02' })
+            });
+            assert.strictEqual(delB2Res.status, 201);
+            const delB2 = (await delB2Res.json()).delivery;
+            assert.notStrictEqual(delB2.deliveryId, delB1.deliveryId);
+            const reqBReassigned = (await (await fetch(`${restartedUrl}/api/medicine-requests/${reqApprB.requestId}`, { headers: opHeaders2 })).json()).request;
+            assert.strictEqual(reqBReassigned.deliveryId, delB2.deliveryId);
+
+            // Existing unlinked delivery DTOs still work cleanly with medicineRequestId: null
+            const histA2 = await (await fetch(`${restartedUrl}/api/patient/deliveries/history?page=1&limit=10`, { headers: patAHeaders })).json();
+            const unlinkedLegacy = histA2.deliveries.find((d) => d.deliveryId === del2.deliveryId);
+            assert.ok(unlinkedLegacy);
+            assert.strictEqual(unlinkedLegacy.medicineRequestId, null);
+
+            dashSock2.disconnect();
+            patASock2.disconnect();
+            patBSock2.disconnect();
+            console.log('[PASS] 7. Full Delivery Operations <-> Medicine Request linkage, concurrency, rollback, sync & isolation verified');
         } finally {
             await restartedApp.stop();
         }

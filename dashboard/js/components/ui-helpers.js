@@ -86,7 +86,7 @@
         const maxVal = Math.max(minVal + 1, ...cleanValues);
         const span = maxVal - minVal;
         const pts = cleanValues.map((v, i) => {
-            const x = 34 + (i / (cleanValues.length - 1)) * 242;
+            const x = 42 + (i / (cleanValues.length - 1)) * 234;
             const y = 78 - ((v - minVal) / span) * 62;
             return `${x.toFixed(1)},${y.toFixed(1)}`;
         });
@@ -96,7 +96,7 @@
         }
         if (fill) {
             fill.setAttribute('fill', fillColor);
-            fill.setAttribute('points', `34,82 ${pts.join(' ')} 276,82`);
+            fill.setAttribute('points', `42,82 ${pts.join(' ')} 276,82`);
         }
         if (maxLbl) maxLbl.textContent = `${maxVal.toFixed(1)}`;
         if (minLbl) minLbl.textContent = `${minVal.toFixed(1)}`;

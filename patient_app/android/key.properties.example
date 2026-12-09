@@ -1,0 +1,17 @@
+# Android Upload Keystore Configuration (TEMPLATE - DO NOT COMMIT REAL SECRETS)
+#
+# 1. Generate a local upload keystore ONCE using JDK keytool:
+#      keytool -genkeypair -v -keystore android/app/upload-keystore.jks ^
+#        -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+#
+# 2. Copy this file to android/key.properties (ignored by git) and fill in your values.
+#    You can also supply these via environment variables instead of key.properties:
+#      MEDICOPTER_UPLOAD_KEYSTORE_PATH
+#      MEDICOPTER_UPLOAD_KEY_ALIAS
+#      MEDICOPTER_UPLOAD_STORE_PASSWORD
+#      MEDICOPTER_UPLOAD_KEY_PASSWORD
+#
+storeFile=app/upload-keystore.jks
+keyAlias=upload
+storePassword=REPLACE_WITH_KEYSTORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD

@@ -485,6 +485,30 @@ const MIME = {
         })).json();
         assert.strictEqual(stReenter.camera.viewerCount, 1, 'Re-entering Live Video must have exactly 1 active subscription');
         assert.strictEqual(camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length, startCountBefore + 1, 'Re-entering Live Video must resume START_STREAM demand');
+
+        // Scenario 7: Refreshing (#/live-video) while camera is actively streaming recovers LIVE feed cleanly
+        camWs2.send(syntheticJpeg);
+        await delay(400);
+        assert.strictEqual(await cdp.eval(`document.getElementById('cam-live-text').textContent`), 'LIVE');
+        const startBeforeReload = camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length;
+        await cdp.send('Page.reload', { ignoreCache: true });
+        await delay(900);
+        await cdp.eval(`new Promise(r => { const t = setInterval(() => { const el = document.getElementById('page-live-video'); if (el && !el.classList.contains('hidden')) { clearInterval(t); r(); } }, 100); })`);
+        for (let i = 0; i < 40; i++) {
+            if (camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length >= startBeforeReload + 1) break;
+            await delay(100);
+        }
+        camWs2.send(syntheticJpeg);
+        await delay(500);
+        const liveAfterReload = await cdp.eval(`({
+            imgHidden: document.getElementById('cam-video-img').classList.contains('hidden'),
+            naturalWidth: document.getElementById('cam-video-img').naturalWidth,
+            pill: document.getElementById('cam-live-text').textContent
+        })`);
+        assert.strictEqual(liveAfterReload.imgHidden, false, 'Reloaded Live Video must render video image again');
+        assert.strictEqual(liveAfterReload.naturalWidth, 320, 'Reloaded Live Video must display fresh frame');
+        assert.strictEqual(liveAfterReload.pill, 'LIVE', 'Reloaded Live Video must return to LIVE state');
+        assert.ok(camCtrl2Msgs.filter((m) => m.type === 'START_STREAM').length >= startBeforeReload + 1, 'Reloaded Live Video must re-assert START_STREAM demand');
         camWs2.close();
         await delay(150);
 

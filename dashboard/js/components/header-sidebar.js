@@ -29,20 +29,22 @@
         const connBadge = document.getElementById('hdr-conn-badge');
         const connText = document.getElementById('hdr-conn-text');
         if (snap.connectionState === 'connected_valid') {
-            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] text-[12px] font-semibold whitespace-nowrap';
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#F0FDF4] border border-[#BBF7D0] text-[#16A34A] whitespace-nowrap';
             connText.textContent = tr('hdr.conn.live', 'Live telemetry received');
         } else if (snap.connectionState === 'stale') {
-            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[12px] font-semibold whitespace-nowrap';
-            connText.textContent = tr('hdr.conn.waiting', 'Waiting for hardware data');
-        } else if (
-            snap.connectionState === 'connecting' ||
-            snap.connectionState === 'ws_connected_no_telemetry' ||
-            snap.connectionState === 'reconnecting'
-        ) {
-            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] text-[12px] font-semibold whitespace-nowrap';
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] whitespace-nowrap';
+            connText.textContent = tr('hdr.conn.stale', 'Telemetry stale');
+        } else if (snap.connectionState === 'reconnecting') {
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] whitespace-nowrap';
+            connText.textContent = tr('hdr.conn.reconnecting', 'Reconnecting to backend...');
+        } else if (snap.connectionState === 'connecting') {
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] whitespace-nowrap';
+            connText.textContent = tr('hdr.conn.connecting', 'Connecting to backend...');
+        } else if (snap.connectionState === 'ws_connected_no_telemetry') {
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FFFBEB] border border-[#FDE68A] text-[#D97706] whitespace-nowrap';
             connText.textContent = tr('hdr.conn.waiting', 'Waiting for hardware data');
         } else {
-            connBadge.className = 'inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-[12px] font-semibold whitespace-nowrap';
+            connBadge.className = 'mc-btn-compact inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] whitespace-nowrap';
             connText.textContent = tr('hdr.conn.disconnected', 'Device disconnected');
         }
 
@@ -52,9 +54,11 @@
             const fixDisp = i18n ? i18n.translateStatus(snap.gpsFix || 'GPS') : (snap.gpsFix || 'GPS');
             gpsEl.textContent = snap.isLiveGps && typeof snap.satellites === 'number'
                 ? tr('hdr.gps.fixSats', '{{fix}} ({{sats}} sats)', { fix: fixDisp, sats: snap.satellites })
-                : typeof snap.satellites === 'number' && snap.gpsFix && snap.gpsFix !== 'No Fix' && snap.gpsFix !== 'Stale'
-                    ? tr('hdr.gps.fixSats', '{{fix}} ({{sats}} sats)', { fix: fixDisp, sats: snap.satellites })
-                    : tr('hdr.gps.unavailable', 'GPS signal unavailable');
+                : snap.gpsFix === 'Stale' || snap.isGpsStale
+                    ? tr('hdr.gps.stale', 'GPS telemetry stale')
+                    : typeof snap.satellites === 'number' && snap.gpsFix && snap.gpsFix !== 'No Fix'
+                        ? tr('hdr.gps.fixSats', '{{fix}} ({{sats}} sats)', { fix: fixDisp, sats: snap.satellites })
+                        : tr('hdr.gps.unavailable', 'GPS signal unavailable');
         }
 
         const badge = document.getElementById('alerts-badge');
@@ -89,12 +93,12 @@
         if (opAuthBadge) {
             const signedIn = Boolean(snap && snap.operatorAuthenticated);
             if (signedIn) {
-                opAuthBadge.className = 'inline-flex items-center gap-1.5 h-8 px-3 bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#16A34A] border border-[#BBF7D0] rounded-[8px] text-[12px] font-semibold transition-colors whitespace-nowrap';
+                opAuthBadge.className = 'mc-btn-compact inline-flex items-center gap-1.5 h-8 px-3 bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#16A34A] border border-[#BBF7D0] rounded-[8px] transition-colors whitespace-nowrap';
                 opAuthBadge.title = tr('hdr.opAuth.signedInTitle', 'Operator session active — click to open Settings');
                 if (opAuthIcon) opAuthIcon.textContent = 'verified_user';
                 if (opAuthText) opAuthText.textContent = tr('hdr.opAuth.signedIn', 'Operator Signed In');
             } else {
-                opAuthBadge.className = 'inline-flex items-center gap-1.5 h-8 px-3 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A] rounded-[8px] text-[12px] font-semibold transition-colors whitespace-nowrap';
+                opAuthBadge.className = 'mc-btn-compact inline-flex items-center gap-1.5 h-8 px-3 bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#D97706] border border-[#FDE68A] rounded-[8px] transition-colors whitespace-nowrap';
                 opAuthBadge.title = tr('hdr.opAuth.signInTitle', 'Open Settings to sign in as operator');
                 if (opAuthIcon) opAuthIcon.textContent = 'lock';
                 if (opAuthText) opAuthText.textContent = tr('hdr.opAuth.signIn', 'Operator Sign In');

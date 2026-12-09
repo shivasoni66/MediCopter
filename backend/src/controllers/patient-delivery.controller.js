@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createPatientDeliveryController({ deliveryService }) {
     async function getCurrentDelivery(req, res, next) {
         try {
@@ -53,7 +55,11 @@ function createPatientDeliveryController({ deliveryService }) {
 
     async function getDeliveryById(req, res, next) {
         try {
-            const delivery = await deliveryService.getPatientDeliveryById(req.patient.patientId, req.params.deliveryId);
+            const deliveryId = normalizeIdParam(req.params.deliveryId, 64);
+            if (!deliveryId) {
+                return res.status(400).json({ ok: false, code: 'VALIDATION_ERROR', error: 'Invalid delivery identifier.' });
+            }
+            const delivery = await deliveryService.getPatientDeliveryById(req.patient.patientId, deliveryId);
             if (!delivery) {
                 return res.status(404).json({
                     ok: false,

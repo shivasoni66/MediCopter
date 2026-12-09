@@ -618,9 +618,20 @@
 
             this.listeners = new Set();
             this.staleTimer = null;
+            this.refreshTimer = null;
             this.socket = null;
             this.connectTimeout = null;
             this.ws = null; // compatibility handle representing active transport state
+            this._stopped = true;
+            this._restPollInFlight = false;
+            this._restPollCount = 0;
+            this._lastRestPollAt = 0;
+            this._liveTelemetrySeq = 0;
+            this._socketEpoch = 0;
+            this._hasConnectedOnce = false;
+            this._lastServerMeta = null;
+            this._markAllAlertsInFlight = false;
+            this._markReadInFlightIds = new Set();
 
             this.backendConnected = false;
             this.socketStatusLabel = 'DISCONNECTED';
@@ -629,6 +640,9 @@
             this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
             this.medicineRequestPendingCount = 0;
             this.medicineRequestVersion = 0;
+            this.deliveryVersion = 0;
+            this.availableDevices = [];
+            this.allowedDeviceIds = [];
             this.cameraConfigured = false;
             this.cameras = [];
             this.selectedCameraId = this.settings.droneId || 'MEDICOPTER-01';
@@ -790,6 +804,8 @@
                 waypoints: activeMission ? (Array.isArray(activeMission.waypoints) && activeMission.waypoints.length ? activeMission.waypoints : this._buildMissionWaypoints(home, target)) : [],
                 stageTimestamps: {},
                 stageTimestampsMs: {},
+                stageCompletedTimestamps: {},
+                stageCompletedTimestampsMs: {},
                 activeAlertKeys: {},
                 prevHwArmed: null,
                 prevHwMode: null,
@@ -968,29 +984,157 @@
         }
 
         async markAlertRead(id) {
-            const a = this.state.alerts.find((item) => String(item.id) === String(id));
-            if (a) {
-                a.read = true;
-                this._emit();
+            const cleanId = String(id || '').trim();
+            if (!cleanId) {
+                return { ok: false, error: 'Invalid alert ID.' };
             }
-            if (!String(id).startsWith('LOCAL-')) {
-                const res = await this._apiRequest(`/api/alerts/${encodeURIComponent(id)}/read`, {
-                    method: 'PATCH'
-                });
-                if (res.ok && res.data && res.data.alert) {
-                    this._upsertRemoteAlert(res.data.alert);
+            if (this._markReadInFlightIds.has(cleanId) || this._markAllAlertsInFlight) {
+                return { ok: false, inFlight: true, error: 'Alert update already in progress.' };
+            }
+
+            const existing = this.state.alerts.find((item) => String(item.id) === cleanId);
+            if (cleanId.startsWith('LOCAL-')) {
+                if (existing && !existing.read) {
+                    existing.read = true;
+                    existing.readAt = new Date().toISOString();
                     this._emit();
                 }
+                return { ok: true, alert: existing ? { ...existing } : null, local: true };
+            }
+
+            if (!this._getResolvedApiUrl()) {
+                return { ok: false, error: 'Backend API URL is not configured.', code: 'API_UNCONFIGURED' };
+            }
+
+            this._markReadInFlightIds.add(cleanId);
+            this._emit();
+            try {
+                const res = await this._apiRequest(`/api/alerts/${encodeURIComponent(cleanId)}/read`, {
+                    method: 'PATCH'
+                });
+                if (!res.ok) {
+                    return {
+                        ok: false,
+                        status: res.status,
+                        code: res.code,
+                        error: res.error || 'Failed to mark alert as read.'
+                    };
+                }
+                const updated = res.data && res.data.alert
+                    ? res.data.alert
+                    : (existing ? { ...existing, read: true, readAt: new Date().toISOString() } : null);
+                if (updated) {
+                    this._upsertRemoteAlert(updated);
+                }
+                return { ok: true, alert: updated };
+            } finally {
+                this._markReadInFlightIds.delete(cleanId);
+                this._emit();
             }
         }
 
-        markAllAlertsRead() {
-            const unreadRemote = this.state.alerts.filter((a) => !a.read && !String(a.id).startsWith('LOCAL-'));
-            this.state.alerts.forEach((a) => { a.read = true; });
+        async markAllAlertsRead() {
+            if (this._markAllAlertsInFlight) {
+                return {
+                    ok: false,
+                    inFlight: true,
+                    updatedCount: 0,
+                    failedCount: 0,
+                    total: 0,
+                    partialFailure: false,
+                    error: 'Mark all alerts read is already in progress.'
+                };
+            }
+
+            const unreadTargets = this.state.alerts.filter((a) => a && !a.read && !a.resolved);
+            if (!unreadTargets.length) {
+                return {
+                    ok: true,
+                    updatedCount: 0,
+                    failedCount: 0,
+                    total: 0,
+                    partialFailure: false,
+                    failures: []
+                };
+            }
+
+            const remoteTargets = unreadTargets.filter((a) => !String(a.id).startsWith('LOCAL-'));
+            const localTargets = unreadTargets.filter((a) => String(a.id).startsWith('LOCAL-'));
+
+            if (remoteTargets.length > 0 && !this._getResolvedApiUrl()) {
+                return {
+                    ok: false,
+                    updatedCount: 0,
+                    failedCount: remoteTargets.length,
+                    total: unreadTargets.length,
+                    partialFailure: false,
+                    failures: remoteTargets.map((a) => ({ id: a.id, error: 'Backend API URL is not configured.' })),
+                    error: 'Backend API URL is not configured.'
+                };
+            }
+
+            this._markAllAlertsInFlight = true;
             this._emit();
-            unreadRemote.forEach((a) => {
-                this._apiRequest(`/api/alerts/${encodeURIComponent(a.id)}/read`, { method: 'PATCH' }).catch(() => { });
-            });
+
+            const succeededIds = [];
+            const failedItems = [];
+            const batchSize = 5;
+
+            try {
+                for (let i = 0; i < remoteTargets.length; i += batchSize) {
+                    const batch = remoteTargets.slice(i, i + batchSize);
+                    const results = await Promise.all(
+                        batch.map(async (alertItem) => {
+                            const res = await this._apiRequest(`/api/alerts/${encodeURIComponent(alertItem.id)}/read`, {
+                                method: 'PATCH'
+                            });
+                            return { alertItem, res };
+                        })
+                    );
+                    for (const { alertItem, res } of results) {
+                        if (res && res.ok) {
+                            const confirmed = res.data && res.data.alert
+                                ? res.data.alert
+                                : { ...alertItem, read: true, readAt: new Date().toISOString() };
+                            this._upsertRemoteAlert(confirmed);
+                            succeededIds.push(alertItem.id);
+                        } else {
+                            failedItems.push({
+                                id: alertItem.id,
+                                status: res ? res.status : undefined,
+                                code: res ? res.code : undefined,
+                                error: (res && res.error) || 'Failed to update alert on server.'
+                            });
+                        }
+                    }
+                }
+
+                let localUpdatedCount = 0;
+                if (failedItems.length === 0) {
+                    const nowIso = new Date().toISOString();
+                    localTargets.forEach((a) => {
+                        a.read = true;
+                        a.readAt = a.readAt || nowIso;
+                        localUpdatedCount += 1;
+                    });
+                }
+
+                const updatedCount = succeededIds.length + localUpdatedCount;
+                const failedCount = failedItems.length;
+                const partialFailure = updatedCount > 0 && failedCount > 0;
+                return {
+                    ok: failedCount === 0,
+                    partialFailure,
+                    total: unreadTargets.length,
+                    updatedCount,
+                    failedCount,
+                    failures: failedItems,
+                    error: failedCount > 0 ? failedItems[0].error : null
+                };
+            } finally {
+                this._markAllAlertsInFlight = false;
+                this._emit();
+            }
         }
 
         clearLogs() {
@@ -1046,7 +1190,7 @@
             const s = this.state;
             const home = this.getHomeCoords();
             const radiusM = this.settings.geofenceRadiusM;
-            const isStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
+            const isStale = this.connectionState === 'stale' || (this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS);
             const isGpsStale = this.lastGpsAt !== null && nowMs - this.lastGpsAt > SUBSYSTEM_STALE_MS;
             const isLiveGps = Boolean(
                 this.deviceWsOpen &&
@@ -1083,6 +1227,7 @@
             const prevApi = this._getResolvedApiUrl();
             const prevDroneId = this.settings.droneId;
             const prevCells = this.settings.batteryCellCount;
+            const prevRefreshMs = this.settings.refreshMs;
 
             const nextInput = { ...this.settings, ...(partial || {}) };
             if (partial && Object.prototype.hasOwnProperty.call(partial, 'socketUrl') && !Object.prototype.hasOwnProperty.call(partial, 'wsEndpoint')) {
@@ -1105,6 +1250,9 @@
             if (nextSocket !== prevSocket || nextApi !== prevApi || this.settings.droneId !== prevDroneId) {
                 this.reconnect(nextSocket);
             } else {
+                if (this.settings.refreshMs !== prevRefreshMs && !this._stopped) {
+                    this._startRefreshLoop();
+                }
                 this._emit();
             }
         }
@@ -1113,6 +1261,7 @@
             const prevSocket = this._getResolvedSocketUrl();
             const prevApi = this._getResolvedApiUrl();
             const prevDroneId = this.settings.droneId;
+            const prevRefreshMs = this.settings.refreshMs;
             this.settings = sanitizeSettings(DEFAULT_SETTINGS);
             safeStorageSet(SETTINGS_KEY, this.settings);
             this._refreshRouteWaypoints();
@@ -1122,6 +1271,9 @@
             if (nextSocket !== prevSocket || nextApi !== prevApi || prevDroneId !== this.settings.droneId) {
                 this.reconnect(nextSocket);
             } else {
+                if (this.settings.refreshMs !== prevRefreshMs && !this._stopped) {
+                    this._startRefreshLoop();
+                }
                 this._emit();
             }
         }
@@ -1225,6 +1377,7 @@
                 this.operatorAuthenticated = true;
                 this.operatorAuthRequired = false;
                 this.medicineRequestVersion += 1;
+                this.deliveryVersion += 1;
                 safeSessionSet(OPERATOR_SESSION_KEY, {
                     token: data.sessionToken,
                     expiresAt: data.expiresAt || null
@@ -1250,6 +1403,9 @@
             this.cameras = [];
             this.cameraError = null;
             this._lastCameraFrameMeta = null;
+            this.availableDevices = [];
+            this.allowedDeviceIds = [];
+            this.deliveryVersion += 1;
             this._operatorToken = '';
             this.operatorSessionExpiresAt = null;
             this.operatorAuthenticated = false;
@@ -1319,15 +1475,17 @@
             return { ok: true, data };
         }
 
-        async _hydrateFromBackendRest() {
+        async _hydrateFromBackendRest(opts = {}) {
             const apiUrl = this._getResolvedApiUrl();
             if (!apiUrl || !this._fetch) return;
             const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
+            const startLiveSeq = this._liveTelemetrySeq;
 
-            const [authRes, healthRes, devRes, latestRes, histRes, misRes, fltRes, altRes, reqSummaryRes] = await Promise.allSettled([
+            const [authRes, healthRes, devRes, devsListRes, latestRes, histRes, misRes, fltRes, altRes, reqSummaryRes] = await Promise.allSettled([
                 this._apiRequest('/api/auth/status'),
                 this._apiRequest('/api/health'),
                 this._apiRequest(`/api/devices/${droneId}/status`),
+                this._getOperatorAuthToken() ? this._apiRequest('/api/devices') : Promise.resolve({ ok: false }),
                 this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
                 this._apiRequest(`/api/telemetry/history?deviceId=${droneId}&limit=40`),
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
@@ -1343,14 +1501,19 @@
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
                 this.databaseStatus = healthRes.value.data.database;
             }
-            if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data.device) {
-                this._applyDeviceStatus(devRes.value.data.device, false);
-            }
-            if (latestRes.status === 'fulfilled' && latestRes.value.ok && latestRes.value.data.telemetry) {
-                const t = latestRes.value.data.telemetry;
-                if (t.lastPacketAt !== null || this.deviceWsOpen) {
-                    this.applyBackendSnapshot(t, false);
+            if (this._liveTelemetrySeq === startLiveSeq) {
+                if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data.device) {
+                    this._applyDeviceStatus(devRes.value.data.device, false);
                 }
+                if (latestRes.status === 'fulfilled' && latestRes.value.ok && latestRes.value.data.telemetry) {
+                    const t = latestRes.value.data.telemetry;
+                    if (t.lastPacketAt !== null || this.deviceWsOpen) {
+                        this.applyBackendSnapshot(t, false);
+                    }
+                }
+            }
+            if (devsListRes && devsListRes.status === 'fulfilled' && devsListRes.value.ok && devsListRes.value.data) {
+                this._applyDevicesListPayload(devsListRes.value.data);
             }
             if (histRes.status === 'fulfilled' && histRes.value.ok && Array.isArray(histRes.value.data.samples)) {
                 const ordered = [...histRes.value.data.samples].reverse();
@@ -1392,7 +1555,37 @@
             if (reqSummaryRes && reqSummaryRes.status === 'fulfilled' && reqSummaryRes.value.ok && reqSummaryRes.value.data.summary) {
                 this.medicineRequestPendingCount = Number(reqSummaryRes.value.data.summary.pending_review || 0);
             }
+            if (opts && opts.fromReconnect) {
+                this.medicineRequestVersion += 1;
+                this.deliveryVersion += 1;
+            }
             this._emit();
+        }
+
+        async fetchAlerts({ deviceId } = {}) {
+            if (!this._getResolvedApiUrl()) {
+                return { ok: false, error: 'Backend API URL is not configured.', code: 'API_UNCONFIGURED' };
+            }
+            const targetId = encodeURIComponent(deviceId || this.settings.droneId || 'MEDICOPTER-01');
+            const res = await this._apiRequest(`/api/alerts?deviceId=${targetId}`);
+            if (res.ok && res.data && Array.isArray(res.data.alerts)) {
+                const localAlerts = this.state.alerts.filter((a) => String(a.id).startsWith('LOCAL-') && !a.resolved);
+                const merged = [...res.data.alerts];
+                localAlerts.forEach((la) => {
+                    if (!merged.some((m) => String(m.id) === String(la.id))) {
+                        merged.unshift(la);
+                    }
+                });
+                this.state.alerts = merged;
+                this.state.activeAlertKeys = {};
+                this.state.alerts.forEach((a) => {
+                    if (a && !a.resolved && a.condKey) {
+                        this.state.activeAlertKeys[a.condKey] = a.id;
+                    }
+                });
+                this._emit();
+            }
+            return res;
         }
 
         subscribeCameraFrames(listener) {
@@ -1765,6 +1958,126 @@
             return res;
         }
 
+        _applyDevicesListPayload(data) {
+            if (!data || typeof data !== 'object') return;
+            if (Array.isArray(data.devices)) {
+                this.availableDevices = data.devices.map((d) => ({ ...d }));
+            }
+            if (Array.isArray(data.allowedDeviceIds) && data.allowedDeviceIds.length) {
+                this.allowedDeviceIds = data.allowedDeviceIds
+                    .map((id) => String(id || '').trim())
+                    .filter(Boolean);
+            } else if (Array.isArray(data.devices) && data.devices.length) {
+                this.allowedDeviceIds = data.devices
+                    .map((d) => String((d && d.deviceId) || '').trim())
+                    .filter(Boolean);
+            }
+        }
+
+        async fetchDevices() {
+            const res = await this._apiRequest('/api/devices');
+            if (res.ok && res.data) {
+                this._applyDevicesListPayload(res.data);
+                this._emit();
+            }
+            return res;
+        }
+
+        async fetchMissions({ deviceId } = {}) {
+            const params = new URLSearchParams();
+            if (deviceId && String(deviceId).trim()) params.set('deviceId', String(deviceId).trim());
+            const q = params.toString();
+            return this._apiRequest(q ? `/api/missions?${q}` : '/api/missions');
+        }
+
+        async fetchDeliveries({ status, deviceId, patientId, medicineRequestId, limit = 100 } = {}) {
+            const params = new URLSearchParams();
+            params.set('limit', String(limit));
+            if (status && status !== 'all') params.set('status', String(status));
+            if (deviceId && String(deviceId).trim()) params.set('deviceId', String(deviceId).trim());
+            if (patientId && String(patientId).trim()) params.set('patientId', String(patientId).trim());
+            if (medicineRequestId && String(medicineRequestId).trim()) params.set('medicineRequestId', String(medicineRequestId).trim());
+            const res = await this._apiRequest(`/api/deliveries?${params.toString()}`);
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this._emit();
+            }
+            return res;
+        }
+
+        async fetchDeliveryById(deliveryId) {
+            const cleanId = encodeURIComponent(String(deliveryId || '').trim());
+            return this._apiRequest(`/api/deliveries/${cleanId}`);
+        }
+
+        async createDeliveryAssignment({ medicineRequestId, missionId, deviceId, patientId } = {}) {
+            const body = {
+                missionId: String(missionId || '').trim()
+            };
+            if (medicineRequestId !== undefined && medicineRequestId !== null && String(medicineRequestId).trim()) {
+                body.medicineRequestId = String(medicineRequestId).trim();
+            }
+            if (deviceId && String(deviceId).trim()) {
+                body.deviceId = String(deviceId).trim();
+            }
+            if (patientId && String(patientId).trim()) {
+                body.patientId = String(patientId).trim();
+            }
+            const res = await this._apiRequest('/api/deliveries', {
+                method: 'POST',
+                body: JSON.stringify(body)
+            });
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this.deliveryVersion += 1;
+                this.medicineRequestVersion += 1;
+                this._emit();
+            }
+            return res;
+        }
+
+        async updateDeliveryStatus(deliveryId, { status, note, reason } = {}) {
+            const cleanId = encodeURIComponent(String(deliveryId || '').trim());
+            const body = { status };
+            if (typeof note === 'string' && note.trim()) body.note = note.trim();
+            if (typeof reason === 'string' && reason.trim()) body.reason = reason.trim();
+            const res = await this._apiRequest(`/api/deliveries/${cleanId}/status`, {
+                method: 'PATCH',
+                body: JSON.stringify(body)
+            });
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this.deliveryVersion += 1;
+                if (status === 'completed' || status === 'cancelled') {
+                    this.medicineRequestVersion += 1;
+                }
+                this._emit();
+            }
+            return res;
+        }
+
+        async cancelDelivery(deliveryId, { reason, note } = {}) {
+            const cleanId = encodeURIComponent(String(deliveryId || '').trim());
+            const body = {};
+            if (typeof reason === 'string' && reason.trim()) body.reason = reason.trim();
+            if (typeof note === 'string' && note.trim()) body.note = note.trim();
+            const res = await this._apiRequest(`/api/deliveries/${cleanId}/cancel`, {
+                method: 'POST',
+                body: JSON.stringify(body)
+            });
+            if (res.ok) {
+                this.operatorAuthRequired = false;
+                if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
+                this.deliveryVersion += 1;
+                this.medicineRequestVersion += 1;
+                this._emit();
+            }
+            return res;
+        }
+
         _upsertMission(mission) {
             if (!mission || !mission.id) return;
             const idx = this.missions.findIndex((m) => m.id === mission.id);
@@ -1825,18 +2138,17 @@
 
         // Lifecycle & Socket.IO Backend Connection
         start() {
-            this._startStaleMonitor();
+            this._stopped = false;
+            this._startRefreshLoop();
             this._startBackendConnection();
             this._emit();
         }
 
         stop() {
+            this._stopped = true;
             this._clearOperatorSessionTimer();
             this._stopBackendConnection();
-            if (this.staleTimer) {
-                clearInterval(this.staleTimer);
-                this.staleTimer = null;
-            }
+            this._stopRefreshLoop();
         }
 
         reconnect(endpointUrl) {
@@ -1847,12 +2159,15 @@
                 safeStorageSet(SETTINGS_KEY, this.settings);
             }
             this._stopBackendConnection();
+            this._stopRefreshLoop();
             this.backendConnected = false;
             this.socketStatusLabel = 'DISCONNECTED';
             this.deviceWsOpen = false;
             this.connectionError = null;
             this.commandAck = null;
             this.telemetryValid = false;
+            this._lastServerMeta = null;
+            this._hasConnectedOnce = false;
             this.lastPacketAt = null;
             this.lastHeartbeatAt = null;
             this.lastGpsAt = null;
@@ -1875,7 +2190,19 @@
             this.start();
         }
 
+        _stopRefreshLoop() {
+            if (this.refreshTimer) {
+                clearInterval(this.refreshTimer);
+                this.refreshTimer = null;
+            }
+            if (this.staleTimer && this.staleTimer !== this.refreshTimer) {
+                clearInterval(this.staleTimer);
+            }
+            this.staleTimer = null;
+        }
+
         _stopBackendConnection() {
+            this._socketEpoch += 1;
             if (this._pendingIoScript && this._pendingIoLoadHandler) {
                 try {
                     this._pendingIoScript.removeEventListener('load', this._pendingIoLoadHandler);
@@ -1889,6 +2216,10 @@
             }
             if (this.socket) {
                 try {
+                    if (this.socket.io) {
+                        if (typeof this.socket.io.removeAllListeners === 'function') this.socket.io.removeAllListeners();
+                        else if (typeof this.socket.io.off === 'function') this.socket.io.off();
+                    }
                     if (typeof this.socket.removeAllListeners === 'function') this.socket.removeAllListeners();
                     else if (typeof this.socket.off === 'function') this.socket.off();
                     if (typeof this.socket.disconnect === 'function') this.socket.disconnect();
@@ -1942,13 +2273,90 @@
             return changed;
         }
 
-        _startStaleMonitor() {
-            if (this.staleTimer) return;
-            this.staleTimer = setInterval(() => {
-                if (this._checkStaleNow(Date.now())) {
-                    this._emit();
+        async _pollFallbackRest() {
+            if (this._stopped || this._restPollInFlight) return false;
+            if (this.backendConnected && this.socket && this.socket.connected) return false;
+            if (this.operatorAuthRequired || !this._fetch) return false;
+            const apiUrl = this._getResolvedApiUrl();
+            if (!apiUrl) return false;
+
+            const droneId = encodeURIComponent(this.settings.droneId || 'MEDICOPTER-01');
+            const startLiveSeq = this._liveTelemetrySeq;
+            this._restPollInFlight = true;
+            this._restPollCount += 1;
+            this._lastRestPollAt = Date.now();
+
+            try {
+                const [healthRes, devRes, latestRes] = await Promise.allSettled([
+                    this._apiRequest('/api/health'),
+                    this._apiRequest(`/api/devices/${droneId}/status`),
+                    this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`)
+                ]);
+                if (this._stopped) return false;
+
+                let changed = false;
+                if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data && healthRes.value.data.database) {
+                    this.databaseStatus = healthRes.value.data.database;
+                    changed = true;
                 }
-            }, 1000);
+                if (this._liveTelemetrySeq === startLiveSeq) {
+                    if (devRes.status === 'fulfilled' && devRes.value.ok && devRes.value.data && devRes.value.data.device) {
+                        this._applyDeviceStatus(devRes.value.data.device, false);
+                        changed = true;
+                    }
+                    if (latestRes.status === 'fulfilled' && latestRes.value.ok && latestRes.value.data && latestRes.value.data.telemetry) {
+                        const t = latestRes.value.data.telemetry;
+                        if (t.lastPacketAt !== null || this.deviceWsOpen) {
+                            if (this.applyBackendSnapshot(t, false)) changed = true;
+                        }
+                    }
+                }
+                if (changed) this._emit();
+                return changed;
+            } catch (_) {
+                return false;
+            } finally {
+                this._restPollInFlight = false;
+            }
+        }
+
+        _onRefreshTick() {
+            if (this._stopped) return;
+            const staleChanged = this._checkStaleNow(Date.now());
+            if (staleChanged) {
+                this._emit();
+            }
+            if (!this.backendConnected || !this.socket || !this.socket.connected) {
+                this._pollFallbackRest().catch(() => { });
+            }
+        }
+
+        _startRefreshLoop() {
+            this._stopRefreshLoop();
+            const intervalMs = clamp(validFiniteNumber(Number(this.settings.refreshMs), 250, 5000) || 500, 250, 5000);
+            this._activeRefreshIntervalMs = intervalMs;
+            this.refreshTimer = setInterval(() => {
+                this._onRefreshTick();
+            }, intervalMs);
+            this.staleTimer = this.refreshTimer;
+        }
+
+        _startStaleMonitor() {
+            this._startRefreshLoop();
+        }
+
+        getLifecycleDiagnostics() {
+            return {
+                stopped: Boolean(this._stopped),
+                refreshTimerActive: Boolean(this.refreshTimer),
+                activeRefreshMs: this.refreshTimer ? (this._activeRefreshIntervalMs || this.settings.refreshMs) : null,
+                configuredRefreshMs: this.settings.refreshMs,
+                restPollCount: this._restPollCount,
+                lastRestPollAt: this._lastRestPollAt || null,
+                socketEpoch: this._socketEpoch,
+                markAllAlertsInFlight: Boolean(this._markAllAlertsInFlight),
+                markReadInFlightCount: this._markReadInFlightIds.size
+            };
         }
 
         async testConnection(socketUrlInput, apiUrlInput) {
@@ -2099,6 +2507,8 @@
             }
 
             try {
+                const sockEpoch = ++this._socketEpoch;
+                const isCurrentSock = () => this._socketEpoch === sockEpoch && this.socket === sock;
                 const opToken = this._getOperatorAuthToken();
                 const sock = socketFactory(socketUrl, {
                     transports: ['websocket', 'polling'],
@@ -2114,7 +2524,32 @@
                     close() { sock.disconnect(); }
                 };
 
+                if (sock.io && typeof sock.io.on === 'function') {
+                    sock.io.on('reconnect_attempt', () => {
+                        if (!isCurrentSock()) return;
+                        this.backendConnected = false;
+                        this.socketStatusLabel = 'RECONNECTING';
+                        this.deviceWsOpen = false;
+                        this.telemetryValid = false;
+                        this.connectionState = 'reconnecting';
+                        this._emit();
+                    });
+                    sock.io.on('reconnect_failed', () => {
+                        if (!isCurrentSock()) return;
+                        this.backendConnected = false;
+                        this.socketStatusLabel = 'DISCONNECTED';
+                        this.deviceWsOpen = false;
+                        this.telemetryValid = false;
+                        this.connectionState = 'disconnected';
+                        this._emit();
+                    });
+                }
+
                 sock.on('connect', () => {
+                    if (!isCurrentSock()) return;
+                    const wasReconnect = Boolean(this._hasConnectedOnce);
+                    this._hasConnectedOnce = true;
+                    this._lastServerMeta = null;
                     this.backendConnected = true;
                     this.socketStatusLabel = 'CONNECTED';
                     this.connectionError = null;
@@ -2125,7 +2560,7 @@
                     }
                     this._addLog('Backend', `Connected to Socket.IO (${socketUrl}).`);
                     sock.emit('device:request_status', { deviceId: this.settings.droneId });
-                    this._hydrateFromBackendRest().catch(() => { });
+                    this._hydrateFromBackendRest({ fromReconnect: wasReconnect }).catch(() => { });
                     if (this.cameraViewerActive && this._getOperatorAuthToken()) {
                         this.cameraSubscribedId = null;
                         this.enterLiveVideoView().catch(() => { });
@@ -2134,8 +2569,10 @@
                 });
 
                 sock.on('disconnect', (reason) => {
+                    if (!isCurrentSock()) return;
                     this.backendConnected = false;
-                    this.socketStatusLabel = 'DISCONNECTED';
+                    const willAutoReconnect = Boolean(sock.active) && reason !== 'io client disconnect' && reason !== 'io server disconnect';
+                    this.socketStatusLabel = willAutoReconnect ? 'RECONNECTING' : 'DISCONNECTED';
                     this.deviceWsOpen = false;
                     this.telemetryValid = false;
                     this.cameraSubscribedId = null;
@@ -2148,13 +2585,14 @@
                         state: this.cameraConfigured ? 'offline' : 'no_camera_configured'
                     }));
                     this._emitCameraFrame(null);
-                    this.connectionState = 'disconnected';
+                    this.connectionState = willAutoReconnect ? 'reconnecting' : 'disconnected';
                     this.connectionError = `Backend disconnected (${reason || 'network'}). Auto-reconnecting...`;
                     this._addLog('Backend', `Socket.IO disconnected (${reason || 'unknown'}).`);
                     this._emit();
                 });
 
                 sock.on('connect_error', (err) => {
+                    if (!isCurrentSock()) return;
                     this.backendConnected = false;
                     this.socketStatusLabel = 'DISCONNECTED';
                     if (!this.deviceWsOpen) this.connectionState = 'disconnected';
@@ -2175,15 +2613,29 @@
                 });
 
                 sock.on('device:status', (statusPayload) => {
+                    if (!isCurrentSock()) return;
                     this._applyDeviceStatus(statusPayload, true);
                 });
 
                 sock.on('telemetry:update', (telemetryPayload) => {
+                    if (!isCurrentSock()) return;
                     this.applyBackendSnapshot(telemetryPayload, true);
                 });
 
                 sock.on('telemetry:stale', (stalePayload) => {
+                    if (!isCurrentSock()) return;
                     if (stalePayload && stalePayload.deviceId && stalePayload.deviceId !== this.settings.droneId) return;
+                    const staleLastMs = stalePayload && typeof stalePayload.lastTelemetryAt === 'string'
+                        ? Date.parse(stalePayload.lastTelemetryAt)
+                        : NaN;
+                    if (
+                        Number.isFinite(staleLastMs) &&
+                        this._lastServerMeta &&
+                        typeof this._lastServerMeta.lastPacketAt === 'number' &&
+                        staleLastMs < this._lastServerMeta.lastPacketAt
+                    ) {
+                        return;
+                    }
                     this.connectionState = 'stale';
                     this.telemetryValid = false;
                     this._syncGeofenceAlert();
@@ -2191,6 +2643,7 @@
                 });
 
                 sock.on('mission:update', (evt) => {
+                    if (!isCurrentSock()) return;
                     if (!evt || !evt.mission) return;
                     if (evt.action === 'deleted') this._removeMission(evt.mission.id);
                     else this._upsertMission(evt.mission);
@@ -2198,6 +2651,7 @@
                 });
 
                 sock.on('flight:completed', (evt) => {
+                    if (!isCurrentSock()) return;
                     const flight = evt && evt.flight ? evt.flight : evt;
                     if (!flight || !flight.flightId) return;
                     if (!this.flightHistory.some((f) => f.flightId === flight.flightId)) {
@@ -2209,21 +2663,25 @@
                 });
 
                 sock.on('alert:new', (evt) => {
+                    if (!isCurrentSock()) return;
                     const alert = evt && evt.alert ? evt.alert : evt;
                     this._upsertRemoteAlert(alert);
                     this._emit();
                 });
 
                 sock.on('alert:resolved', (evt) => {
+                    if (!isCurrentSock()) return;
                     const alert = evt && evt.alert ? evt.alert : evt;
                     this._upsertRemoteAlert(alert);
                     this._emit();
                 });
 
                 sock.on('medicine-request:updated', () => {
+                    if (!isCurrentSock()) return;
                     this.medicineRequestVersion += 1;
                     if (this._getOperatorAuthToken()) {
                         this._apiRequest('/api/medicine-requests?limit=1').then((res) => {
+                            if (!isCurrentSock()) return;
                             if (res && res.ok && res.data && res.data.summary) {
                                 this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
                                 this._emit();
@@ -2233,24 +2691,44 @@
                     this._emit();
                 });
 
+                sock.on('delivery:updated', () => {
+                    if (!isCurrentSock()) return;
+                    this.deliveryVersion += 1;
+                    this._emit();
+                });
+
                 sock.on('camera:list', (payload) => {
+                    if (!isCurrentSock()) return;
                     this._applyCameraList(payload);
                     this._emit();
                 });
 
                 sock.on('camera:status', (payload) => {
+                    if (!isCurrentSock()) return;
                     this._applyCameraStatus(payload);
                     this._emit();
                 });
 
                 sock.on('camera:error', (payload) => {
+                    if (!isCurrentSock()) return;
                     if (this.cameraSourceMode !== 'wss') return;
                     this.cameraError = payload && payload.error ? payload.error : 'Camera stream unavailable.';
                     this._emit();
                 });
 
                 sock.on('camera:frame', (payload) => {
+                    if (!isCurrentSock() || !this.backendConnected) return;
                     if (this.cameraSourceMode !== 'wss' || !this.cameraViewerActive || !payload || payload.deviceId !== this.selectedCameraId) {
+                        return;
+                    }
+                    if (
+                        this._lastCameraFrameMeta &&
+                        this._lastCameraFrameMeta.deviceId === payload.deviceId &&
+                        typeof payload.seq === 'number' &&
+                        payload.seq > 0 &&
+                        this._lastCameraFrameMeta.seq > 0 &&
+                        payload.seq <= this._lastCameraFrameMeta.seq
+                    ) {
                         return;
                     }
                     this.cameraError = null;
@@ -2283,6 +2761,7 @@
                 });
 
                 sock.on('command:ack', (ack) => {
+                    if (!isCurrentSock()) return;
                     if (!ack) return;
                     this.commandAck = {
                         status: ack.accepted ? 'ACKNOWLEDGED' : 'REJECTED',
@@ -2304,7 +2783,12 @@
 
         _applyDeviceStatus(dev, shouldEmit = true) {
             if (!dev || (dev.deviceId && this.settings.droneId && dev.deviceId !== this.settings.droneId)) return;
-            this.deviceWsOpen = Boolean(dev.wsConnected);
+            const prevWsOpen = this.deviceWsOpen;
+            const nextWsOpen = Boolean(dev.wsConnected);
+            if (!nextWsOpen || !prevWsOpen || dev.packetCount === 0) {
+                this._lastServerMeta = null;
+            }
+            this.deviceWsOpen = nextWsOpen;
             this.connectionState = dev.connectionState || (this.deviceWsOpen ? 'ws_connected_no_telemetry' : 'disconnected');
             this.telemetryValid = Boolean(dev.telemetryValid && !dev.stale && this.deviceWsOpen);
             if (typeof dev.packetCount === 'number') this.packetCount = dev.packetCount;
@@ -2329,13 +2813,47 @@
             if (!snapIn || typeof snapIn !== 'object') return false;
             if (snapIn.deviceId && this.settings.droneId && snapIn.deviceId !== this.settings.droneId) return false;
 
-            const s = this.state;
-            const recvNow = Date.now();
-            this.deviceWsOpen = typeof (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) === 'boolean'
+            const incomingWsOpen = typeof (snapIn.health && snapIn.health.connection && snapIn.health.connection.wsOpen) === 'boolean'
                 ? snapIn.health.connection.wsOpen
                 : snapIn.wsStatusLabel === 'OPEN';
+            const targetDevId = snapIn.deviceId || this.settings.droneId || 'MEDICOPTER-01';
+            const incomingPktCount = typeof snapIn.packetCount === 'number' && Number.isFinite(snapIn.packetCount) ? snapIn.packetCount : null;
+            const incomingServerMs = typeof snapIn.serverTimeMs === 'number' && Number.isFinite(snapIn.serverTimeMs) ? snapIn.serverTimeMs : null;
+            const incomingLastPktMs = typeof snapIn.lastPacketAt === 'number' && Number.isFinite(snapIn.lastPacketAt) ? snapIn.lastPacketAt : null;
+
+            if (this._lastServerMeta && this._lastServerMeta.deviceId === targetDevId && this._lastServerMeta.wsOpen && incomingWsOpen) {
+                const prevPkt = this._lastServerMeta.packetCount;
+                const prevSrv = this._lastServerMeta.serverTimeMs;
+                const prevLast = this._lastServerMeta.lastPacketAt;
+                const serverRestarted = incomingServerMs !== null && prevSrv !== null && incomingServerMs > prevSrv + 3000;
+                if (incomingPktCount !== null && prevPkt !== null && incomingPktCount < prevPkt && !serverRestarted) {
+                    return false;
+                }
+                const notHigherPkt = incomingPktCount === null || prevPkt === null || incomingPktCount <= prevPkt;
+                if (notHigherPkt && !snapIn.isStale) {
+                    if (incomingLastPktMs !== null && prevLast !== null && incomingLastPktMs < prevLast) {
+                        return false;
+                    }
+                    if (incomingServerMs !== null && prevSrv !== null && incomingServerMs < prevSrv) {
+                        return false;
+                    }
+                }
+            }
+
+            this._liveTelemetrySeq += 1;
+            this._lastServerMeta = {
+                deviceId: targetDevId,
+                wsOpen: incomingWsOpen,
+                packetCount: incomingPktCount,
+                serverTimeMs: incomingServerMs,
+                lastPacketAt: incomingLastPktMs
+            };
+
+            const s = this.state;
+            const recvNow = Date.now();
+            this.deviceWsOpen = incomingWsOpen;
             this.connectionState = snapIn.connectionState || (this.deviceWsOpen ? 'connected_valid' : 'disconnected');
-            this.telemetryValid = Boolean(snapIn.telemetryValid && this.deviceWsOpen);
+            this.telemetryValid = Boolean(snapIn.telemetryValid && !snapIn.isStale && this.deviceWsOpen);
             this.packetCount = typeof snapIn.packetCount === 'number' ? snapIn.packetCount : this.packetCount + 1;
             this.lastRawPacket = snapIn;
 
@@ -2364,14 +2882,31 @@
             s.stageIndex = snapIn.stageIndex !== undefined ? snapIn.stageIndex : s.stageIndex;
             if (snapIn.stageTimestampsMs) {
                 const localStageTs = {};
+                const localStageTsMs = {};
                 for (const [k, ms] of Object.entries(snapIn.stageTimestampsMs)) {
                     if (typeof ms === 'number' && Number.isFinite(ms)) {
                         localStageTs[k] = formatTime(new Date(ms));
+                        localStageTsMs[k] = ms;
                     }
                 }
                 s.stageTimestamps = { ...s.stageTimestamps, ...localStageTs };
+                s.stageTimestampsMs = { ...s.stageTimestampsMs, ...localStageTsMs };
             } else if (snapIn.stageTimestamps) {
                 s.stageTimestamps = { ...snapIn.stageTimestamps };
+            }
+            if (snapIn.stageCompletedTimestampsMs) {
+                const localCompTs = {};
+                const localCompTsMs = {};
+                for (const [k, ms] of Object.entries(snapIn.stageCompletedTimestampsMs)) {
+                    if (typeof ms === 'number' && Number.isFinite(ms)) {
+                        localCompTs[k] = formatTime(new Date(ms));
+                        localCompTsMs[k] = ms;
+                    }
+                }
+                s.stageCompletedTimestamps = { ...localCompTs };
+                s.stageCompletedTimestampsMs = { ...localCompTsMs };
+            } else if (snapIn.stageCompletedTimestamps) {
+                s.stageCompletedTimestamps = { ...snapIn.stageCompletedTimestamps };
             }
 
             s.gpsFix = snapIn.gpsFix || 'No Fix';
@@ -2719,6 +3254,7 @@
                 return false;
             }
 
+            this._liveTelemetrySeq += 1;
             this.deviceWsOpen = true;
             this.lastPacketAt = now;
             this.packetCount += 1;
@@ -2968,8 +3504,22 @@
 
             const validStageIdx = validFiniteNumber(p.stageIndex, 0, STAGES.length - 1);
             if (hasHeartbeatData) {
+                const prevIdx = s.stageIndex;
                 const effectiveStageIdx = s.armed === false ? 0 : (validStageIdx !== null ? Math.round(validStageIdx) : 0);
-                if (effectiveStageIdx !== s.stageIndex) {
+                if (effectiveStageIdx !== prevIdx) {
+                    if (prevIdx !== null && (effectiveStageIdx > prevIdx || (prevIdx === STAGES.length - 1 && s.armed === false && effectiveStageIdx === 0))) {
+                        const prevId = STAGES[prevIdx].id;
+                        s.stageCompletedTimestamps[prevId] = formatTime(new Date(now));
+                        s.stageCompletedTimestampsMs[prevId] = now;
+                    }
+                    if (prevIdx === 0 && effectiveStageIdx === 1) {
+                        for (let i = 1; i < STAGES.length; i += 1) {
+                            delete s.stageCompletedTimestamps[STAGES[i].id];
+                            delete s.stageCompletedTimestampsMs[STAGES[i].id];
+                            delete s.stageTimestamps[STAGES[i].id];
+                            delete s.stageTimestampsMs[STAGES[i].id];
+                        }
+                    }
                     s.stageIndex = effectiveStageIdx;
                     s.stageTimestamps[STAGES[effectiveStageIdx].id] = formatTime(new Date(now));
                     s.stageTimestampsMs[STAGES[effectiveStageIdx].id] = now;
@@ -3429,7 +3979,7 @@
             const nowMs = Date.now();
             const s = this.state;
             const wsOpen = this.deviceWsOpen;
-            const isStale = this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS;
+            const isStale = this.connectionState === 'stale' || (this.lastPacketAt !== null && nowMs - this.lastPacketAt > STALE_THRESHOLD_MS);
             const isGpsStale = this.lastGpsAt !== null && nowMs - this.lastGpsAt > SUBSYSTEM_STALE_MS;
             const isRcStale = this.lastRcAt !== null && nowMs - this.lastRcAt > SUBSYSTEM_STALE_MS;
             const isRssiStale = this.lastRssiAt !== null && nowMs - this.lastRssiAt > SUBSYSTEM_STALE_MS;
@@ -3658,9 +4208,15 @@
                 speedHistory: [...s.speedHistory],
                 voltageHistory: [...s.voltageHistory],
                 stageTimestamps: { ...s.stageTimestamps },
+                stageTimestampsMs: { ...s.stageTimestampsMs },
+                stageCompletedTimestamps: { ...s.stageCompletedTimestamps },
+                stageCompletedTimestampsMs: { ...s.stageCompletedTimestampsMs },
                 logs: [...s.logs],
                 alerts: [...s.alerts],
                 unreadAlerts: s.alerts.filter((a) => !a.read && !a.resolved).length,
+                markAllAlertsInFlight: Boolean(this._markAllAlertsInFlight),
+                markReadInFlightIds: [...this._markReadInFlightIds],
+                activeRefreshIntervalMs: this.refreshTimer ? (this._activeRefreshIntervalMs || this.settings.refreshMs) : null,
                 health: {
                     connection: {
                         status: effectiveConn,
@@ -3695,6 +4251,9 @@
                 flightHistory: [...this.flightHistory],
                 medicineRequestPendingCount: this.medicineRequestPendingCount,
                 medicineRequestVersion: this.medicineRequestVersion,
+                deliveryVersion: this.deliveryVersion,
+                availableDevices: this.availableDevices.map((d) => ({ ...d })),
+                allowedDeviceIds: [...this.allowedDeviceIds],
                 camera: {
                     configured: this.cameraConfigured,
                     sourceMode: this.cameraSourceMode,

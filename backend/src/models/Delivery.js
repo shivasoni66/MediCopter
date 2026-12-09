@@ -54,7 +54,6 @@ const deliverySchema = new mongoose.Schema(
             type: String,
             required: true,
             unique: true,
-            index: true,
             trim: true,
             maxlength: 48
         },
@@ -70,6 +69,12 @@ const deliverySchema = new mongoose.Schema(
             index: true,
             trim: true,
             maxlength: 40
+        },
+        medicineRequestId: {
+            type: String,
+            trim: true,
+            maxlength: 48,
+            default: null
         },
         deviceId: {
             type: String,
@@ -186,14 +191,29 @@ deliverySchema.index(
     }
 );
 
+deliverySchema.index(
+    { medicineRequestId: 1 },
+    {
+        name: 'uniq_active_request_delivery',
+        unique: true,
+        partialFilterExpression: {
+            medicineRequestId: { $type: 'string' },
+            status: { $in: ACTIVE_DELIVERY_STATUSES }
+        }
+    }
+);
+
 deliverySchema.index({ patientId: 1, updatedAt: -1 });
 deliverySchema.index({ deviceId: 1, status: 1 });
+deliverySchema.index({ updatedAt: -1 });
+deliverySchema.index({ medicineRequestId: 1, updatedAt: -1 });
 
 deliverySchema.methods.toOperatorJson = function toOperatorJson() {
     return {
         deliveryId: this.deliveryId,
         patientId: this.patientId,
         missionId: this.missionId,
+        medicineRequestId: this.medicineRequestId || null,
         deviceId: this.deviceId,
         title: this.title,
         payloadSummary: this.payloadSummary,

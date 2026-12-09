@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../core/errors/app_exception.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../models/delivery.dart';
 import '../../models/medicine_request.dart';
+import '../../navigation/app_router.dart';
 import '../../state/auth_notifier.dart';
+import '../../state/delivery_notifier.dart';
 import '../../state/medicine_requests_notifier.dart';
 import '../../state/providers.dart';
 import '../../widgets/medicine_request_widgets.dart';
@@ -82,6 +86,9 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
   @override
   Widget build(BuildContext context) {
     final isDemoMode = ref.watch(isDemoModeProvider);
+    final deliveryState = ref.watch(deliveryProvider);
+    final currentDelivery = deliveryState.currentDelivery;
+    final historyDeliveries = deliveryState.history;
     final listMatches = ref
         .watch(medicineRequestsProvider)
         .requests
@@ -89,15 +96,10 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
     final providerMatch = listMatches.isNotEmpty ? listMatches.first : null;
     MedicineRequest? displayRequest = _request ?? providerMatch;
     if (_request != null && providerMatch != null) {
-      final fetchedLen = _request!.timeline.length;
-      final liveLen = providerMatch.timeline.length;
-      final providerNewer =
-          liveLen > fetchedLen ||
-          (liveLen == fetchedLen &&
-              providerMatch.updatedAt != null &&
-              _request!.updatedAt != null &&
-              providerMatch.updatedAt!.isAfter(_request!.updatedAt!));
-      if (providerNewer) {
+      if (MedicineRequest.isIncomingFresher(_request!, providerMatch) &&
+          (providerMatch.timeline.length > _request!.timeline.length ||
+              providerMatch.status != _request!.status ||
+              providerMatch.deliveryId != _request!.deliveryId)) {
         displayRequest = providerMatch;
       }
     }
@@ -119,11 +121,21 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
           ),
         ],
       ),
-      body: _buildBody(context, displayRequest),
+      body: _buildBody(
+        context,
+        displayRequest,
+        currentDelivery,
+        historyDeliveries,
+      ),
     );
   }
 
-  Widget _buildBody(BuildContext context, MedicineRequest? request) {
+  Widget _buildBody(
+    BuildContext context,
+    MedicineRequest? request,
+    Delivery? currentDelivery,
+    List<Delivery> historyDeliveries,
+  ) {
     if (_isLoading && request == null) {
       return const AppLoadingView(message: 'Loading request details...');
     }
@@ -204,6 +216,15 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
                   ],
                 ),
               ),
+            ),
+            const SizedBox(height: 16),
+            const SectionHeader(title: 'Delivery Assignment'),
+            const SizedBox(height: 10),
+            _buildDeliveryAssignmentCard(
+              context,
+              request,
+              currentDelivery,
+              historyDeliveries,
             ),
             const SizedBox(height: 16),
             const SectionHeader(title: 'Medicine Details'),
@@ -351,6 +372,131 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
                     ],
                   ],
                 ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDeliveryAssignmentCard(
+    BuildContext context,
+    MedicineRequest request,
+    Delivery? currentDelivery,
+    List<Delivery> historyDeliveries,
+  ) {
+    final deliveryId = request.deliveryId?.trim();
+    final hasDelivery = deliveryId != null && deliveryId.isNotEmpty;
+
+    if (!hasDelivery) {
+      final String title;
+      final String subtitle;
+      final IconData icon;
+      if (request.status == 'rejected' || request.status == 'cancelled') {
+        title = 'No delivery assigned';
+        subtitle =
+            'This medicine request was closed before delivery assignment.';
+        icon = Icons.block_outlined;
+      } else if (request.status == 'fulfilled') {
+        title = 'Fulfilled directly by operations';
+        subtitle = 'No separate drone delivery record is attached to this fulfilled request.';
+        icon = Icons.check_circle_outline;
+      } else {
+        title = 'Awaiting delivery assignment';
+        subtitle = request.status == 'approved'
+            ? 'Your approved request is ready in pharmacy queue for drone and mission assignment.'
+            : 'Delivery assignment begins after operations reviews and approves your medicine request.';
+        icon = Icons.schedule_outlined;
+      }
+
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(icon, color: AppColors.textSecondary, size: 22),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title, style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: AppColors.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Delivery? matchedDelivery;
+    if (currentDelivery != null && currentDelivery.deliveryId == deliveryId) {
+      matchedDelivery = currentDelivery;
+    } else {
+      for (final item in historyDeliveries) {
+        if (item.deliveryId == deliveryId) {
+          matchedDelivery = item;
+          break;
+        }
+      }
+    }
+    final deliveryStatus = matchedDelivery != null
+        ? matchedDelivery.status
+        : (request.status == 'fulfilled' ? 'completed' : 'assigned');
+    final explanation = matchedDelivery != null
+        ? deliveryStatusExplanation(
+            matchedDelivery.status,
+            destinationName: matchedDelivery.destination.name,
+          )
+        : (request.status == 'fulfilled'
+              ? 'Linked medical delivery has been completed.'
+              : 'A delivery assignment has been linked to your approved request.');
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                DeliveryStatusBadge(status: deliveryStatus),
+                if (matchedDelivery != null && matchedDelivery.isActive)
+                  TrackingStateBadge(state: matchedDelivery.tracking.state),
+              ],
+            ),
+            const SizedBox(height: 12),
+            _DetailFieldRow(label: 'Delivery ID', value: deliveryId),
+            const SizedBox(height: 8),
+            Text(
+              explanation,
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: AppColors.textSecondary, height: 1.35),
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  context.push(AppRoutes.deliveryDetails(deliveryId));
+                },
+                icon: const Icon(Icons.local_shipping_outlined, size: 20),
+                label: const Text('Track Delivery'),
               ),
             ),
           ],

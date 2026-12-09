@@ -14,7 +14,7 @@ Future<void> main() async {
 
   if (!config.isDemoMode) {
     try {
-      await Firebase.initializeApp();
+      await Firebase.initializeApp(options: config.toFirebaseOptions());
       firebaseInitialized = true;
     } catch (_) {
       // Allow app startup cleanly even before google-services.json is configured.

@@ -202,7 +202,42 @@ function loadConfig(overrides = {}) {
         enableDbReconnect: overrides.enableDbReconnect !== undefined ? Boolean(overrides.enableDbReconnect) : nodeEnv !== 'test',
         requestTimeoutMs: Number(overrides.requestTimeoutMs || 15000),
         rateLimitWindowMs: Number(overrides.rateLimitWindowMs || 60000),
-        rateLimitMax: Number(overrides.rateLimitMax || 180)
+        rateLimitMax: Number(overrides.rateLimitMax || 180),
+        operatorLoginWindowMs: parsePositiveInt(
+            overrides.operatorLoginWindowMs,
+            process.env.OPERATOR_LOGIN_WINDOW_MS,
+            15 * 60 * 1000
+        ),
+        operatorLoginMaxAttempts: parsePositiveInt(
+            overrides.operatorLoginMaxAttempts,
+            process.env.OPERATOR_LOGIN_MAX_ATTEMPTS,
+            10
+        ),
+        deviceWsBurstMax: parsePositiveInt(
+            overrides.deviceWsBurstMax,
+            process.env.DEVICE_WS_BURST_MAX,
+            25
+        ),
+        deviceWsRatePerSec: parsePositiveInt(
+            overrides.deviceWsRatePerSec,
+            process.env.DEVICE_WS_RATE_PER_SEC,
+            10
+        ),
+        deviceWsMaxInvalidPerWindow: parsePositiveInt(
+            overrides.deviceWsMaxInvalidPerWindow,
+            process.env.DEVICE_WS_MAX_INVALID_PER_WINDOW,
+            6
+        ),
+        wsUpgradeMaxPerMin: parsePositiveInt(
+            overrides.wsUpgradeMaxPerMin,
+            process.env.WS_UPGRADE_MAX_PER_MIN,
+            60
+        ),
+        wsAuthFailMaxPerMin: parsePositiveInt(
+            overrides.wsAuthFailMaxPerMin,
+            process.env.WS_AUTH_FAIL_MAX_PER_MIN,
+            20
+        )
     };
 }
 

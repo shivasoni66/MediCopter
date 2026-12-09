@@ -185,7 +185,7 @@
             const chInfo = c.status === 'RC Input Detected' && (c.rcValidChannelCount || c.rcChannelCount)
                 ? `<div class="tabular-nums">${escapeHtml(tr('hw.avail.rcChannels', '{{valid}} ch active', { valid: c.rcValidChannelCount || c.rcChannelCount }))}</div>`
                 : '';
-            return `<div class="text-[12px] text-[#64748B] border-t border-[#E2E8F0] pt-2 leading-snug space-y-0.5">
+            return `<div class="mc-supporting-text border-t border-[#E2E8F0] pt-2 space-y-0.5">
                 <div><span>${escapeHtml(tr('hw.avail.rssiPrefix', 'Signal Strength'))}:</span> <span class="${rssiCls}">${escapeHtml(rssiText)}</span></div>
                 ${chInfo}
             </div>`;
@@ -205,9 +205,9 @@
             const pwmCls = c.motorPwmStatus === 'Motor PWM Output Detected' ? 'text-[#2563EB] font-medium' : 'text-[#64748B]';
             const rpmCls = c.escRpmStatus === 'ESC RPM Telemetry Available' ? 'text-[#16A34A] font-medium' : 'text-[#64748B]';
             const pwmUs = c.motorPwmStatus === 'Motor PWM Output Detected' && Array.isArray(c.motorOutputsUs) && c.motorOutputsUs.length === 4
-                ? ` <span class="font-mono tabular-nums text-[#64748B] whitespace-nowrap">(${escapeHtml(c.motorOutputsUs.join('/'))} µs)</span>`
+                ? ` <span class="mc-tech-value text-[#64748B] whitespace-nowrap">(${escapeHtml(c.motorOutputsUs.join('/'))} µs)</span>`
                 : '';
-            return `<div class="text-[12px] text-[#64748B] border-t border-[#E2E8F0] pt-2 leading-snug space-y-0.5">
+            return `<div class="mc-supporting-text border-t border-[#E2E8F0] pt-2 space-y-0.5">
                 <div><span>${escapeHtml(tr('hw.avail.pwmPrefix', 'Motor PWM'))}:</span> <span class="${pwmCls}">${escapeHtml(pwmStateText)}</span>${pwmUs}</div>
                 <div><span>${escapeHtml(tr('hw.avail.rpmPrefix', 'ESC RPM'))}:</span> <span class="${rpmCls}">${escapeHtml(rpmStateText)}</span></div>
             </div>`;
@@ -262,16 +262,16 @@
 
                 return `<div class="bg-white border border-[#E2E8F0] rounded-[8px] p-4 flex flex-col justify-between gap-3 h-full">
                     <div class="space-y-2.5">
-                        <div class="flex items-start justify-between gap-2">
-                            <h3 class="text-[15px] font-semibold text-[#1E293B] leading-snug">${escapeHtml(trHwName(c))}</h3>
-                            <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] border text-[12px] font-medium shrink-0 whitespace-nowrap ${badgeCls}">
+                        <div class="flex flex-wrap items-start justify-between gap-x-2 gap-y-1.5">
+                            <h3 class="mc-card-title">${escapeHtml(trHwName(c))}</h3>
+                            <span class="mc-badge inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[6px] border font-medium shrink-0 whitespace-nowrap ${badgeCls}">
                                 <span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span>${escapeHtml(displayStatus)}
                             </span>
                         </div>
-                        <p class="text-[14px] text-[#475569] leading-relaxed tabular-nums">${escapeHtml(description)}</p>
+                        <p class="mc-body-text text-[#475569] tabular-nums">${escapeHtml(description)}</p>
                         ${availabilityHtml}
                     </div>
-                    ${warningText ? `<div class="text-[12px] font-medium text-[#D97706] bg-[#FFFBEB] border border-[#FDE68A] rounded-[6px] px-2.5 py-1.5 leading-snug">${escapeHtml(warningText)}</div>` : ''}
+                    ${warningText ? `<div class="mc-supporting-text mc-status-text font-medium text-[#D97706] bg-[#FFFBEB] border border-[#FDE68A] rounded-[6px] px-2.5 py-1.5">${escapeHtml(warningText)}</div>` : ''}
                 </div>`;
             })
             .join('');

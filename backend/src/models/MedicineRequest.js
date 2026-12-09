@@ -85,14 +85,12 @@ const medicineRequestSchema = new mongoose.Schema(
             type: String,
             required: true,
             unique: true,
-            index: true,
             trim: true,
             maxlength: 48
         },
         patientId: {
             type: String,
             required: true,
-            index: true,
             trim: true,
             maxlength: 48
         },
@@ -167,7 +165,13 @@ const medicineRequestSchema = new mongoose.Schema(
         status: {
             type: String,
             enum: MEDICINE_REQUEST_STATUSES,
-            default: 'pending_review',
+            default: 'pending_review'
+        },
+        deliveryId: {
+            type: String,
+            trim: true,
+            maxlength: 48,
+            default: null,
             index: true
         },
         timeline: {
@@ -184,6 +188,7 @@ const medicineRequestSchema = new mongoose.Schema(
 
 medicineRequestSchema.index({ patientId: 1, createdAt: -1 });
 medicineRequestSchema.index({ status: 1, createdAt: -1 });
+medicineRequestSchema.index({ createdAt: -1, requestId: -1 });
 medicineRequestSchema.index({ medicineName: 1, createdAt: -1 });
 
 medicineRequestSchema.methods.toPatientJson = function toPatientJson() {
@@ -200,6 +205,7 @@ medicineRequestSchema.methods.toPatientJson = function toPatientJson() {
         pinCode: this.pinCode,
         landmark: this.landmark || null,
         status: this.status,
+        deliveryId: this.deliveryId || null,
         timeline: Array.isArray(this.timeline)
             ? this.timeline.map((t) => ({
                 status: t.status,
@@ -229,6 +235,7 @@ medicineRequestSchema.methods.toOperatorJson = function toOperatorJson(patientSu
         pinCode: this.pinCode,
         landmark: this.landmark || null,
         status: this.status,
+        deliveryId: this.deliveryId || null,
         timeline: Array.isArray(this.timeline)
             ? this.timeline.map((t) => ({
                 status: t.status,

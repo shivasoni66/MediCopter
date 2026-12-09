@@ -120,6 +120,15 @@ class MedicineRequestSummaryCard extends StatelessWidget {
                 label: 'Quantity',
                 value: request.quantitySummary,
               ),
+              if (request.deliveryId != null &&
+                  request.deliveryId!.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 6),
+                _RequestInfoRow(
+                  icon: Icons.local_shipping_outlined,
+                  label: 'Delivery ID',
+                  value: request.deliveryId!,
+                ),
+              ],
               const SizedBox(height: 6),
               _RequestInfoRow(
                 icon: Icons.schedule_outlined,

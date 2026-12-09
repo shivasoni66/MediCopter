@@ -78,13 +78,13 @@
         if (opStatusEl) {
             if (snap.operatorAuthenticated) {
                 opStatusEl.textContent = tr('set.auth.signedIn', 'Authenticated (Session active)');
-                opStatusEl.className = 'text-[12px] font-semibold text-[#16A34A]';
+                opStatusEl.className = 'mc-caption-label mc-status-text text-[#16A34A]';
             } else if (snap.operatorAuthRequired) {
                 opStatusEl.textContent = tr('set.auth.required', 'Sign-in required (401)');
-                opStatusEl.className = 'text-[12px] font-semibold text-[#D97706]';
+                opStatusEl.className = 'mc-caption-label mc-status-text text-[#D97706]';
             } else {
                 opStatusEl.textContent = tr('set.auth.notSignedIn', 'Not signed in');
-                opStatusEl.className = 'text-[12px] font-medium text-[#64748B]';
+                opStatusEl.className = 'mc-caption-label';
             }
         }
     }

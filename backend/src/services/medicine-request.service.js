@@ -11,6 +11,8 @@ const {
 } = require('../models/MedicineRequest');
 const Patient = require('../models/Patient');
 const { maskPhoneNumber } = require('../models/Patient');
+const Delivery = require('../models/Delivery');
+const { ACTIVE_DELIVERY_STATUSES } = require('../models/Delivery');
 
 const REQUEST_FIELD_LIMITS = Object.freeze({
     medicineNameMin: 2,
@@ -515,27 +517,94 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
             };
         }
 
+        if (normalizedNext === 'fulfilled' || normalizedNext === 'cancelled') {
+            const activeQuery = doc.deliveryId
+                ? {
+                    $or: [{ deliveryId: doc.deliveryId }, { medicineRequestId: doc.requestId }],
+                    status: { $in: ACTIVE_DELIVERY_STATUSES }
+                }
+                : {
+                    medicineRequestId: doc.requestId,
+                    status: { $in: ACTIVE_DELIVERY_STATUSES }
+                };
+            const activeDelivery = await Delivery.findOne(activeQuery).lean();
+            if (activeDelivery) {
+                return {
+                    ok: false,
+                    statusCode: 409,
+                    code: 'ACTIVE_DELIVERY_LINKED',
+                    error: `Cannot manually mark medicine request '${doc.requestId}' as ${normalizedNext} while linked delivery '${activeDelivery.deliveryId}' is active (${activeDelivery.status}).`
+                };
+            }
+        }
+
         const now = new Date();
         const message = cleanNote || DEFAULT_STATUS_MESSAGES[normalizedNext] || `Status updated to ${normalizedNext}.`;
         const actorLabel = deriveOperatorActorLabel(operatorAuth);
 
-        doc.status = normalizedNext;
-        doc.timeline.push({
-            status: normalizedNext,
-            message,
-            actor: actorLabel,
-            timestamp: now
-        });
+        const deliveryMatchClause = doc.deliveryId
+            ? { deliveryId: doc.deliveryId }
+            : { $or: [{ deliveryId: null }, { deliveryId: { $exists: false } }] };
 
-        await doc.save();
+        const updatedDoc = await MedicineRequest.findOneAndUpdate(
+            {
+                requestId: cleanReqId,
+                status: doc.status,
+                ...deliveryMatchClause
+            },
+            {
+                $set: { status: normalizedNext },
+                $push: {
+                    timeline: {
+                        status: normalizedNext,
+                        message,
+                        actor: actorLabel,
+                        timestamp: now
+                    }
+                }
+            },
+            { new: true, runValidators: true }
+        );
 
-        const patientMap = await loadSafePatientSummaryMap([doc.patientId]);
-        const operatorDto = doc.toOperatorJson(patientMap.get(doc.patientId) || null);
-        const patientDto = doc.toPatientJson();
+        if (!updatedDoc) {
+            const latest = await MedicineRequest.findOne({ requestId: cleanReqId }).lean();
+            if (!latest) {
+                return {
+                    ok: false,
+                    statusCode: 404,
+                    code: 'MEDICINE_REQUEST_NOT_FOUND',
+                    error: 'Medicine request not found.'
+                };
+            }
+            if ((normalizedNext === 'fulfilled' || normalizedNext === 'cancelled') && latest.deliveryId) {
+                const activeDelivery = await Delivery.findOne({
+                    deliveryId: latest.deliveryId,
+                    status: { $in: ACTIVE_DELIVERY_STATUSES }
+                }).lean();
+                if (activeDelivery) {
+                    return {
+                        ok: false,
+                        statusCode: 409,
+                        code: 'ACTIVE_DELIVERY_LINKED',
+                        error: `Cannot manually mark medicine request '${latest.requestId}' as ${normalizedNext} while linked delivery '${latest.deliveryId}' is active (${activeDelivery.status}).`
+                    };
+                }
+            }
+            return {
+                ok: false,
+                statusCode: 409,
+                code: 'REQUEST_CONFLICT',
+                error: `Medicine request '${cleanReqId}' changed concurrently (current status: '${latest.status}'); please refresh and retry.`
+            };
+        }
+
+        const patientMap = await loadSafePatientSummaryMap([updatedDoc.patientId]);
+        const operatorDto = updatedDoc.toOperatorJson(patientMap.get(updatedDoc.patientId) || null);
+        const patientDto = updatedDoc.toPatientJson();
 
         if (emitter) {
             emitter.emit('medicine-request:patient_update', {
-                patientId: doc.patientId,
+                patientId: updatedDoc.patientId,
                 request: patientDto
             });
             emitter.emit('medicine-request:updated', {
@@ -559,5 +628,7 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
 module.exports = {
     REQUEST_FIELD_LIMITS,
     validateCreateRequestPayload,
+    deriveOperatorActorLabel,
+    loadSafePatientSummaryMap,
     createMedicineRequestService
 };

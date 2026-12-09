@@ -1,8 +1,43 @@
+import java.util.Properties
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+}
+
+fun readReleaseProp(propKey: String, envKey: String): String {
+    val fromFile = keystoreProperties.getProperty(propKey)?.trim() ?: ""
+    if (fromFile.isNotEmpty()) return fromFile
+    return System.getenv(envKey)?.trim() ?: ""
+}
+
+val releaseStorePath = readReleaseProp("storeFile", "MEDICOPTER_UPLOAD_KEYSTORE_PATH")
+val releaseKeyAlias = readReleaseProp("keyAlias", "MEDICOPTER_UPLOAD_KEY_ALIAS")
+val releaseStorePassword = readReleaseProp("storePassword", "MEDICOPTER_UPLOAD_STORE_PASSWORD")
+val releaseKeyPassword = readReleaseProp("keyPassword", "MEDICOPTER_UPLOAD_KEY_PASSWORD")
+
+val releaseKeystoreFile = if (releaseStorePath.isNotEmpty()) {
+    val candidate = file(releaseStorePath)
+    if (candidate.exists()) candidate else rootProject.file(releaseStorePath)
+} else {
+    null
+}
+
+val hasReleaseSigning =
+    releaseKeystoreFile != null &&
+    releaseKeystoreFile.exists() &&
+    releaseKeystoreFile.name != "debug.keystore" &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
 
 android {
     namespace = "com.medicopter.medicopter_patient"
@@ -26,12 +61,49 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                keyAlias = releaseKeyAlias
+                storePassword = releaseStorePassword
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val releaseSigningTasks = setOf(
+        "packageRelease",
+        "signReleaseBundle",
+        "validateSigningRelease",
+        "assembleRelease",
+        "bundleRelease"
+    )
+    val needsReleaseSigning = allTasks.any { task ->
+        task.project.path == ":app" && task.name in releaseSigningTasks
+    }
+    if (needsReleaseSigning && !hasReleaseSigning) {
+        throw GradleException(
+            "Android release signing is not configured. " +
+                "Create a dedicated upload keystore (do not use debug.keystore) and configure " +
+                "patient_app/android/key.properties (see key.properties.example) or " +
+                "MEDICOPTER_UPLOAD_KEYSTORE_PATH / MEDICOPTER_UPLOAD_KEY_ALIAS / " +
+                "MEDICOPTER_UPLOAD_STORE_PASSWORD / MEDICOPTER_UPLOAD_KEY_PASSWORD."
+        )
     }
 }
 

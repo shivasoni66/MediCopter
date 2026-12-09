@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createAlertController({ alertService }) {
     async function listAlerts(req, res, next) {
         try {
@@ -19,7 +21,11 @@ function createAlertController({ alertService }) {
 
     async function markAlertRead(req, res, next) {
         try {
-            const updated = await alertService.markAlertRead(req.params.id);
+            const alertId = normalizeIdParam(req.params.id, 64);
+            if (!alertId) {
+                return res.status(400).json({ ok: false, error: 'Invalid alert identifier.', code: 'VALIDATION_ERROR' });
+            }
+            const updated = await alertService.markAlertRead(alertId);
             if (!updated) {
                 return res.status(404).json({ ok: false, error: 'Alert not found.', code: 'ALERT_NOT_FOUND' });
             }

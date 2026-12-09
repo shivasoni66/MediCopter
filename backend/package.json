@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node tests/backend.test.js && node tests/patient-auth.test.js && node tests/patient-delivery.test.js && node tests/medicine-requests.test.js && node tests/camera-relay.test.js"
+    "test": "node tests/backend.test.js && node tests/patient-auth.test.js && node tests/patient-delivery.test.js && node tests/medicine-requests.test.js && node tests/camera-relay.test.js",
+    "test:phase4": "node tests/phase4-security.test.js",
+    "test:all": "npm test && node tests/phase4-security.test.js"
   },
   "engines": {
     "node": ">=18.0.0"

@@ -141,6 +141,12 @@
         if (!snap || !snap.operatorAuthenticated) {
             return 'auth_required';
         }
+        if (!snap.backendConnected) {
+            if (snap.connectionState === 'reconnecting' || snap.connectionState === 'connecting') {
+                return 'connecting';
+            }
+            return 'disconnected';
+        }
         if (camState && !camState.configured && camState.error) {
             return 'error';
         }
@@ -552,7 +558,7 @@
         if (statusEl) {
             statusEl.textContent = stateConfig.statusLabel;
             statusEl.title = stateConfig.statusLabel;
-            statusEl.className = `text-[14px] sm:text-[15px] font-semibold mt-1.5 truncate ${stateConfig.statusClass || 'text-[#1E293B]'}`;
+            statusEl.className = `mc-card-title mt-1.5 truncate ${stateConfig.statusClass || 'text-[#1E293B]'}`;
         }
         setText('cam-info-last-frame', lastFrameStr);
         setText('cam-info-res-fps', `${resolutionStr} · ${fpsVal}`);

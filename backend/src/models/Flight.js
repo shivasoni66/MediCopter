@@ -13,8 +13,8 @@ const flightWaypointSchema = new mongoose.Schema(
 
 const flightSchema = new mongoose.Schema(
     {
-        flightId: { type: String, required: true, unique: true, index: true, trim: true, maxlength: 48 },
-        deviceId: { type: String, required: true, index: true, trim: true, maxlength: 64 },
+        flightId: { type: String, required: true, unique: true, trim: true, maxlength: 48 },
+        deviceId: { type: String, required: true, trim: true, maxlength: 64 },
         missionCode: { type: String, trim: true, maxlength: 64, default: 'Unassigned' },
         destination: { type: String, trim: true, maxlength: 140, default: 'None Assigned' },
         startTime: { type: String, required: true },

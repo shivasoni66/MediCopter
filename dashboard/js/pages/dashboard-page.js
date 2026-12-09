@@ -31,16 +31,16 @@
         const battVoltEl = document.getElementById('dash-batt-volt');
         if (snap.voltageStatus === 'valid' && typeof snap.voltage === 'number') {
             battVoltEl.textContent = tr('dash.voltVerified', '{{v}} V · Verified', { v: snap.voltage.toFixed(1) });
-            battVoltEl.className = 'text-[12px] text-[#16A34A] leading-snug tabular-nums';
+            battVoltEl.className = 'mc-supporting-text text-[#16A34A] tabular-nums';
         } else if (snap.voltageStatus === 'unverified' && typeof snap.voltage === 'number') {
             battVoltEl.textContent = tr('dash.voltUnverified', '{{v}} V · Battery State Unverified', { v: snap.voltage.toFixed(1) });
-            battVoltEl.className = 'text-[12px] font-semibold text-[#D97706] leading-snug tabular-nums';
+            battVoltEl.className = 'mc-supporting-text mc-status-text text-[#D97706] tabular-nums';
         } else if (snap.voltageStatus === 'invalid') {
             battVoltEl.textContent = tr('dash.voltInvalid', 'Invalid Reading ({{v}} V)', { v: snap.voltageRawRejected ?? tr('common.invalid', 'Low') });
-            battVoltEl.className = 'text-[12px] font-semibold text-[#DC2626] leading-snug tabular-nums';
+            battVoltEl.className = 'mc-supporting-text mc-status-text text-[#DC2626] tabular-nums';
         } else {
             battVoltEl.textContent = tr('dash.voltUnavailable', 'Voltage unavailable');
-            battVoltEl.className = 'text-[12px] text-[#64748B] leading-snug';
+            battVoltEl.className = 'mc-supporting-text';
         }
 
         // Canonical Altitude MSL + simple AGL readout without internal register names
@@ -69,13 +69,13 @@
             });
             satsEl.className =
                 q.qualityLevel === 'good'
-                    ? 'text-[12px] text-[#16A34A] font-medium mt-2 leading-snug tabular-nums'
+                    ? 'mc-caption-label text-[#16A34A] mt-2 tabular-nums'
                     : q.qualityLevel === 'poor' || q.qualityLevel === 'moderate'
-                        ? 'text-[12px] text-[#D97706] font-medium mt-2 leading-snug tabular-nums'
-                        : 'text-[12px] text-[#64748B] font-medium mt-2 leading-snug tabular-nums';
+                        ? 'mc-caption-label text-[#D97706] mt-2 tabular-nums'
+                        : 'mc-caption-label mt-2 tabular-nums';
         } else {
             satsEl.textContent = tr('dash.satsEmpty', 'Sats: N/A');
-            satsEl.className = 'text-[12px] text-[#64748B] font-medium mt-2 leading-snug';
+            satsEl.className = 'mc-caption-label mt-2';
         }
 
         const m = snap.activeMission;
@@ -127,9 +127,9 @@
                 const dotCls = ok ? 'bg-[#16A34A]' : neutral ? 'bg-[#64748B]' : warn ? 'bg-[#D97706]' : 'bg-[#DC2626]';
                 const txtCls = ok ? 'text-[#16A34A]' : neutral ? 'text-[#64748B]' : warn ? 'text-[#D97706]' : 'text-[#DC2626]';
                 const label = trStatus(effStatus === 'Connected' && c.warning ? 'Warning' : effStatus);
-                return `<div class="flex items-center justify-between py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
+                return `<div class="mc-body-text flex items-center justify-between py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
                     <span class="font-medium text-[#1E293B] truncate pr-2">${escapeHtml(trHwName(c))}</span>
-                    <span class="inline-flex items-center gap-1.5 font-semibold shrink-0 ${txtCls}">
+                    <span class="mc-status-text inline-flex items-center gap-1.5 shrink-0 ${txtCls}">
                         <span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span>${escapeHtml(label)}
                     </span>
                 </div>`;
@@ -141,9 +141,9 @@
         const resolvedCount = snap.alerts.length - activeAlerts.length;
         if (!activeAlerts.length) {
             const histNote = resolvedCount > 0
-                ? `<div class="text-[12px] text-[#64748B] mt-1">${escapeHtml(resolvedCount === 1 ? tr('dash.resolvedHistorySingle', '1 resolved event in Alerts History') : tr('dash.resolvedHistoryPlural', '{{count}} resolved events in Alerts History', { count: resolvedCount }))}</div>`
+                ? `<div class="mc-supporting-text mt-1">${escapeHtml(resolvedCount === 1 ? tr('dash.resolvedHistorySingle', '1 resolved event in Alerts History') : tr('dash.resolvedHistoryPlural', '{{count}} resolved events in Alerts History', { count: resolvedCount }))}</div>`
                 : '';
-            alertsEl.innerHTML = `<div class="py-4 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#64748B] text-center">${escapeHtml(tr('dash.noActiveAlerts', 'No active alerts.'))}${histNote}</div>`;
+            alertsEl.innerHTML = `<div class="mc-body-text py-4 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B] text-center">${escapeHtml(tr('dash.noActiveAlerts', 'No active alerts.'))}${histNote}</div>`;
         } else {
             alertsEl.innerHTML = activeAlerts
                 .slice(0, 3)
@@ -155,14 +155,14 @@
                             : 'bg-[#2563EB]';
                     const timeStr = formatLocalTime(a.createdAt || a.time);
                     const locAlert = i18n ? i18n.translateAlert(a, snap) : { title: a.title, message: a.message };
-                    return `<div class="flex items-start gap-2.5 py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0] text-[13px]">
+                    return `<div class="mc-body-text flex items-start gap-2.5 py-2 px-3 rounded-[8px] bg-[#F8FAFC] border border-[#E2E8F0]">
                         <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
                         <div class="min-w-0 flex-1">
                             <div class="flex justify-between gap-2">
                                 <span class="font-semibold text-[#1E293B] leading-snug">${escapeHtml(locAlert.title)}</span>
-                                <span class="font-mono text-[12px] text-[#64748B] shrink-0">${escapeHtml(timeStr)}</span>
+                                <span class="mc-supporting-text mc-tech-value shrink-0">${escapeHtml(timeStr)}</span>
                             </div>
-                            <p class="text-[12px] text-[#64748B] leading-snug mt-0.5">${escapeHtml(locAlert.message)}</p>
+                            <p class="mc-supporting-text mt-0.5">${escapeHtml(locAlert.message)}</p>
                         </div>
                     </div>`;
                 })
@@ -187,19 +187,19 @@
 
         if (sensorValidLive && pl.medicineStatus === 'PRESENT') {
             statusTextEl.textContent = tr('dash.ir.present', 'PRESENT');
-            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#16A34A] mt-2 leading-tight';
+            statusTextEl.className = 'mc-kpi-text text-[#16A34A] mt-2';
             if (descEl) descEl.textContent = tr('dash.ir.descPresent', 'Medicine detected');
         } else if (sensorValidLive && pl.medicineStatus === 'ABSENT') {
             statusTextEl.textContent = tr('dash.ir.absent', 'ABSENT');
-            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#DC2626] mt-2 leading-tight';
+            statusTextEl.className = 'mc-kpi-text text-[#DC2626] mt-2';
             if (descEl) descEl.textContent = tr('dash.ir.descAbsent', 'Medicine not detected');
         } else if (isStaleState) {
             statusTextEl.textContent = tr('dash.ir.stale', 'STALE');
-            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#D97706] mt-2 leading-tight';
+            statusTextEl.className = 'mc-kpi-text text-[#D97706] mt-2';
             if (descEl) descEl.textContent = tr('dash.ir.descStale', 'Waiting for fresh sensor data');
         } else {
             statusTextEl.textContent = tr('dash.ir.unknown', 'UNKNOWN');
-            statusTextEl.className = 'text-[18px] xl:text-[17px] font-semibold text-[#D97706] mt-2 leading-tight';
+            statusTextEl.className = 'mc-kpi-text text-[#D97706] mt-2';
             if (descEl) descEl.textContent = tr('dash.ir.descUnknown', 'Waiting for valid sensor data');
         }
     }

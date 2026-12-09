@@ -36,7 +36,9 @@ MEDICOPTER/
 ├── firmware/
 │   ├── esp32_telemetry_bridge/       # Board A: ESP32 DevKit V1 MAVLink -> WSS /device bridge
 │   └── esp32_cam_stream/             # Board B: AI Thinker ESP32-CAM -> WSS /camera streamer
-├── docs/                             # Architecture, wiring, protocol & testing guides
+│   ├── docs/                             # Complete Final, Hardware, Deployment, Test & User Documentation
+│   ├── README.md                         # Project overview and quick start
+│   └── ...
 ├── tests/                            # Dashboard & Chrome E2E verification scripts
 └── render.yaml                       # Render blueprint deployment definition
 ```
@@ -56,14 +58,26 @@ MEDICOPTER/
    ```
 3. Open `http://localhost:8787/#/settings`, sign in with your `OPERATOR_TOKEN` (defaults point to `https://medicopter-backend.onrender.com`, or override for local backend), click **Test**, and click **Save Settings**.
 
+## Documentation
+
+- [`docs/PROJECT_FINAL_DOCUMENTATION.md`](docs/PROJECT_FINAL_DOCUMENTATION.md) — System overview, tech stack, backend/dashboard/patient/firmware architecture
+- [`docs/HARDWARE_SETUP_AND_CONNECTIONS.md`](docs/HARDWARE_SETUP_AND_CONNECTIONS.md) — Hardware inventory, Pixhawk/IR/ESP32-CAM/servo wiring, power & limits
+- [`docs/PRODUCTION_DEPLOYMENT_GUIDE.md`](docs/PRODUCTION_DEPLOYMENT_GUIDE.md) — Render, Cloudflare Pages, Firebase, firmware flashing & APK signing
+- [`docs/FINAL_TEST_AND_ACCEPTANCE_REPORT.md`](docs/FINAL_TEST_AND_ACCEPTANCE_REPORT.md) — Complete test results, hardware evidence & release blockers
+- [`docs/MEDICOPTER_USER_GUIDE.md`](docs/MEDICOPTER_USER_GUIDE.md) — Plain-English Patient and Operator workflows
+
 ## Automated Tests
 
 ```powershell
-cd backend; npm test
-cd ..\patient_app; flutter test
+cd backend; npm run test:all
+cd ..\patient_app; flutter test test/api_and_auth_test.dart test/demo_mode_test.dart test/models_and_formatters_test.dart test/patient_journey_widget_test.dart test/phase5_realtime_test.dart test/phase5_release_readiness_test.dart test/phase6_medicine_request_test.dart
 cd ..
+node tests/verify_medicopter.js
+node tests/verify_drone_map_marker.js
 node tests/verify_geofence.js
 node tests/verify_hardware_status.js
 node tests/verify_medicine_requests_dashboard.js
+node tests/verify_delivery_operations.js
+node tests/verify_phase3_dashboard_reliability.js
 node tests/verify_phase7_navigation_and_live_video.js
 ```

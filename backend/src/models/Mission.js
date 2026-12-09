@@ -23,8 +23,8 @@ const missionEventSchema = new mongoose.Schema(
 
 const missionSchema = new mongoose.Schema(
     {
-        missionId: { type: String, required: true, unique: true, index: true, trim: true, maxlength: 40 },
-        deviceId: { type: String, trim: true, maxlength: 64, default: 'MEDICOPTER-01', index: true },
+        missionId: { type: String, required: true, unique: true, trim: true, maxlength: 40 },
+        deviceId: { type: String, trim: true, maxlength: 64, default: 'MEDICOPTER-01' },
         title: { type: String, required: true, trim: true, minlength: 1, maxlength: 140 },
         destinationName: { type: String, required: true, trim: true, minlength: 1, maxlength: 140 },
         lat: { type: Number, required: true, min: -90, max: 90 },

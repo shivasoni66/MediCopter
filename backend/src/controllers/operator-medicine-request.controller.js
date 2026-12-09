@@ -1,5 +1,7 @@
 'use strict';
 
+const { normalizeIdParam } = require('../utils/request-validation');
+
 function createOperatorMedicineRequestController({ medicineRequestService }) {
     async function listRequests(req, res, next) {
         try {
@@ -89,7 +91,15 @@ function createOperatorMedicineRequestController({ medicineRequestService }) {
 
     async function getRequestById(req, res, next) {
         try {
-            const request = await medicineRequestService.getOperatorRequestById(req.params.requestId);
+            const requestId = normalizeIdParam(req.params.requestId, 64);
+            if (!requestId) {
+                return res.status(400).json({
+                    ok: false,
+                    code: 'VALIDATION_ERROR',
+                    error: 'Invalid medicine request identifier.'
+                });
+            }
+            const request = await medicineRequestService.getOperatorRequestById(requestId);
             if (!request) {
                 return res.status(404).json({
                     ok: false,
@@ -108,9 +118,17 @@ function createOperatorMedicineRequestController({ medicineRequestService }) {
 
     async function updateRequestStatus(req, res, next) {
         try {
-            const body = req.body && typeof req.body === 'object' ? req.body : {};
+            const requestId = normalizeIdParam(req.params.requestId, 64);
+            if (!requestId) {
+                return res.status(400).json({
+                    ok: false,
+                    code: 'VALIDATION_ERROR',
+                    error: 'Invalid medicine request identifier.'
+                });
+            }
+            const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
             const result = await medicineRequestService.updateRequestStatus({
-                requestId: req.params.requestId,
+                requestId,
                 nextStatus: body.status,
                 note: body.note,
                 operatorAuth: req.operatorAuth

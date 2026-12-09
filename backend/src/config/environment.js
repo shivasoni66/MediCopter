@@ -9,15 +9,6 @@ function normalizeOrigin(origin) {
     return String(origin || '').trim().replace(/\/+$/, '');
 }
 
-function normalizePrivateKey(rawValue) {
-    let key = String(rawValue || '').trim();
-    if (!key) return '';
-    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
-        key = key.slice(1, -1);
-    }
-    return key.replace(/\\n/g, '\n').trim();
-}
-
 function parseOrigins(rawOrigins) {
     return String(rawOrigins || '')
         .split(',')
@@ -96,23 +87,80 @@ function loadConfig(overrides = {}) {
             : process.env.OPERATOR_SESSION_SECRET || ''
     ).trim();
 
-    const firebaseProjectId = String(
-        overrides.firebaseProjectId !== undefined
-            ? overrides.firebaseProjectId
-            : process.env.FIREBASE_PROJECT_ID || ''
+    const nodeEnv = String(overrides.nodeEnv || process.env.NODE_ENV || 'development').trim();
+    const isProduction = nodeEnv === 'production';
+
+    const patientJwtSecret = String(
+        overrides.patientJwtSecret !== undefined
+            ? overrides.patientJwtSecret
+            : process.env.PATIENT_JWT_SECRET || ''
     ).trim();
 
-    const firebaseClientEmail = String(
-        overrides.firebaseClientEmail !== undefined
-            ? overrides.firebaseClientEmail
-            : process.env.FIREBASE_CLIENT_EMAIL || ''
+    const patientJwtRefreshSecret = String(
+        overrides.patientJwtRefreshSecret !== undefined
+            ? overrides.patientJwtRefreshSecret
+            : process.env.PATIENT_JWT_REFRESH_SECRET || ''
     ).trim();
 
-    const firebasePrivateKey = normalizePrivateKey(
-        overrides.firebasePrivateKey !== undefined
-            ? overrides.firebasePrivateKey
-            : process.env.FIREBASE_PRIVATE_KEY || ''
+    const patientJwtIssuer = String(
+        overrides.patientJwtIssuer !== undefined
+            ? overrides.patientJwtIssuer
+            : process.env.PATIENT_JWT_ISSUER || 'medicopter-backend'
+    ).trim() || 'medicopter-backend';
+
+    const patientJwtAudience = String(
+        overrides.patientJwtAudience !== undefined
+            ? overrides.patientJwtAudience
+            : process.env.PATIENT_JWT_AUDIENCE || 'medicopter-patient-app'
+    ).trim() || 'medicopter-patient-app';
+
+    const patientAccessTokenTtlSec = parsePositiveInt(
+        overrides.patientAccessTokenTtlSec,
+        process.env.PATIENT_ACCESS_TOKEN_TTL_SEC,
+        900
     );
+
+    const patientRefreshTokenTtlSec = parsePositiveInt(
+        overrides.patientRefreshTokenTtlSec,
+        process.env.PATIENT_REFRESH_TOKEN_TTL_SEC,
+        30 * 24 * 60 * 60
+    );
+
+    const bcryptRounds = Math.min(
+        14,
+        Math.max(8, parsePositiveInt(overrides.bcryptRounds, process.env.BCRYPT_ROUNDS, nodeEnv === 'test' ? 8 : 10))
+    );
+    const passwordResetTtlSec = Math.min(
+        3600,
+        Math.max(300, parsePositiveInt(overrides.passwordResetTtlSec, process.env.PASSWORD_RESET_TTL_SEC, 900))
+    );
+    const patientLoginWindowMs = parsePositiveInt(
+        overrides.patientLoginWindowMs,
+        process.env.PATIENT_LOGIN_RATE_WINDOW_MS,
+        15 * 60 * 1000
+    );
+    const patientLoginMaxAttempts = parsePositiveInt(
+        overrides.patientLoginMaxAttempts,
+        process.env.PATIENT_LOGIN_RATE_MAX,
+        20
+    );
+
+    const emailProvider = String(
+        overrides.emailProvider !== undefined ? overrides.emailProvider : process.env.EMAIL_PROVIDER || 'disabled'
+    ).trim().toLowerCase();
+
+    const emailFrom = String(
+        overrides.emailFrom !== undefined ? overrides.emailFrom : process.env.EMAIL_FROM || ''
+    ).trim();
+    const emailApiKey = String(
+        overrides.emailApiKey !== undefined ? overrides.emailApiKey : process.env.EMAIL_API_KEY || ''
+    ).trim();
+    const emailWebhookUrl = String(
+        overrides.emailWebhookUrl !== undefined ? overrides.emailWebhookUrl : process.env.EMAIL_WEBHOOK_URL || ''
+    ).trim();
+    const emailWebhookToken = String(
+        overrides.emailWebhookToken !== undefined ? overrides.emailWebhookToken : process.env.EMAIL_WEBHOOK_TOKEN || ''
+    ).trim();
 
     const cameraToken = String(
         overrides.cameraToken !== undefined ? overrides.cameraToken : process.env.CAMERA_TOKEN || ''
@@ -154,20 +202,30 @@ function loadConfig(overrides = {}) {
         Math.max(1, parsePositiveInt(overrides.cameraMaxViewers, process.env.CAMERA_MAX_VIEWERS, 4))
     );
 
-    const nodeEnv = String(overrides.nodeEnv || process.env.NODE_ENV || 'development').trim();
-
     return {
         nodeEnv,
-        isProduction: nodeEnv === 'production',
+        isProduction,
         host: '0.0.0.0',
         port: parsedPort,
         mongodbUri,
         deviceToken,
         operatorToken,
         operatorSessionSecret,
-        firebaseProjectId,
-        firebaseClientEmail,
-        firebasePrivateKey,
+        patientJwtSecret,
+        patientJwtRefreshSecret,
+        patientJwtIssuer,
+        patientJwtAudience,
+        patientAccessTokenTtlSec,
+        patientRefreshTokenTtlSec,
+        bcryptRounds,
+        passwordResetTtlSec,
+        patientLoginWindowMs,
+        patientLoginMaxAttempts,
+        emailProvider,
+        emailFrom,
+        emailApiKey,
+        emailWebhookUrl,
+        emailWebhookToken,
         cameraToken,
         allowedCameraIds,
         cameraMaxFrameBytes,
@@ -243,6 +301,5 @@ function loadConfig(overrides = {}) {
 
 module.exports = {
     loadConfig,
-    normalizeOrigin,
-    normalizePrivateKey
+    normalizeOrigin
 };

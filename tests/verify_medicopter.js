@@ -444,7 +444,7 @@ function createHarness() {
     assert.ok(elems['hw-cards-grid'].innerHTML.includes('Pixhawk motor output signals detected'));
     assert.ok(elems['hw-cards-grid'].innerHTML.includes('IR Payload Sensor (GPIO33)'));
     assert.ok(elems['hw-cards-grid'].innerHTML.includes('Video: Unavailable · Connection: Unknown'));
-    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Servo active; release status not reported.'));
+    assert.ok(elems['hw-cards-grid'].innerHTML.includes('Controls the mechanism that releases the medical kit.'));
     const rcCard = auditSnap.hardwareComponents.find((c) => c.id === 'rc');
     assert.strictEqual(rcCard.status, 'Unavailable');
     assert.ok(!rcCard.diagnostic.includes('-33') && !rcCard.telemetryAvailability.includes('-33'), 'FlySky must never substitute ESP32 Wi-Fi RSSI');

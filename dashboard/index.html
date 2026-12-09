@@ -1555,10 +1555,11 @@
             <!-- PAGE 5: HARDWARE STATUS -->
             <section id="page-hardware" class="page-section hidden flex flex-col gap-6">
                 <div>
-                    <h1 data-i18n="hw.title" class="mc-page-title">Hardware Status</h1>
-                    <p data-i18n="hw.subtitle" class="mc-supporting-text mt-1">Installed components and live connection status</p>
+                    <h1 data-i18n="hw.overviewTitle" class="mc-page-title">Hardware Overview</h1>
+                    <p data-i18n="hw.overviewSubtitle" class="mc-supporting-text mt-1">Check which parts of your MEDICOPTER are connected and working.</p>
                 </div>
-                <div id="hw-cards-grid" class="flex flex-col gap-6"></div>
+                <div id="hw-summary-grid" class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"></div>
+                <div id="hw-cards-grid" class="flex flex-col gap-7"></div>
             </section>
 
             <!-- PAGE 6: FLIGHT HISTORY -->
@@ -1591,23 +1592,89 @@
                 </div>
 
                 <div id="history-detail-panel" role="region" aria-labelledby="hist-det-id" aria-hidden="true"
-                    class="hidden bg-white border border-[#2563EB] rounded-[8px] p-4 mc-body-text flex flex-col gap-2">
-                    <div class="flex items-start justify-between gap-3 pb-2 border-b border-[#E2E8F0]">
-                        <h3 id="hist-det-id" class="mc-section-heading mc-tech-value min-w-0 break-words"></h3>
+                    class="hidden bg-white border border-[#2563EB] rounded-[8px] p-4 sm:p-5 mc-body-text flex flex-col gap-4">
+                    <div class="flex items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
+                        <div class="flex flex-1 flex-wrap items-center gap-2 min-w-0">
+                            <h3 id="hist-det-id" class="mc-section-heading mc-tech-value min-w-0 break-words"></h3>
+                            <span id="hist-det-status-badge" class="hidden mc-caption-label px-2.5 py-0.5 rounded-[6px] border whitespace-nowrap"></span>
+                        </div>
                         <button id="btn-hist-detail-close" type="button" aria-label="Close flight details"
                             data-i18n-title="hist.closeDetail" title="Close flight details"
                             class="mc-btn-compact h-8 w-8 shrink-0 rounded-[8px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#64748B] hover:text-[#1E293B] inline-flex items-center justify-center transition-colors">
                             <span class="material-symbols-outlined text-[20px]">close</span>
                         </button>
                     </div>
-                    <div class="break-words"><span data-i18n="hist.detDestLabel" class="text-[#64748B]">Destination &amp; Source:</span>
-                        <strong id="hist-det-dest" class="text-[#1E293B]"></strong>
+
+                    <div id="hist-route-notice" role="status" aria-live="polite" class="hidden"></div>
+
+                    <div id="hist-route-map-wrap" class="hidden flex flex-col gap-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-3 min-w-0">
+                                <span class="mc-card-title text-[#1E293B]" data-i18n="hist.routeMapTitle">Flight Route Map</span>
+                                <div class="flex flex-wrap items-center gap-3 mc-caption-label text-[#64748B]">
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-[#16A34A] inline-block border border-white shadow-xs"></span>
+                                        <span data-i18n="hist.legendStart">Start</span>
+                                    </span>
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="w-2.5 h-2.5 rounded-full bg-[#DC2626] inline-block border border-white shadow-xs"></span>
+                                        <span data-i18n="hist.legendEnd">End</span>
+                                    </span>
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="w-4 h-0.5 bg-[#2563EB] inline-block rounded-full"></span>
+                                        <span data-i18n="hist.legendPath">Recorded GPS Path</span>
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <div class="inline-flex rounded-[8px] border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
+                                    <button id="btn-hist-layer-sat" type="button" data-i18n="map.satellite" aria-pressed="true"
+                                        class="mc-btn-compact h-7 px-2.5 rounded-[6px] bg-white text-[#1E293B] border border-[#E2E8F0] transition-colors">Satellite</button>
+                                    <button id="btn-hist-layer-std" type="button" data-i18n="map.standard" aria-pressed="false"
+                                        class="mc-btn-compact h-7 px-2.5 rounded-[6px] text-[#64748B] hover:text-[#1E293B] font-medium transition-colors">Standard</button>
+                                </div>
+                                <button id="btn-hist-fit-route" type="button"
+                                    class="mc-btn-compact h-8 px-2.5 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] inline-flex items-center gap-1 transition-colors">
+                                    <span class="material-symbols-outlined text-[16px]">fit_screen</span>
+                                    <span data-i18n="hist.fitRoute">Fit Route</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="hist-route-map" class="w-full h-[260px] sm:h-[340px] rounded-[8px] border border-[#E2E8F0] bg-[#F8FAFC] overflow-hidden relative z-0"></div>
+
+                        <div id="hist-playback-bar"
+                            class="hidden bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-3 py-2.5 flex flex-wrap items-center gap-3">
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <button id="btn-hist-playback-toggle" type="button"
+                                    class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white inline-flex items-center gap-1.5 transition-colors">
+                                    <span id="hist-playback-icon" class="material-symbols-outlined text-[16px]">play_arrow</span>
+                                    <span id="hist-playback-label" data-i18n="hist.playback.play">Play</span>
+                                </button>
+                                <button id="btn-hist-playback-restart" type="button"
+                                    class="mc-btn-compact h-8 px-2.5 rounded-[8px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#1E293B] inline-flex items-center gap-1 transition-colors">
+                                    <span class="material-symbols-outlined text-[16px]">replay</span>
+                                    <span data-i18n="hist.playback.restart">Restart</span>
+                                </button>
+                            </div>
+                            <input id="hist-playback-slider" type="range" min="0" max="0" value="0" aria-label="Route playback timeline"
+                                class="hist-playback-slider flex-1 min-w-[140px]">
+                            <div id="hist-playback-readout" class="mc-caption-label mc-tech-value text-[#475569] tabular-nums break-words"></div>
+                        </div>
                     </div>
-                    <div class="break-words"><span data-i18n="hist.detRouteLabel" class="text-[#64748B]">Route:</span> <span
-                            id="hist-det-route" class="mc-body-text"></span></div>
-                    <div class="break-words"><span data-i18n="hist.detSummaryLabel" class="text-[#64748B]">Summary:</span> <span
-                            id="hist-det-summary"
-                            class="mc-body-text tabular-nums"></span></div>
+
+                    <div id="hist-route-metrics" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+
+                    <div class="pt-2 border-t border-[#E2E8F0] flex flex-col gap-1.5 mc-supporting-text">
+                        <div class="break-words"><span data-i18n="hist.detDestLabel" class="text-[#64748B]">Destination &amp; Source:</span>
+                            <strong id="hist-det-dest" class="text-[#1E293B]"></strong>
+                        </div>
+                        <div class="break-words"><span data-i18n="hist.detRouteLabel" class="text-[#64748B]">Route:</span> <span
+                                id="hist-det-route" class="mc-body-text"></span></div>
+                        <div class="break-words"><span data-i18n="hist.detSummaryLabel" class="text-[#64748B]">Summary:</span> <span
+                                id="hist-det-summary"
+                                class="mc-body-text tabular-nums"></span></div>
+                    </div>
                 </div>
 
                 <div class="bg-white border border-[#E2E8F0] rounded-[8px] overflow-x-auto">

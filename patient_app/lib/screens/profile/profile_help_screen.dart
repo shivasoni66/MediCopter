@@ -1,124 +1,91 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../core/errors/app_exception.dart';
 import '../../core/theme/app_theme.dart';
 import '../../demo/demo_data.dart';
 import '../../demo/demo_scenario_notifier.dart';
+import '../../navigation/app_router.dart';
 import '../../state/auth_notifier.dart';
-import '../../state/delivery_notifier.dart';
-import '../../state/notifications_notifier.dart';
 import '../../state/providers.dart';
-import '../../widgets/medicopter_logo.dart';
 import '../../widgets/state_views.dart';
-import '../../widgets/status_badge.dart';
 
 class ProfileHelpScreen extends ConsumerWidget {
   const ProfileHelpScreen({super.key});
 
-  Future<void> _confirmSignOut(
-    BuildContext context,
-    WidgetRef ref, {
-    required bool isDemoMode,
-  }) async {
+  Future<void> _confirmSignOut(BuildContext context, WidgetRef ref) async {
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(isDemoMode ? 'Exit Demo Mode?' : 'Sign out?'),
-        content: Text(
-          isDemoMode
-              ? 'This exits the local demo session without affecting any real patient or backend records.'
-              : 'You will need to verify your phone number again to view your MEDICOPTER delivery.',
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign Out'),
+        content: const Text(
+          'Sign out of MEDICOPTER on this device? You can sign back in any time with your registered mobile number.',
         ),
         actions: <Widget>[
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
+            onPressed: () => Navigator.of(ctx).pop(false),
             child: const Text('Cancel'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(isDemoMode ? 'Exit Demo' : 'Sign Out'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Sign Out'),
           ),
         ],
       ),
     );
+    if (confirmed == true) {
+      await ref.read(authProvider.notifier).signOut();
+    }
+  }
 
+  Future<void> _confirmSignOutAll(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign Out All Devices'),
+        content: const Text(
+          'Revoke every active MEDICOPTER login session for your phone number across all devices?',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Revoke All Sessions'),
+          ),
+        ],
+      ),
+    );
     if (confirmed != true) return;
-    await ref.read(deliveryProvider.notifier).resetSession();
-    ref.read(notificationsProvider.notifier).clear();
-    await ref.read(authProvider.notifier).signOut();
+
+    try {
+      await ref.read(authProvider.notifier).signOutAllSessions();
+    } on AppException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message)),
+        );
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authProvider);
-    final isDemoMode = ref.watch(isDemoModeProvider);
-    final activeScenario = ref.watch(demoScenarioProvider);
     final profile = authState.profile;
+    final isDemoMode = ref.watch(isDemoModeProvider);
+    final currentScenario = ref.watch(demoScenarioProvider);
 
     return Scaffold(
       backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: const Text('Profile & Help'),
-        actions: <Widget>[
-          if (isDemoMode)
-            const Padding(
-              padding: EdgeInsets.only(right: 12),
-              child: DemoModeBadge(),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Profile & Help')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
         children: <Widget>[
-          const SectionHeader(title: 'Patient Information'),
-          const SizedBox(height: 10),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: <Widget>[
-                  CircleAvatar(
-                    radius: 26,
-                    backgroundColor: AppColors.medicalRedSoft,
-                    child: Text(
-                      (profile?.displayName.isNotEmpty ?? false)
-                          ? profile!.displayName[0].toUpperCase()
-                          : 'P',
-                      style: const TextStyle(
-                        color: AppColors.medicalRed,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          profile?.displayName ?? 'Patient Account',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          profile?.phoneNumberMasked ?? 'Phone verified',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Language: ${profile?.languageLabel ?? 'English'}',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 20),
-          const SectionHeader(title: 'Help & Privacy'),
+          const SectionHeader(title: 'Patient Account'),
           const SizedBox(height: 10),
           Card(
             child: Padding(
@@ -126,51 +93,100 @@ class ProfileHelpScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const _HelpBullet(
-                    icon: Icons.radar_outlined,
-                    title: 'If live tracking shows STALE or OFFLINE',
-                    body: 'Temporary network gaps can pause live map coordinates. Pull down on the Home screen or tap Refresh on the map to check the latest position.',
+                  _ProfileRow(
+                    icon: Icons.person_outline,
+                    label: 'Name',
+                    value: profile?.displayName ?? 'MEDICOPTER Patient',
                   ),
-                  const Divider(height: 24),
-                  const _HelpBullet(
-                    icon: Icons.support_agent_outlined,
-                    title: 'Need urgent delivery assistance?',
-                    body: 'Contact your hospital pharmacy or care coordinator directly using your patient registration number.',
+                  const Divider(height: 22),
+                  _ProfileRow(
+                    icon: Icons.badge_outlined,
+                    label: 'Patient ID',
+                    value: profile?.patientId ?? 'Unavailable',
                   ),
-                  const Divider(height: 24),
-                  const _HelpBullet(
-                    icon: Icons.shield_outlined,
-                    title: 'Privacy & Permissions',
-                    body: 'This app only displays your assigned medical delivery. It does not collect background device location, contacts, or camera access.',
+                  const Divider(height: 22),
+                  _ProfileRow(
+                    icon: Icons.email_outlined,
+                    label: 'Email Address',
+                    value: authState.emailDisplay.isNotEmpty
+                        ? authState.emailDisplay
+                        : 'Patient Account',
+                  ),
+                  const Divider(height: 22),
+                  _ProfileRow(
+                    icon: Icons.translate_outlined,
+                    label: 'Preferred Language',
+                    value: profile?.languageLabel ?? 'English',
+                  ),
+                  const Divider(height: 22),
+                  _ProfileRow(
+                    icon: Icons.verified_user_outlined,
+                    label: 'Session Security',
+                    value: isDemoMode
+                        ? 'Development Demo Session (Local Only)'
+                        : 'Active Encrypted JWT Session',
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 20),
-          const SectionHeader(title: 'About'),
+          const SizedBox(height: 22),
+          const SectionHeader(title: 'Medicine Requests'),
           const SizedBox(height: 10),
           Card(
+            child: Column(
+              children: <Widget>[
+                ListTile(
+                  leading: const Icon(
+                    Icons.add_circle_outline,
+                    color: AppColors.medicalRed,
+                  ),
+                  title: const Text('Request Medicine Delivery'),
+                  subtitle: const Text(
+                    'Submit dosage and delivery address details for review',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push(AppRoutes.requestMedicine),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.list_alt_outlined),
+                  title: const Text('My Medicine Requests'),
+                  subtitle: const Text(
+                    'Review submission status and linked drone deliveries',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push(AppRoutes.myRequests),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          const SectionHeader(title: 'Safety & Support'),
+          const SizedBox(height: 10),
+          const Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
+              padding: EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const MedicopterLogo(size: 40),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          'MEDICOPTER Patient App',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Version 1.0.0 • Medical Drone Delivery Tracking',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
+                  Text(
+                    'During Drone Arrival',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 15,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    '• Keep at least 5 meters clear of the landing/drop zone while rotors are spinning.\n'
+                    '• Wait until the MEDICOPTER operator completes release before collecting the package.\n'
+                    '• Do not attempt to control or redirect the drone from the app — tracking is read-only.',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      color: AppColors.textSecondary,
+                      height: 1.45,
                     ),
                   ),
                 ],
@@ -178,60 +194,42 @@ class ProfileHelpScreen extends ConsumerWidget {
             ),
           ),
           if (isDemoMode) ...<Widget>[
-            const SizedBox(height: 20),
-            const SectionHeader(
-              title: 'Developer Demo Controls',
-              trailing: DemoModeBadge(label: 'SIMULATED'),
-            ),
+            const SizedBox(height: 22),
+            const SectionHeader(title: 'Development Demo Controls'),
             const SizedBox(height: 10),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Text(
-                      'Demo Scenarios',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Switch local simulated tracking and delivery states without connecting to Firebase, backend APIs, or drone hardware.',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<DemoScenario>(
-                      initialValue: activeScenario,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Active Demo Scenario',
+                    const Text(
+                      'Switch local simulated tracking and delivery states (never affects live hardware):',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: AppColors.textSecondary,
                       ),
-                      items: DemoScenario.values
-                          .map(
-                            (scenario) => DropdownMenuItem<DemoScenario>(
-                              value: scenario,
-                              child: Text(scenario.title),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (selected) {
-                        if (selected == null) return;
-                        ref
-                            .read(demoScenarioProvider.notifier)
-                            .setScenario(selected);
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      activeScenario.subtitle,
-                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    OutlinedButton.icon(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: <Widget>[
+                        for (final scenario in DemoScenario.values)
+                          ChoiceChip(
+                            label: Text(scenario.title),
+                            selected: currentScenario == scenario,
+                            onSelected: (_) => ref
+                                .read(demoScenarioProvider.notifier)
+                                .setScenario(scenario),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
                       onPressed: () =>
                           ref.read(demoScenarioProvider.notifier).resetDemo(),
-                      icon: const Icon(Icons.restart_alt, size: 18),
-                      label: const Text('Reset Demo'),
+                      child: const Text('Reset Demo Data'),
                     ),
                   ],
                 ),
@@ -239,49 +237,61 @@ class ProfileHelpScreen extends ConsumerWidget {
             ),
           ],
           const SizedBox(height: 24),
-          OutlinedButton.icon(
-            onPressed: () =>
-                _confirmSignOut(context, ref, isDemoMode: isDemoMode),
-            icon: const Icon(Icons.logout, color: AppColors.medicalRed),
-            label: Text(
-              isDemoMode ? 'Exit Demo' : 'Sign Out',
-              style: const TextStyle(color: AppColors.medicalRed),
-            ),
-            style: OutlinedButton.styleFrom(
-              side: const BorderSide(color: AppColors.medicalRedBorder),
-            ),
+          PrimaryActionButton(
+            key: const Key('sign-out-button'),
+            label: 'Sign Out',
+            icon: Icons.logout_rounded,
+            isLoading: authState.isBusy,
+            onPressed: () => _confirmSignOut(context, ref),
           ),
+          if (!isDemoMode) ...<Widget>[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              key: const Key('sign-out-all-button'),
+              onPressed: authState.isBusy
+                  ? null
+                  : () => _confirmSignOutAll(context, ref),
+              icon: const Icon(Icons.devices_other_outlined),
+              label: const Text('Sign Out From All Devices'),
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-class _HelpBullet extends StatelessWidget {
-  const _HelpBullet({
+class _ProfileRow extends StatelessWidget {
+  const _ProfileRow({
     required this.icon,
-    required this.title,
-    required this.body,
+    required this.label,
+    required this.value,
   });
 
   final IconData icon;
-  final String title;
-  final String body;
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Icon(icon, size: 20, color: AppColors.textSecondary),
+        Icon(icon, size: 19, color: AppColors.textMuted),
         const SizedBox(width: 10),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(title, style: Theme.of(context).textTheme.titleSmall),
+              Text(label, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 2),
-              Text(body, style: Theme.of(context).textTheme.bodyMedium),
+              Text(
+                value,
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
             ],
           ),
         ),

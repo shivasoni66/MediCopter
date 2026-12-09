@@ -1796,6 +1796,54 @@
             return this._apiRequest(q ? `/api/missions?${q}` : '/api/missions');
         }
 
+        async fetchFlightById(flightId) {
+            const clean = String(flightId || '').trim();
+            if (!clean) return { ok: false, error: 'Invalid flight ID' };
+            if (!this._getResolvedApiUrl()) {
+                const local = this.flightHistory.find((f) => String(f.flightId) === clean) || null;
+                return local ? { ok: true, data: { flight: local } } : { ok: false, status: 404, error: 'Flight record not found.' };
+            }
+            const res = await this._apiRequest(`/api/flights/${encodeURIComponent(clean)}`);
+            if (res.ok && res.data && res.data.flight) {
+                const updated = res.data.flight;
+                const idx = this.flightHistory.findIndex((f) => String(f.flightId) === String(updated.flightId));
+                if (idx >= 0) {
+                    this.flightHistory[idx] = { ...this.flightHistory[idx], ...updated };
+                } else {
+                    this.flightHistory.unshift(updated);
+                }
+                this._emit();
+            }
+            return res;
+        }
+
+        async fetchMissionRoute(missionId) {
+            const clean = String(missionId || '').trim();
+            if (!clean) return { ok: false, error: 'Invalid mission ID' };
+            if (!this._getResolvedApiUrl()) {
+                const localMis = this.missions.find((m) => String(m.id) === clean) || null;
+                const localFlt = this.flightHistory.find((f) => String(f.missionCode) === clean) || null;
+                if (!localMis && !localFlt) return { ok: false, status: 404, error: 'Mission route not found.' };
+                const pts = localFlt && Array.isArray(localFlt.routePoints) ? localFlt.routePoints : [];
+                return {
+                    ok: true,
+                    data: {
+                        route: {
+                            id: clean,
+                            missionId: clean,
+                            title: (localMis && localMis.title) || (localFlt && localFlt.missionTitle) || null,
+                            destinationName: (localMis && localMis.destinationName) || (localFlt && localFlt.destination) || null,
+                            routeStatus: (localFlt && localFlt.routeStatus) || (pts.length ? 'complete' : 'none'),
+                            distanceMeters: localFlt ? localFlt.distanceMeters : null,
+                            pointCount: pts.length,
+                            routePoints: pts
+                        }
+                    }
+                };
+            }
+            return this._apiRequest(`/api/missions/${encodeURIComponent(clean)}/route`);
+        }
+
         async fetchDeliveries({ status, deviceId, patientId, medicineRequestId, limit = 100 } = {}) {
             const params = new URLSearchParams();
             params.set('limit', String(limit));
@@ -2445,7 +2493,10 @@
                     if (!isCurrentSock()) return;
                     const flight = evt && evt.flight ? evt.flight : evt;
                     if (!flight || !flight.flightId) return;
-                    if (!this.flightHistory.some((f) => f.flightId === flight.flightId)) {
+                    const idx = this.flightHistory.findIndex((f) => f.flightId === flight.flightId);
+                    if (idx >= 0) {
+                        this.flightHistory[idx] = { ...this.flightHistory[idx], ...flight };
+                    } else {
                         this.flightHistory.unshift(flight);
                         if (this.flightHistory.length > 100) this.flightHistory.pop();
                     }
@@ -3328,6 +3379,51 @@
             return true;
         }
 
+        _appendSessionRoutePoint(sess, nowMs) {
+            const s = this.state;
+            const validGps =
+                typeof s.lat === 'number' &&
+                Number.isFinite(s.lat) &&
+                s.lat >= -90 &&
+                s.lat <= 90 &&
+                typeof s.lng === 'number' &&
+                Number.isFinite(s.lng) &&
+                s.lng >= -180 &&
+                s.lng <= 180 &&
+                !(s.lat === 0 && s.lng === 0) &&
+                s.gpsFix !== 'No Fix';
+            if (!validGps) {
+                if (sess.routePoints.length >= 1) sess.routeHadGap = true;
+                return;
+            }
+            const tsMs = typeof s.timestampMs === 'number' && Number.isFinite(s.timestampMs) && s.timestampMs >= 1577836800000
+                ? Math.round(s.timestampMs)
+                : Math.round(nowMs);
+            const pt = {
+                lat: Number(s.lat.toFixed(7)),
+                lng: Number(s.lng.toFixed(7)),
+                altitude: typeof s.altitude === 'number' && Number.isFinite(s.altitude)
+                    ? Number(s.altitude.toFixed(2))
+                    : (typeof s.agl === 'number' && Number.isFinite(s.agl) ? Number(s.agl.toFixed(2)) : null),
+                timestamp: new Date(tsMs).toISOString(),
+                timestampMs: tsMs,
+                groundSpeed: typeof s.groundSpeed === 'number' && Number.isFinite(s.groundSpeed) ? Number(s.groundSpeed.toFixed(2)) : null,
+                heading: typeof s.heading === 'number' && Number.isFinite(s.heading) ? Number(s.heading.toFixed(1)) : null
+            };
+            const prev = sess.routePoints.length ? sess.routePoints[sess.routePoints.length - 1] : null;
+            if (prev) {
+                if (Math.abs(prev.lat - pt.lat) < 1e-7 && Math.abs(prev.lng - pt.lng) < 1e-7) return;
+                const dist = global.MedicopterUIHelpers && typeof global.MedicopterUIHelpers.haversineMeters === 'function'
+                    ? global.MedicopterUIHelpers.haversineMeters(prev.lat, prev.lng, pt.lat, pt.lng)
+                    : 999;
+                const altDiff = prev.altitude !== null && pt.altitude !== null ? Math.abs(pt.altitude - prev.altitude) : 0;
+                if (dist < 1.0 && altDiff < 0.5) return;
+            }
+            if (sess.routePoints.length < 5000) {
+                sess.routePoints.push(pt);
+            }
+        }
+
         _trackConfirmedFlightSession(nowMs) {
             const s = this.state;
             const isAirborneEvidence =
@@ -3345,8 +3441,12 @@
                     maxSpeed: s.groundSpeed !== null ? s.groundSpeed : 0,
                     minVoltage: s.voltage,
                     missionCode: activeMission ? activeMission.id : 'Unassigned',
-                    destination: activeMission ? activeMission.destinationName : 'None Assigned'
+                    missionTitle: activeMission ? (activeMission.title || null) : null,
+                    destination: activeMission ? activeMission.destinationName : 'None Assigned',
+                    routePoints: [],
+                    routeHadGap: false
                 };
+                this._appendSessionRoutePoint(s.activeFlightSession, nowMs);
                 this._addLog('Flight', `Observed armed airborne telemetry session started (${s.flightMode || 'UNKNOWN'}).`);
                 return;
             }
@@ -3359,14 +3459,23 @@
                 if (s.voltage !== null) {
                     sess.minVoltage = sess.minVoltage === null ? s.voltage : Math.min(sess.minVoltage, s.voltage);
                 }
+                this._appendSessionRoutePoint(sess, nowMs);
 
                 if (s.armed === false) {
                     const durationSec = Math.max(1, Math.round((nowMs - sess.startMs) / 1000));
+                    const pts = Array.isArray(sess.routePoints) ? sess.routePoints : [];
+                    const distMeters = global.MedicopterUIHelpers && typeof global.MedicopterUIHelpers.computeRouteDistanceMeters === 'function'
+                        ? (pts.length >= 2 ? global.MedicopterUIHelpers.computeRouteDistanceMeters(pts) : (pts.length === 1 ? 0 : null))
+                        : null;
+                    const routeStatus = pts.length === 0 ? 'none' : (pts.length === 1 || sess.routeHadGap ? 'incomplete' : 'complete');
                     const record = {
                         flightId: `FLT-${nowMs.toString().slice(-6)}`,
                         missionCode: sess.missionCode,
+                        missionTitle: sess.missionTitle || null,
                         startTime: sess.startTime,
                         endTime: formatTime(new Date(nowMs)),
+                        startedAt: new Date(sess.startMs).toISOString(),
+                        endedAt: new Date(nowMs).toISOString(),
                         dateTime: new Date(nowMs).toLocaleString(),
                         durationSec,
                         maxAltitude: +sess.maxAltitude.toFixed(1),
@@ -3377,8 +3486,16 @@
                         storageType: 'Local Browser Storage',
                         destination: sess.destination,
                         waypoints: [...s.waypoints],
-                        trailPointsCount: s.trail.length,
-                        payloadStatus: s.payloadStatus
+                        trailPointsCount: pts.length > 0 ? pts.length : s.trail.length,
+                        payloadStatus: s.payloadStatus,
+                        routeStatus,
+                        distanceMeters: distMeters,
+                        routePointsCount: pts.length,
+                        routeHadGap: Boolean(sess.routeHadGap),
+                        hasRoute: pts.length > 0,
+                        startPoint: pts.length ? pts[0] : null,
+                        endPoint: pts.length ? pts[pts.length - 1] : null,
+                        routePoints: pts
                     };
                     this.flightHistory.unshift(record);
                     if (this.flightHistory.length > 50) this.flightHistory.pop();

@@ -1,7 +1,5 @@
 'use strict';
 
-const Patient = require('../models/Patient');
-const { normalizePhoneE164 } = require('../models/Patient');
 const { timingSafeTokenMatch } = require('./device-auth');
 const { verifySignedSessionToken } = require('./operator-auth');
 const { createLogger } = require('../utils/logger');
@@ -61,123 +59,7 @@ function rejectIfNonPatientHeaderToken(req, config, providedBearer) {
     return null;
 }
 
-function mapFirebaseVerifyError(err) {
-    const code = err && typeof err.code === 'string' ? err.code : '';
-    if (code === 'PATIENT_AUTH_UNCONFIGURED') {
-        return {
-            statusCode: 503,
-            code: 'PATIENT_AUTH_UNCONFIGURED',
-            error: 'Patient authentication is unavailable: Firebase Admin is not configured.'
-        };
-    }
-    if (code === 'auth/id-token-expired') {
-        return {
-            statusCode: 401,
-            code: 'PATIENT_TOKEN_EXPIRED',
-            error: 'Unauthorized: Firebase session expired; please sign in again.'
-        };
-    }
-    if (code === 'auth/id-token-revoked') {
-        return {
-            statusCode: 401,
-            code: 'PATIENT_TOKEN_REVOKED',
-            error: 'Unauthorized: Firebase session has been revoked; please sign in again.'
-        };
-    }
-    return {
-        statusCode: 401,
-        code: 'PATIENT_AUTH_INVALID',
-        error: 'Unauthorized: invalid Firebase patient token.'
-    };
-}
-
-async function resolveAndLinkPatient({ verifiedUid, normalizedPhone }) {
-    const now = new Date();
-    const uidConflict = await Patient.exists({
-        firebaseUid: verifiedUid,
-        phoneE164: { $ne: normalizedPhone }
-    });
-    if (uidConflict) {
-        return {
-            ok: false,
-            statusCode: 403,
-            code: 'PATIENT_UID_CONFLICT',
-            error: 'Forbidden: this Firebase identity is already linked to another patient account.'
-        };
-    }
-
-    try {
-        const linked = await Patient.findOneAndUpdate(
-            {
-                phoneE164: normalizedPhone,
-                status: 'active',
-                $or: [
-                    { firebaseUid: null },
-                    { firebaseUid: { $exists: false } },
-                    { firebaseUid: verifiedUid }
-                ]
-            },
-            {
-                $set: {
-                    firebaseUid: verifiedUid,
-                    lastLoginAt: now
-                }
-            },
-            { new: true }
-        );
-
-        if (linked) {
-            return { ok: true, patient: linked };
-        }
-    } catch (err) {
-        if (err && err.code === 11000) {
-            return {
-                ok: false,
-                statusCode: 403,
-                code: 'PATIENT_UID_CONFLICT',
-                error: 'Forbidden: this Firebase identity is already linked to another patient account.'
-            };
-        }
-        throw err;
-    }
-
-    const existing = await Patient.findOne({ phoneE164: normalizedPhone });
-    if (!existing) {
-        return {
-            ok: false,
-            statusCode: 403,
-            code: 'PATIENT_NOT_ENROLLED',
-            error: 'Forbidden: no enrolled patient account matches this phone number.'
-        };
-    }
-
-    if (existing.status === 'suspended') {
-        return {
-            ok: false,
-            statusCode: 403,
-            code: 'PATIENT_SUSPENDED',
-            error: 'Forbidden: patient account is suspended.'
-        };
-    }
-
-    if (existing.firebaseUid && existing.firebaseUid !== verifiedUid) {
-        return {
-            ok: false,
-            statusCode: 403,
-            code: 'PATIENT_UID_MISMATCH',
-            error: 'Forbidden: patient account is already linked to another Firebase identity.'
-        };
-    }
-
-    return {
-        ok: false,
-        statusCode: 403,
-        code: 'PATIENT_ACCESS_DENIED',
-        error: 'Forbidden: patient account access denied.'
-    };
-}
-
-function createRequirePatientAuth({ config, dbManager, firebaseManager }) {
+function createRequirePatientAuth({ config, patientAuthService }) {
     return async function requirePatientAuth(req, res, next) {
         const bearerToken = extractBearerToken(req);
         const nonPatientErr = rejectIfNonPatientHeaderToken(req, config, bearerToken);
@@ -193,79 +75,26 @@ function createRequirePatientAuth({ config, dbManager, firebaseManager }) {
             return res.status(401).json({
                 ok: false,
                 code: 'PATIENT_AUTH_REQUIRED',
-                error: 'Unauthorized: Firebase Bearer token required.'
-            });
-        }
-
-        const fbStatus = firebaseManager ? firebaseManager.getStatus() : { ready: false };
-        if (!fbStatus.ready) {
-            return res.status(503).json({
-                ok: false,
-                code: 'PATIENT_AUTH_UNCONFIGURED',
-                error: 'Patient authentication is unavailable: Firebase Admin is not configured.'
-            });
-        }
-
-        let decoded;
-        try {
-            decoded = await firebaseManager.verifyIdToken(bearerToken, true);
-        } catch (err) {
-            const mapped = mapFirebaseVerifyError(err);
-            log.warn('Rejected patient Firebase token', { code: mapped.code });
-            return res.status(mapped.statusCode).json({
-                ok: false,
-                code: mapped.code,
-                error: mapped.error
-            });
-        }
-
-        const verifiedUid = decoded && typeof decoded.uid === 'string' && decoded.uid.trim()
-            ? decoded.uid.trim()
-            : '';
-        if (!verifiedUid) {
-            return res.status(401).json({
-                ok: false,
-                code: 'PATIENT_AUTH_INVALID',
-                error: 'Unauthorized: invalid Firebase token subject.'
-            });
-        }
-
-        const normalizedPhone = normalizePhoneE164(decoded && decoded.phone_number);
-        if (!normalizedPhone) {
-            return res.status(401).json({
-                ok: false,
-                code: 'PATIENT_PHONE_UNVERIFIED',
-                error: 'Unauthorized: verified phone number claim is required.'
-            });
-        }
-
-        if (!dbManager || !dbManager.getStatus().connected) {
-            return res.status(503).json({
-                ok: false,
-                code: 'DB_UNAVAILABLE',
-                error: 'MongoDB Atlas is unavailable.'
+                error: 'Unauthorized: Patient Bearer JWT required.'
             });
         }
 
         try {
-            const resolution = await resolveAndLinkPatient({ verifiedUid, normalizedPhone });
-            if (!resolution.ok) {
-                log.warn('Denied patient authentication', {
-                    code: resolution.code,
-                    uid: verifiedUid
-                });
-                return res.status(resolution.statusCode).json({
+            const verification = await patientAuthService.verifyAccessSession(bearerToken);
+            if (!verification.ok) {
+                log.warn('Rejected patient access token', { code: verification.code });
+                return res.status(verification.statusCode || 401).json({
                     ok: false,
-                    code: resolution.code,
-                    error: resolution.error
+                    code: verification.code || 'PATIENT_AUTH_INVALID',
+                    error: verification.error || 'Unauthorized: invalid patient access token.'
                 });
             }
 
-            req.patient = resolution.patient;
+            req.patient = verification.patient;
+            req.patientSession = verification.session;
             req.patientAuth = {
-                uid: verifiedUid,
-                phoneE164: normalizedPhone,
-                patientId: resolution.patient.patientId
+                patientId: verification.patient.patientId,
+                sessionId: verification.session.sessionId
             };
             return next();
         } catch (err) {
@@ -276,6 +105,6 @@ function createRequirePatientAuth({ config, dbManager, firebaseManager }) {
 
 module.exports = {
     extractBearerToken,
-    createRequirePatientAuth,
-    resolveAndLinkPatient
+    rejectIfNonPatientHeaderToken,
+    createRequirePatientAuth
 };

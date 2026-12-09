@@ -1151,3 +1151,65 @@ html[data-theme="dark"] #page-live-video #btn-cam-fullscreen {
 html[data-theme="dark"] #page-live-video #btn-cam-fullscreen:hover {
     background-color: rgba(37, 99, 235, 0.24);
 }
+
+/* Flight History Route Map, Markers & Playback */
+#page-history #history-detail-panel {
+    border-color: var(--border-subtle);
+}
+
+.mc-route-marker-playback {
+    border-radius: 9999px;
+    border: 2.5px solid #FFFFFF;
+    box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.28), 0 2px 6px rgba(15, 23, 42, 0.45);
+}
+
+.hist-playback-slider {
+    accent-color: #2563EB;
+    cursor: pointer;
+    height: 6px;
+}
+
+html[data-theme="dark"] #page-history #hist-route-metrics > div {
+    background-color: var(--bg-surface-muted);
+    border-color: var(--border-subtle);
+}
+
+html[data-theme="dark"] #page-history #hist-playback-bar,
+html[data-theme="dark"] #page-history #hist-route-map {
+    background-color: var(--bg-surface-muted);
+    border-color: var(--border-subtle);
+}
+
+html[data-theme="dark"] #page-history #hist-route-notice {
+    border-color: var(--border-subtle);
+}
+
+html[data-theme="dark"] #page-history #hist-playback-readout {
+    color: var(--text-secondary);
+}
+
+/* Hardware Overview Student-Friendly Cards & Collapsible Details */
+#page-hardware .hw-card {
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+#page-hardware .hw-card:hover {
+    border-color: var(--border-input);
+}
+
+#page-hardware .hw-card-trigger {
+    cursor: pointer;
+}
+
+#page-hardware .hw-card-trigger:focus-visible {
+    outline: 2px solid var(--primary-blue);
+    outline-offset: -2px;
+}
+
+#page-hardware .hw-card[data-expanded="true"] {
+    border-color: var(--border-input);
+}
+
+html[data-theme="dark"] #page-hardware .hw-card[data-expanded="true"] {
+    border-color: rgba(88, 166, 255, 0.35);
+}

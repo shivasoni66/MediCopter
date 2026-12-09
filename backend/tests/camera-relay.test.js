@@ -147,10 +147,9 @@ function attemptWsUpgrade(url, headers = {}) {
 }
 
 (async () => {
+    process.env.LOG_LEVEL = 'silent';
     const mongo = await startEphemeralMongod();
-    const patientTokens = new Map([
-        ['tok-cam-pat', { uid: 'fb-cam-pat-1', phone_number: '+919877770001' }]
-    ]);
+    const TEST_PAT_JWT_SECRET = 'test-cam-patient-jwt-secret-0123456789abcdef';
 
     // 1. Fail-closed verification when CAMERA_TOKEN is unset
     const unconfiguredApp = createBackendApp({
@@ -161,6 +160,7 @@ function attemptWsUpgrade(url, headers = {}) {
         deviceToken: TEST_DEVICE_TOKEN,
         operatorToken: TEST_OPERATOR_TOKEN,
         operatorSessionSecret: TEST_OP_SECRET,
+        patientJwtSecret: TEST_PAT_JWT_SECRET,
         cameraToken: '',
         defaultDeviceId: 'MEDICOPTER-01',
         allowedDeviceIds: ['MEDICOPTER-01'],
@@ -199,6 +199,7 @@ function attemptWsUpgrade(url, headers = {}) {
             deviceToken: TEST_DEVICE_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SECRET,
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             cameraToken: TEST_CAMERA_TOKEN,
             defaultDeviceId: 'MEDICOPTER-01',
             allowedDeviceIds: ['MEDICOPTER-01'],
@@ -209,14 +210,6 @@ function attemptWsUpgrade(url, headers = {}) {
             cameraHeartbeatTimeoutMs: 5000,
             cameraMaxViewers: 2,
             allowedOrigins: [TEST_ORIGIN]
-        },
-        {
-            firebaseAuth: {
-                async verifyIdToken(tok) {
-                    if (!patientTokens.has(tok)) throw Object.assign(new Error('invalid'), { code: 'auth/id-token-expired' });
-                    return patientTokens.get(tok);
-                }
-            }
         }
     );
 
@@ -227,13 +220,13 @@ function attemptWsUpgrade(url, headers = {}) {
         const wsBase = `ws://127.0.0.1:${port}`;
 
         await Patient.deleteMany({});
-        await Patient.create({
+        const camPatient = await Patient.create({
             patientId: 'PAT-CAM-1',
-            firebaseUid: null,
             phoneE164: '+919877770001',
             displayName: 'Camera Isolation Patient',
             status: 'active'
         });
+        const tokCamPat = (await app.patientAuthService.createSessionForPatient(camPatient)).tokens.accessToken;
 
         // 2a. Auth checks on /camera WS
         assert.strictEqual((await attemptWsUpgrade(`${wsBase}/camera`)).statusCode, 401);
@@ -249,7 +242,7 @@ function attemptWsUpgrade(url, headers = {}) {
         assert.strictEqual((await fetch(`${baseUrl}/api/cameras`)).status, 401);
         assert.strictEqual((await fetch(`${baseUrl}/api/cameras/MEDICOPTER-01/status`)).status, 401);
         assert.strictEqual((await fetch(`${baseUrl}/api/cameras`, {
-            headers: { Authorization: 'Bearer tok-cam-pat' }
+            headers: { Authorization: `Bearer ${tokCamPat}` }
         })).status, 401);
         assert.strictEqual((await fetch(`${baseUrl}/api/cameras`, {
             headers: { Authorization: `Bearer ${TEST_CAMERA_TOKEN}` }
@@ -342,7 +335,7 @@ function attemptWsUpgrade(url, headers = {}) {
         const patSocket = await new Promise((resolve, reject) => {
             const s = ioClient(`${baseUrl}/patient`, {
                 transports: ['websocket', 'polling'],
-                auth: { token: 'tok-cam-pat' },
+                auth: { token: tokCamPat },
                 extraHeaders: { Origin: TEST_ORIGIN },
                 reconnection: false
             });
@@ -496,7 +489,7 @@ function attemptWsUpgrade(url, headers = {}) {
 
         const reqCreate = await fetch(`${baseUrl}/api/patient/medicine-requests`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-cam-pat' },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokCamPat}` },
             body: JSON.stringify({
                 medicineName: 'Paracetamol',
                 medicineForm: 'tablet',

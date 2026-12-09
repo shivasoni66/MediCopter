@@ -7,10 +7,13 @@ import '../demo/demo_tracking_simulator.dart';
 import '../repositories/delivery_repository.dart';
 import '../repositories/medicine_request_repository.dart';
 import '../repositories/patient_auth_repository.dart';
-import '../services/auth_gateway.dart';
+import '../repositories/patient_notification_repository.dart';
 import '../services/patient_api_service.dart';
+import '../services/patient_session_manager.dart';
 import '../services/secure_prefs_service.dart';
+import '../services/token_storage.dart';
 import '../services/tracking_socket_service.dart';
+import 'auth_notifier.dart';
 
 final appConfigProvider = Provider<AppConfig>((ref) {
   return AppConfig.fromEnvironment();
@@ -20,94 +23,130 @@ final isDemoModeProvider = Provider<bool>((ref) {
   return ref.watch(appConfigProvider).isDemoMode;
 });
 
-final firebaseConfiguredProvider = Provider<bool>((ref) => false);
+final securePrefsServiceProvider = Provider<SecurePrefsService>((ref) {
+  return SecurePrefsService();
+});
 
-final demoTrackingSimulatorProvider = Provider<DemoTrackingSocketClient?>((
-  ref,
-) {
-  final isDemo = ref.watch(isDemoModeProvider);
-  if (!isDemo) return null;
+final securePrefsProvider = securePrefsServiceProvider;
+
+final tokenStorageProvider = Provider<TokenStorage>((ref) {
+  if (ref.watch(isDemoModeProvider)) {
+    return DemoTokenStorage();
+  }
+  return SecureTokenStorage();
+});
+
+final sessionInvalidatedCallbackProvider =
+    Provider<void Function(String? reason)?>((ref) => null);
+
+final sessionManagerProvider = Provider<PatientSessionManager>((ref) {
+  final storage = ref.watch(tokenStorageProvider);
+  final onInvalidated = ref.watch(sessionInvalidatedCallbackProvider);
+  return PatientSessionManager(
+    tokenStorage: storage,
+    onSessionInvalidated:
+        onInvalidated ??
+        (reason) {
+          ref
+              .read(authProvider.notifier)
+              .handleSessionExpiredFromInterceptor(reason);
+        },
+  );
+});
+
+final demoAuthSessionManagerProvider = Provider<DemoAuthSessionManager>((ref) {
+  return DemoAuthSessionManager(initiallySignedIn: true);
+});
+
+final patientApiServiceProvider = Provider<PatientApiService>((ref) {
+  final config = ref.watch(appConfigProvider);
+  final sessionManager = ref.watch(sessionManagerProvider);
+  return PatientApiService(
+    config: config,
+    sessionManager: sessionManager,
+  );
+});
+
+final patientAuthRepositoryProvider = Provider<PatientAuthRepository>((ref) {
+  final apiService = ref.watch(patientApiServiceProvider);
+  final sessionManager = ref.watch(sessionManagerProvider);
+  final prefsService = ref.watch(securePrefsServiceProvider);
+  if (ref.watch(isDemoModeProvider)) {
+    return DemoPatientAuthRepository(
+      demoSession: ref.watch(demoAuthSessionManagerProvider),
+      apiService: apiService,
+      sessionManager: sessionManager,
+      prefsService: prefsService,
+    );
+  }
+  return PatientAuthRepository(
+    apiService: apiService,
+    sessionManager: sessionManager,
+    prefsService: prefsService,
+  );
+});
+
+final demoTrackingSimulatorProvider = Provider<DemoTrackingSocketClient?>((ref) {
+  if (!ref.watch(isDemoModeProvider)) return null;
   final simulator = DemoTrackingSocketClient();
   ref.onDispose(simulator.dispose);
   return simulator;
 });
 
-final authGatewayProvider = Provider<AuthGateway>((ref) {
-  if (ref.watch(isDemoModeProvider)) {
-    final demoAuth = DemoAuthGateway();
-    ref.onDispose(demoAuth.dispose);
-    return demoAuth;
-  }
-  final configured = ref.watch(firebaseConfiguredProvider);
-  return FirebaseAuthGateway(firebaseConfigured: configured);
-});
-
-final securePrefsProvider = Provider<SecurePrefsService>((ref) {
-  return SecurePrefsService();
-});
-
-final patientApiServiceProvider = Provider<PatientApiService>((ref) {
-  return PatientApiService(
-    config: ref.watch(appConfigProvider),
-    authGateway: ref.watch(authGatewayProvider),
-  );
-});
-
 final trackingSocketClientProvider = Provider<TrackingSocketClient>((ref) {
-  final demoSim = ref.watch(demoTrackingSimulatorProvider);
-  if (demoSim != null) {
-    return demoSim;
+  final demoSimulator = ref.watch(demoTrackingSimulatorProvider);
+  if (demoSimulator != null) {
+    return demoSimulator;
   }
-  final client = SocketIoPatientClient(
-    config: ref.watch(appConfigProvider),
-    getIdToken: ({bool forceRefresh = false}) =>
-        ref.read(authGatewayProvider).getIdToken(forceRefresh: forceRefresh),
+  final config = ref.watch(appConfigProvider);
+  final authRepo = ref.watch(patientAuthRepositoryProvider);
+  final client = TrackingSocketService(
+    config: config,
+    getAccessToken: ({bool forceRefresh = false}) =>
+        authRepo.getValidAccessToken(forceRefresh: forceRefresh),
   );
   ref.onDispose(client.dispose);
   return client;
 });
 
-final patientAuthRepositoryProvider = Provider<PatientAuthRepository>((ref) {
-  if (ref.watch(isDemoModeProvider)) {
-    final gateway = ref.watch(authGatewayProvider);
-    if (gateway is DemoAuthGateway) {
-      return DemoPatientAuthRepository(
-        demoAuthGateway: gateway,
-        apiService: ref.watch(patientApiServiceProvider),
-        securePrefs: ref.watch(securePrefsProvider),
-      );
-    }
-  }
-  return PatientAuthRepository(
-    authGateway: ref.watch(authGatewayProvider),
-    apiService: ref.watch(patientApiServiceProvider),
-    securePrefs: ref.watch(securePrefsProvider),
-  );
-});
-
 final deliveryRepositoryProvider = Provider<DeliveryRepository>((ref) {
-  final demoSim = ref.watch(demoTrackingSimulatorProvider);
-  if (demoSim != null) {
+  final demoSimulator = ref.watch(demoTrackingSimulatorProvider);
+  final apiService = ref.watch(patientApiServiceProvider);
+  if (demoSimulator != null) {
     return DemoDeliveryRepository(
-      demoSocketClient: demoSim,
-      apiService: ref.watch(patientApiServiceProvider),
+      demoSocketClient: demoSimulator,
+      apiService: apiService,
     );
   }
+  final socketClient = ref.watch(trackingSocketClientProvider);
   return DeliveryRepository(
-    apiService: ref.watch(patientApiServiceProvider),
-    socketClient: ref.watch(trackingSocketClientProvider),
+    apiService: apiService,
+    socketClient: socketClient,
   );
 });
 
-final medicineRequestRepositoryProvider = Provider<MedicineRequestRepository>((
-  ref,
-) {
-  if (ref.watch(isDemoModeProvider)) {
-    return DemoMedicineRequestRepository(
-      apiService: ref.watch(patientApiServiceProvider),
-    );
-  }
-  return MedicineRequestRepository(
-    apiService: ref.watch(patientApiServiceProvider),
-  );
-});
+final medicineRequestRepositoryProvider = Provider<MedicineRequestRepository>(
+  (ref) {
+    final apiService = ref.watch(patientApiServiceProvider);
+    if (ref.watch(isDemoModeProvider)) {
+      return DemoMedicineRequestRepository(apiService: apiService);
+    }
+    return MedicineRequestRepository(apiService: apiService);
+  },
+);
+
+final patientNotificationRepositoryProvider =
+    Provider<PatientNotificationRepository>((ref) {
+      final apiService = ref.watch(patientApiServiceProvider);
+      final socketClient = ref.watch(trackingSocketClientProvider);
+      if (ref.watch(isDemoModeProvider)) {
+        return DemoNotificationRepository(
+          apiService: apiService,
+          socketClient: socketClient,
+        );
+      }
+      return PatientNotificationRepository(
+        apiService: apiService,
+        socketClient: socketClient,
+      );
+    });

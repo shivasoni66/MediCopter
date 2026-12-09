@@ -1,118 +1,188 @@
-import 'package:dio/dio.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:medicopter_patient/config/app_config.dart';
 import 'package:medicopter_patient/core/errors/app_exception.dart';
-import 'package:medicopter_patient/services/auth_gateway.dart';
-import 'package:medicopter_patient/services/patient_api_service.dart';
+import 'package:medicopter_patient/models/patient_notification.dart';
+import 'package:medicopter_patient/services/token_storage.dart';
 import 'package:medicopter_patient/services/tracking_socket_service.dart';
 import 'package:medicopter_patient/state/auth_notifier.dart';
 import 'package:medicopter_patient/state/delivery_notifier.dart';
 import 'package:medicopter_patient/state/notifications_notifier.dart';
-import 'package:medicopter_patient/state/providers.dart';
 
 import 'test_fakes.dart';
 
-PatientApiService _createApiService({
-  required FakeAuthGateway authGateway,
-  required Future<MockResponse> Function(RequestOptions options) handler,
-}) {
-  final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid'));
-  final adapter = MockHttpAdapter(handler);
-  dio.httpClientAdapter = adapter;
-  return PatientApiService(
-    config: const AppConfig(apiBaseUrl: 'https://example.invalid'),
-    authGateway: authGateway,
-    dio: dio,
-  );
-}
-
 void main() {
-  group('PatientApiService', () {
-    test('refreshes expired token once on 401 PATIENT_TOKEN_EXPIRED', () async {
-      final authGateway = FakeAuthGateway(
-        initialUser: const AuthSessionUser(id: 'u1'),
-        token: 'expired-token',
-        refreshedToken: 'fresh-token',
-      );
-      int calls = 0;
+  group('PatientApiService + AuthInterceptor + Single-Flight Refresh', () {
+    test(
+      'refreshes expired access token on 401 once via single-flight lock and retries request',
+      () async {
+        final expiredTok = buildTestJwt(
+          sub: 'PAT-10',
+          ttl: const Duration(minutes: -5),
+        );
+        final freshTok = buildTestJwt(
+          sub: 'PAT-10',
+          ttl: const Duration(minutes: 15),
+        );
+        final newRefreshTok = buildTestJwt(
+          sub: 'PAT-10',
+          ttl: const Duration(days: 30),
+          type: 'patient_refresh',
+        );
 
-      final api = _createApiService(
-        authGateway: authGateway,
-        handler: (opts) async {
-          calls += 1;
-          final auth = opts.headers['Authorization'];
-          if (auth == 'Bearer expired-token') {
+        var meCalls = 0;
+        var refreshCalls = 0;
+
+        final bundle = buildTestPatientBundle(
+          initialTokens: StoredAuthTokens(
+            accessToken: expiredTok,
+            refreshToken: buildTestJwt(
+              sub: 'PAT-10',
+              ttl: const Duration(days: 30),
+              type: 'patient_refresh',
+            ),
+            accessTokenExpiresAt: DateTime.now().toUtc().add(
+              const Duration(minutes: 10),
+            ), // Force request to go through 401 retry path
+            refreshTokenExpiresAt: DateTime.now().toUtc().add(
+              const Duration(days: 30),
+            ),
+          ),
+          apiHandler: (opts) async {
+            if (opts.path == '/api/patient/auth/refresh') {
+              refreshCalls += 1;
+              await Future<void>.delayed(const Duration(milliseconds: 15));
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'patient': <String, dynamic>{
+                    'patientId': 'PAT-10',
+                    'displayName': 'Riya Verma',
+                    'email': 'riya@example.com',
+                    'role': 'patient',
+                    'languagePref': 'en',
+                  },
+                  'tokens': <String, dynamic>{
+                    'tokenType': 'Bearer',
+                    'accessToken': freshTok,
+                    'accessTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(minutes: 15))
+                        .toIso8601String(),
+                    'refreshToken': newRefreshTok,
+                    'refreshTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(days: 30))
+                        .toIso8601String(),
+                  },
+                },
+              );
+            }
+            if (opts.path == '/api/patient/auth/me') {
+              meCalls += 1;
+              if (opts.headers['Authorization'] == 'Bearer $expiredTok') {
+                return const MockResponse(
+                  statusCode: 401,
+                  body: <String, dynamic>{
+                    'ok': false,
+                    'code': 'PATIENT_TOKEN_EXPIRED',
+                    'error': 'Token expired',
+                  },
+                );
+              }
+              return const MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'patient': <String, dynamic>{
+                    'patientId': 'PAT-10',
+                    'displayName': 'Riya Verma',
+                    'email': 'riya@example.com',
+                    'role': 'patient',
+                    'languagePref': 'en',
+                  },
+                },
+              );
+            }
             return const MockResponse(
-              statusCode: 401,
-              body: <String, dynamic>{
-                'ok': false,
-                'code': 'PATIENT_TOKEN_EXPIRED',
-                'error': 'Token expired',
-              },
+              statusCode: 404,
+              body: <String, dynamic>{},
             );
-          }
-          return const MockResponse(
-            statusCode: 200,
-            body: <String, dynamic>{
-              'ok': true,
-              'patient': <String, dynamic>{
-                'patientId': 'PAT-10',
-                'displayName': 'Riya Verma',
-                'phoneNumberMasked': '+91 ••••••1111',
-                'languagePref': 'en',
-              },
-            },
-          );
-        },
-      );
-
-      final profile = await api.fetchMe();
-      expect(calls, 2);
-      expect(authGateway.forceRefreshCount, 1);
-      expect(profile.displayName, 'Riya Verma');
-    });
-
-    test('surfaces 403 PATIENT_NOT_ENROLLED with friendly message', () async {
-      final authGateway = FakeAuthGateway(
-        initialUser: const AuthSessionUser(id: 'u1'),
-      );
-      final api = _createApiService(
-        authGateway: authGateway,
-        handler: (_) async => const MockResponse(
-          statusCode: 403,
-          body: <String, dynamic>{
-            'ok': false,
-            'code': 'PATIENT_NOT_ENROLLED',
-            'error': 'Patient not enrolled',
           },
-        ),
-      );
+        );
 
-      expect(
-        () => api.fetchMe(),
-        throwsA(
-          isA<AppException>()
-              .having((e) => e.code, 'code', 'PATIENT_NOT_ENROLLED')
-              .having((e) => e.requiresSignOut, 'requiresSignOut', isTrue),
-        ),
-      );
-    });
+        // Fire two concurrent authenticated calls: refresh runs ONCE, both succeed
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          bundle.api.fetchMe(),
+          bundle.api.fetchMe(),
+        ]);
+
+        expect(refreshCalls, 1);
+        expect(meCalls, 4); // 2 x initial 401 + 2 x retried 200
+        expect(results[0].displayName, 'Riya Verma');
+        expect(results[1].displayName, 'Riya Verma');
+        expect(
+          (await bundle.tokenStorage.readTokens())?.refreshToken,
+          newRefreshTok,
+        );
+      },
+    );
+
+    test(
+      'surfaces 403 PATIENT_NOT_REGISTERED with requiresSignOut=true',
+      () async {
+        final bundle = buildTestPatientBundle(
+          initialTokens: buildTestTokens(),
+          apiHandler: (_) async => const MockResponse(
+            statusCode: 403,
+            body: <String, dynamic>{
+              'ok': false,
+              'code': 'PATIENT_NOT_REGISTERED',
+              'error': 'Phone number not enrolled',
+            },
+          ),
+        );
+
+        await expectLater(
+          () => bundle.api.fetchMe(),
+          throwsA(
+            isA<AppException>()
+                .having((e) => e.code, 'code', 'PATIENT_NOT_REGISTERED')
+                .having((e) => e.requiresSignOut, 'requiresSignOut', isTrue),
+          ),
+        );
+      },
+    );
   });
 
-  group('AuthNotifier lifecycle', () {
+  group('AuthNotifier Email/Password & JWT Session Lifecycle', () {
+    test('no stored tokens on startup transitions to unauthenticated', () async {
+      final container = buildTestPatientContainer(
+        signedIn: false,
+        apiHandler: (_) async =>
+            const MockResponse(statusCode: 404, body: <String, dynamic>{}),
+      );
+      addTearDown(container.dispose);
+
+      await container.read(authProvider.notifier).bootstrapSession();
+      final state = container.read(authProvider);
+
+      expect(state.status, AuthStatus.unauthenticated);
+      expect(state.isSignedIn, isFalse);
+    });
+
     test(
-      'unconfigured Firebase falls back cleanly to unauthenticated',
+      'invalid / revoked session on startup clears TokenStorage and sets unauthenticated',
       () async {
-        final authGateway = FakeAuthGateway(configured: false);
-        final container = ProviderContainer(
-          overrides: [
-            authGatewayProvider.overrideWithValue(authGateway),
-            securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
-            trackingSocketClientProvider.overrideWithValue(
-              FakeTrackingSocketClient(),
-            ),
-          ],
+        final storage = FakeTokenStorage(initialTokens: buildTestTokens());
+        final container = buildTestPatientContainer(
+          tokenStorage: storage,
+          apiHandler: (_) async => const MockResponse(
+            statusCode: 403,
+            body: <String, dynamic>{
+              'ok': false,
+              'code': 'PATIENT_NOT_REGISTERED',
+            },
+          ),
         );
         addTearDown(container.dispose);
 
@@ -120,106 +190,173 @@ void main() {
         final state = container.read(authProvider);
 
         expect(state.status, AuthStatus.unauthenticated);
-        expect(state.firebaseAvailable, isFalse);
+        expect(storage.storedTokens, isNull);
+        expect(storage.clearCount, greaterThanOrEqualTo(1));
       },
     );
 
-    test('not-enrolled error signs out and transitions to denied', () async {
-      final authGateway = FakeAuthGateway(
-        initialUser: const AuthSessionUser(id: 'u1'),
-      );
-      final api = _createApiService(
-        authGateway: authGateway,
-        handler: (_) async => const MockResponse(
-          statusCode: 403,
-          body: <String, dynamic>{'ok': false, 'code': 'PATIENT_NOT_ENROLLED'},
-        ),
-      );
+    test(
+      'backend register + login persist JWT tokens & sign patient in',
+      () async {
+        final storage = FakeTokenStorage();
+        final prefs = FakeSecurePrefsService();
+        final accessJwt = buildTestJwt(sub: 'PAT-22');
+        final refreshJwt = buildTestJwt(sub: 'PAT-22', type: 'patient_refresh');
 
-      final container = ProviderContainer(
-        overrides: [
-          authGatewayProvider.overrideWithValue(authGateway),
-          patientApiServiceProvider.overrideWithValue(api),
-          securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
-          trackingSocketClientProvider.overrideWithValue(
-            FakeTrackingSocketClient(),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
-
-      await container.read(authProvider.notifier).bootstrapSession();
-      final state = container.read(authProvider);
-
-      expect(state.status, AuthStatus.denied);
-      expect(state.errorCode, 'PATIENT_NOT_ENROLLED');
-      expect(authGateway.signOutCount, 1);
-    });
-
-    test('OTP send and verify signs patient in on valid /auth/me', () async {
-      final authGateway = FakeAuthGateway();
-      final prefs = FakeSecurePrefsService();
-      final api = _createApiService(
-        authGateway: authGateway,
-        handler: (opts) async {
-          if (opts.path == '/api/patient/auth/me') {
+        final container = buildTestPatientContainer(
+          tokenStorage: storage,
+          prefs: prefs,
+          apiHandler: (opts) async {
+            if (opts.path == '/api/patient/auth/register') {
+              return MockResponse(
+                statusCode: 201,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'patient': <String, dynamic>{
+                    'patientId': 'PAT-22',
+                    'displayName': 'Meera Nair',
+                    'email': 'meera@example.com',
+                    'role': 'patient',
+                    'languagePref': 'en',
+                  },
+                  'tokens': <String, dynamic>{
+                    'tokenType': 'Bearer',
+                    'accessToken': accessJwt,
+                    'accessTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(minutes: 15))
+                        .toIso8601String(),
+                    'refreshToken': refreshJwt,
+                    'refreshTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(days: 30))
+                        .toIso8601String(),
+                  },
+                },
+              );
+            }
+            if (opts.path == '/api/patient/auth/login') {
+              final body = opts.data as Map<String, dynamic>;
+              if (body['password'] != 'StrongPass123') {
+                return const MockResponse(
+                  statusCode: 401,
+                  body: <String, dynamic>{
+                    'ok': false,
+                    'code': 'INVALID_CREDENTIALS',
+                    'error': 'Invalid email or password.',
+                  },
+                );
+              }
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'patient': <String, dynamic>{
+                    'patientId': 'PAT-22',
+                    'displayName': 'Meera Nair',
+                    'email': 'meera@example.com',
+                    'role': 'patient',
+                    'languagePref': 'en',
+                  },
+                  'tokens': <String, dynamic>{
+                    'tokenType': 'Bearer',
+                    'accessToken': accessJwt,
+                    'accessTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(minutes: 15))
+                        .toIso8601String(),
+                    'refreshToken': refreshJwt,
+                    'refreshTokenExpiresAt': DateTime.now()
+                        .toUtc()
+                        .add(const Duration(days: 30))
+                        .toIso8601String(),
+                  },
+                },
+              );
+            }
+            if (opts.path == '/api/patient/notifications') {
+              return const MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'notifications': <dynamic>[],
+                  'unreadCount': 0,
+                },
+              );
+            }
+            if (opts.path == '/api/patient/deliveries/current') {
+              return const MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'hasActiveDelivery': false,
+                  'delivery': null,
+                },
+              );
+            }
             return const MockResponse(
               statusCode: 200,
               body: <String, dynamic>{
                 'ok': true,
-                'patient': <String, dynamic>{
-                  'patientId': 'PAT-22',
-                  'displayName': 'Meera Nair',
-                  'phoneNumberMasked': '+91 ••••••4321',
-                  'languagePref': 'en',
-                },
+                'total': 0,
+                'page': 1,
+                'limit': 20,
+                'deliveries': <dynamic>[],
+                'requests': <dynamic>[],
               },
             );
-          }
-          return const MockResponse(statusCode: 404, body: <String, dynamic>{});
-        },
-      );
+          },
+        );
+        addTearDown(container.dispose);
 
-      final container = ProviderContainer(
-        overrides: [
-          authGatewayProvider.overrideWithValue(authGateway),
-          patientApiServiceProvider.overrideWithValue(api),
-          securePrefsProvider.overrideWithValue(prefs),
-          trackingSocketClientProvider.overrideWithValue(
-            FakeTrackingSocketClient(),
-          ),
-        ],
-      );
-      addTearDown(container.dispose);
+        final regOk = await container
+            .read(authProvider.notifier)
+            .registerWithEmail(
+              name: 'Meera Nair',
+              email: 'meera@example.com',
+              password: 'StrongPass123',
+            );
+        expect(regOk, isTrue);
 
-      final sent = await container
-          .read(authProvider.notifier)
-          .requestOtp('+919876544321');
-      expect(sent, isTrue);
+        final authState = container.read(authProvider);
+        expect(authState.status, AuthStatus.authenticated);
+        expect(authState.profile?.displayName, 'Meera Nair');
+        expect(authState.profile?.email, 'meera@example.com');
+        expect(storage.storedTokens?.accessToken, accessJwt);
+        expect(storage.storedTokens?.refreshToken, refreshJwt);
+        expect(prefs.storedLang, 'en');
 
-      final verified = await container
-          .read(authProvider.notifier)
-          .verifyOtpAndSignIn('123456');
-      expect(verified, isTrue);
+        await container.read(authProvider.notifier).signOut();
+        expect(container.read(authProvider).status, AuthStatus.unauthenticated);
+        expect(storage.storedTokens, isNull);
 
-      final authState = container.read(authProvider);
-      expect(authState.status, AuthStatus.authenticated);
-      expect(authState.profile?.displayName, 'Meera Nair');
-      expect(prefs.storedLang, 'en');
-    });
+        final badLoginOk = await container
+            .read(authProvider.notifier)
+            .loginWithEmail(email: 'meera@example.com', password: 'wrong');
+        expect(badLoginOk, isFalse);
+        expect(container.read(authProvider).errorMessage, 'Invalid email or password.');
+
+        final goodLoginOk = await container
+            .read(authProvider.notifier)
+            .loginWithEmail(
+              email: 'meera@example.com',
+              password: 'StrongPass123',
+            );
+        expect(goodLoginOk, isTrue);
+        expect(container.read(authProvider).status, AuthStatus.authenticated);
+        expect(storage.storedTokens?.accessToken, accessJwt);
+      },
+    );
   });
 
-  group('DeliveryNotifier + realtime Socket.IO updates', () {
+  group('DeliveryNotifier + Notifications Socket.IO', () {
     test(
-      'loads current/history, applies socket tracking & logout resets cleanly',
+      'loads current/history, applies socket tracking & notification:new, and logout resets cleanly',
       () async {
-        final authGateway = FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u1'),
-        );
         final socketClient = FakeTrackingSocketClient();
-        final api = _createApiService(
-          authGateway: authGateway,
-          handler: (opts) async {
+        final container = buildTestPatientContainer(
+          socketClient: socketClient,
+          apiHandler: (opts) async {
             if (opts.path == '/api/patient/deliveries/current') {
               return MockResponse(
                 statusCode: 200,
@@ -250,32 +387,44 @@ void main() {
                 },
               );
             }
+            if (opts.path == '/api/patient/notifications') {
+              return MockResponse(
+                statusCode: 200,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'unreadCount': 1,
+                  'notifications': <Map<String, dynamic>>[
+                    <String, dynamic>{
+                      'notificationId': 'NTF-001',
+                      'title': 'Delivery in transit',
+                      'message': 'Drone is on the way.',
+                      'severity': 'info',
+                      'deliveryId': 'DEL-2026-001',
+                      'isRead': false,
+                      'timestamp': '2026-12-05T10:30:00Z',
+                    },
+                  ],
+                },
+              );
+            }
             return const MockResponse(
               statusCode: 404,
               body: <String, dynamic>{},
             );
           },
         );
-
-        final container = ProviderContainer(
-          overrides: [
-            authGatewayProvider.overrideWithValue(authGateway),
-            patientApiServiceProvider.overrideWithValue(api),
-            securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
-            trackingSocketClientProvider.overrideWithValue(socketClient),
-          ],
-        );
         addTearDown(container.dispose);
 
         await container.read(deliveryProvider.notifier).startSession();
+        await container.read(notificationsProvider.notifier).startSession();
         expect(socketClient.connectCalls, 1);
 
         var state = container.read(deliveryProvider);
         expect(state.currentDelivery?.deliveryId, 'DEL-2026-001');
         expect(state.history.length, 1);
-        expect(container.read(notificationsProvider).length, 1);
+        expect(container.read(notificationsProvider).items.length, 1);
 
-        // Push live coordinate + status update through Socket.IO
+        // Push live coordinate + status update and notification:new through Socket.IO
         socketClient.emitEvent(
           TrackingSocketEvent(
             type: 'tracking',
@@ -287,17 +436,33 @@ void main() {
             ),
           ),
         );
+        socketClient.emitEvent(
+          TrackingSocketEvent(
+            type: 'notification:new',
+            notification: PatientNotificationItem(
+              id: 'NTF-002',
+              title: 'Delivery arriving',
+              message: 'Drone reached destination.',
+              timestamp: DateTime.now(),
+              severity: PatientNotificationSeverity.success,
+              deliveryId: 'DEL-2026-001',
+            ),
+          ),
+        );
         await Future<void>.delayed(Duration.zero);
 
         state = container.read(deliveryProvider);
         expect(state.currentDelivery?.status, 'arrived');
         expect(state.currentDelivery?.tracking.lat, 28.6155);
-        expect(container.read(notificationsProvider).length, 2);
+        expect(container.read(notificationsProvider).items.length, 2);
+        expect(container.read(notificationsProvider).unreadCount, 2);
 
         // Clean signout reset
         await container.read(deliveryProvider.notifier).resetSession();
+        container.read(notificationsProvider.notifier).resetSession();
         expect(socketClient.disconnectCalls, 1);
         expect(container.read(deliveryProvider).currentDelivery, isNull);
+        expect(container.read(notificationsProvider).items, isEmpty);
       },
     );
   });

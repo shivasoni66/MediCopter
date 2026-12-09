@@ -1,8 +1,25 @@
 'use strict';
 
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 
 const E164_REGEX = /^\+[1-9]\d{6,14}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function normalizeEmail(raw) {
+    if (typeof raw !== 'string') return null;
+    const clean = raw.trim().toLowerCase();
+    if (!clean || clean.length > 254 || !EMAIL_REGEX.test(clean)) return null;
+    return clean;
+}
+
+function generatePatientId(now = new Date()) {
+    const y = now.getUTCFullYear();
+    const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(now.getUTCDate()).padStart(2, '0');
+    const rnd = crypto.randomBytes(3).toString('hex').toUpperCase();
+    return `PAT-${y}${m}${d}-${rnd}`;
+}
 
 function normalizePhoneE164(raw) {
     if (typeof raw !== 'string') return null;
@@ -11,6 +28,35 @@ function normalizePhoneE164(raw) {
     const compact = trimmed.replace(/[\s\-().]/g, '');
     if (!E164_REGEX.test(compact)) return null;
     return compact;
+}
+
+function parsePhoneWithCountryCode(phoneNumber, countryCode = '') {
+    const rawPhone = typeof phoneNumber === 'string' ? phoneNumber.trim() : '';
+    const rawCode = typeof countryCode === 'string' ? countryCode.trim() : '';
+    if (!rawPhone) return null;
+
+    const compactPhone = rawPhone.replace(/[\s\-().]/g, '');
+    if (compactPhone.startsWith('+')) {
+        const direct = normalizePhoneE164(compactPhone);
+        if (!direct) return null;
+        if (rawCode) {
+            const codeDigits = rawCode.replace(/\D/g, '');
+            if (codeDigits && !direct.startsWith(`+${codeDigits}`)) {
+                return null;
+            }
+        }
+        return direct;
+    }
+
+    const phoneDigits = compactPhone.replace(/\D/g, '').replace(/^0+/, '');
+    if (!phoneDigits) return null;
+
+    const codeDigits = rawCode.replace(/\D/g, '');
+    if (!codeDigits) {
+        return null;
+    }
+
+    return normalizePhoneE164(`+${codeDigits}${phoneDigits}`);
 }
 
 function maskPhoneNumber(phoneE164) {
@@ -35,19 +81,34 @@ const patientSchema = new mongoose.Schema(
             minlength: 1,
             maxlength: 48
         },
-        firebaseUid: {
+        email: {
             type: String,
-            default: null,
+            default: undefined,
             trim: true,
-            maxlength: 128
+            lowercase: true,
+            maxlength: 254,
+            validate: {
+                validator: (v) => v === undefined || EMAIL_REGEX.test(String(v || '')),
+                message: 'email must be a valid email address.'
+            }
+        },
+        passwordHash: {
+            type: String,
+            default: undefined,
+            select: false
+        },
+        role: {
+            type: String,
+            enum: ['patient'],
+            default: 'patient',
+            immutable: true
         },
         phoneE164: {
             type: String,
-            required: true,
-            unique: true,
+            default: undefined,
             trim: true,
             validate: {
-                validator: (v) => E164_REGEX.test(String(v || '')),
+                validator: (v) => v === undefined || E164_REGEX.test(String(v || '')),
                 message: 'phoneE164 must be a valid E.164 international phone number.'
             }
         },
@@ -81,23 +142,40 @@ const patientSchema = new mongoose.Schema(
     }
 );
 
-// Partial unique index enforces 1:1 UID uniqueness while permitting multiple pre-created patients with firebaseUid: null
 patientSchema.index(
-    { firebaseUid: 1 },
+    { email: 1 },
     {
         unique: true,
-        partialFilterExpression: { firebaseUid: { $type: 'string' } }
+        partialFilterExpression: { email: { $type: 'string' } },
+        name: 'uniq_patient_email'
+    }
+);
+
+patientSchema.index(
+    { phoneE164: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { phoneE164: { $type: 'string' } },
+        name: 'uniq_patient_phone_e164'
     }
 );
 
 patientSchema.pre('validate', function normalizeFields(next) {
+    if (typeof this.email === 'string') {
+        const normEmail = normalizeEmail(this.email);
+        if (normEmail) this.email = normEmail;
+    } else if (this.email === null) {
+        this.email = undefined;
+    }
+
     if (typeof this.phoneE164 === 'string') {
-        const norm = normalizePhoneE164(this.phoneE164);
-        if (norm) this.phoneE164 = norm;
+        const normPhone = normalizePhoneE164(this.phoneE164);
+        if (normPhone) this.phoneE164 = normPhone;
+    } else if (this.phoneE164 === null) {
+        this.phoneE164 = undefined;
     }
-    if (this.firebaseUid === '') {
-        this.firebaseUid = null;
-    }
+
+    this.role = 'patient';
     next();
 });
 
@@ -105,7 +183,9 @@ patientSchema.methods.toSafeProfileJson = function toSafeProfileJson() {
     return {
         patientId: this.patientId,
         displayName: this.displayName,
-        phoneNumberMasked: maskPhoneNumber(this.phoneE164),
+        email: this.email || null,
+        ...(this.phoneE164 ? { phoneNumberMasked: maskPhoneNumber(this.phoneE164) } : {}),
+        role: 'patient',
         languagePref: this.languagePref === 'hi' ? 'hi' : 'en'
     };
 };
@@ -113,6 +193,10 @@ patientSchema.methods.toSafeProfileJson = function toSafeProfileJson() {
 const Patient = mongoose.models.Patient || mongoose.model('Patient', patientSchema);
 
 module.exports = Patient;
+module.exports.EMAIL_REGEX = EMAIL_REGEX;
 module.exports.E164_REGEX = E164_REGEX;
+module.exports.normalizeEmail = normalizeEmail;
+module.exports.generatePatientId = generatePatientId;
 module.exports.normalizePhoneE164 = normalizePhoneE164;
+module.exports.parsePhoneWithCountryCode = parsePhoneWithCountryCode;
 module.exports.maskPhoneNumber = maskPhoneNumber;

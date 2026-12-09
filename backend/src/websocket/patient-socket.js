@@ -1,15 +1,17 @@
 'use strict';
 
-const { normalizePhoneE164 } = require('../models/Patient');
 const { timingSafeTokenMatch } = require('../middleware/device-auth');
 const { verifySignedSessionToken } = require('../middleware/operator-auth');
-const { resolveAndLinkPatient } = require('../middleware/patient-auth');
 const { createLogger } = require('../utils/logger');
 
 const log = createLogger('patient-socket');
 
 function patientRoomName(patientId) {
     return `patient:${patientId}`;
+}
+
+function patientSessionRoomName(sessionId) {
+    return `patient_session:${sessionId}`;
 }
 
 function extractPatientSocketToken(socket) {
@@ -24,13 +26,21 @@ function extractPatientSocketToken(socket) {
     return '';
 }
 
-function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryService, telemetryService, emitter }) {
+function createPatientSocket({
+    io,
+    config,
+    dbManager,
+    patientAuthService,
+    deliveryService,
+    telemetryService,
+    emitter
+}) {
     const patientNsp = io.of('/patient');
 
     patientNsp.use(async (socket, next) => {
         const token = extractPatientSocketToken(socket);
         if (!token) {
-            return next(new Error('Unauthorized: Firebase Bearer token required.'));
+            return next(new Error('Unauthorized: Patient Bearer JWT required.'));
         }
 
         if (config.deviceToken && timingSafeTokenMatch(config.deviceToken, token)) {
@@ -48,39 +58,22 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
             return next(new Error('Unauthorized: operator credentials cannot be used for patient access.'));
         }
 
-        const fbStatus = firebaseManager ? firebaseManager.getStatus() : { ready: false };
-        if (!fbStatus.ready) {
-            return next(new Error('Patient authentication is unavailable: Firebase Admin is not configured.'));
-        }
-
         if (!dbManager || !dbManager.getStatus().connected) {
             return next(new Error('Service unavailable: database is disconnected.'));
         }
 
-        let decoded;
         try {
-            decoded = await firebaseManager.verifyIdToken(token, true);
-        } catch (err) {
-            const code = err && typeof err.code === 'string' ? err.code : '';
-            log.warn('Rejected patient Socket.IO handshake', { socketId: socket.id, code });
-            return next(new Error('Unauthorized: invalid or expired Firebase token.'));
-        }
-
-        const verifiedUid = decoded && typeof decoded.uid === 'string' && decoded.uid.trim() ? decoded.uid.trim() : '';
-        const normalizedPhone = normalizePhoneE164(decoded && decoded.phone_number);
-        if (!verifiedUid || !normalizedPhone) {
-            return next(new Error('Unauthorized: verified Firebase phone number claim required.'));
-        }
-
-        try {
-            const resolution = await resolveAndLinkPatient({ verifiedUid, normalizedPhone });
-            if (!resolution.ok) {
-                log.warn('Denied patient Socket.IO connection', { socketId: socket.id, code: resolution.code });
-                return next(new Error(resolution.error));
+            const verification = await patientAuthService.verifyAccessSession(token);
+            if (!verification.ok) {
+                log.warn('Rejected patient Socket.IO handshake', {
+                    socketId: socket.id,
+                    code: verification.code
+                });
+                return next(new Error(verification.error || 'Unauthorized: invalid or expired patient token.'));
             }
             socket.data.patient = {
-                patientId: resolution.patient.patientId,
-                uid: verifiedUid
+                patientId: verification.patient.patientId,
+                sessionId: verification.session.sessionId
             };
             return next();
         } catch (err) {
@@ -90,8 +83,11 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
 
     patientNsp.on('connection', async (socket) => {
         const patientId = socket.data.patient.patientId;
-        const room = patientRoomName(patientId);
-        await socket.join(room);
+        const sessionId = socket.data.patient.sessionId;
+        await socket.join(patientRoomName(patientId));
+        if (sessionId) {
+            await socket.join(patientSessionRoomName(sessionId));
+        }
 
         log.info('Patient Socket.IO client connected', { socketId: socket.id, patientId });
 
@@ -150,6 +146,16 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
         });
     });
 
+    function disconnectRevokedSession({ patientId, sessionId = null }) {
+        if (sessionId) {
+            patientNsp.in(patientSessionRoomName(sessionId)).disconnectSockets(true);
+            return;
+        }
+        if (patientId) {
+            patientNsp.in(patientRoomName(patientId)).disconnectSockets(true);
+        }
+    }
+
     const deviceQueues = new Map();
     const pendingDeviceSync = new Map();
 
@@ -192,6 +198,13 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
         });
     };
 
+    const onPatientNotificationCreated = (evt) => {
+        if (!evt || !evt.patientId || !evt.notification) return;
+        patientNsp.to(patientRoomName(evt.patientId)).emit('notification:new', {
+            notification: evt.notification
+        });
+    };
+
     const onTelemetryTrigger = (payload) => {
         const deviceId =
             payload && typeof payload.deviceId === 'string' && payload.deviceId.trim()
@@ -205,6 +218,7 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
 
     emitter.on('delivery:patient_update', onDeliveryPatientUpdate);
     emitter.on('medicine-request:patient_update', onMedicineRequestPatientUpdate);
+    emitter.on('patient-notification:created', onPatientNotificationCreated);
     emitter.on('telemetry:update', onTelemetryTrigger);
     emitter.on('telemetry:stale', onTelemetryTrigger);
     emitter.on('device:status', onTelemetryTrigger);
@@ -212,6 +226,7 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
     async function closeAll() {
         emitter.off('delivery:patient_update', onDeliveryPatientUpdate);
         emitter.off('medicine-request:patient_update', onMedicineRequestPatientUpdate);
+        emitter.off('patient-notification:created', onPatientNotificationCreated);
         emitter.off('telemetry:update', onTelemetryTrigger);
         emitter.off('telemetry:stale', onTelemetryTrigger);
         emitter.off('device:status', onTelemetryTrigger);
@@ -221,11 +236,13 @@ function createPatientSocket({ io, config, dbManager, firebaseManager, deliveryS
 
     return {
         namespace: patientNsp,
+        disconnectRevokedSession,
         closeAll
     };
 }
 
 module.exports = {
     createPatientSocket,
-    patientRoomName
+    patientRoomName,
+    patientSessionRoomName
 };

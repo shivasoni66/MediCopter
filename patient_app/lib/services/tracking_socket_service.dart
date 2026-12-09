@@ -1,10 +1,11 @@
 import 'dart:async';
 
-import 'package:socket_io_client/socket_io_client.dart' as sio;
+import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../config/app_config.dart';
 import '../models/delivery.dart';
 import '../models/medicine_request.dart';
+import '../models/patient_notification.dart';
 
 enum SocketConnectionStatus {
   disconnected,
@@ -17,266 +18,288 @@ enum SocketConnectionStatus {
 class TrackingSocketEvent {
   const TrackingSocketEvent({
     required this.type,
-    this.hasActiveDelivery,
+    this.hasActiveDelivery = false,
     this.delivery,
     this.medicineRequest,
+    this.notification,
   });
 
-  final String
-  type; // 'current' | 'tracking' | 'status' | 'medicine_request_updated'
-  final bool? hasActiveDelivery;
+  final String type;
+  final bool hasActiveDelivery;
   final Delivery? delivery;
   final MedicineRequest? medicineRequest;
+  final PatientNotificationItem? notification;
 }
+
+typedef SocketAccessTokenGetter = Future<String?> Function({
+  bool forceRefresh,
+});
 
 abstract class TrackingSocketClient {
   Stream<SocketConnectionStatus> get connectionStatusStream;
+
   Stream<TrackingSocketEvent> get deliveryEventsStream;
+
   SocketConnectionStatus get currentStatus;
 
   Future<void> connect();
+
   void requestCurrentDelivery();
+
   void subscribeToDelivery(String deliveryId);
+
   Future<void> disconnect();
+
   void dispose();
 }
 
-class SocketIoPatientClient implements TrackingSocketClient {
-  SocketIoPatientClient({required this._config, required this._getIdToken});
+class TrackingSocketService implements TrackingSocketClient {
+  TrackingSocketService({
+    required AppConfig config,
+    required SocketAccessTokenGetter getAccessToken,
+  }) : _config = config,
+       _getAccessToken = getAccessToken;
 
   final AppConfig _config;
-  final Future<String?> Function({bool forceRefresh}) _getIdToken;
+  final SocketAccessTokenGetter _getAccessToken;
 
-  final StreamController<SocketConnectionStatus> _statusCtrl =
+  final StreamController<SocketConnectionStatus> _statusController =
       StreamController<SocketConnectionStatus>.broadcast();
-  final StreamController<TrackingSocketEvent> _eventCtrl =
+  final StreamController<TrackingSocketEvent> _eventController =
       StreamController<TrackingSocketEvent>.broadcast();
 
-  sio.Socket? _socket;
-  SocketConnectionStatus _status = SocketConnectionStatus.disconnected;
-  bool _manualDisconnect = false;
+  io.Socket? _socket;
+  SocketConnectionStatus _currentStatus = SocketConnectionStatus.disconnected;
   bool _disposed = false;
-  bool _retriedAuthRefresh = false;
+  bool _isConnecting = false;
+  bool _refreshingAuth = false;
 
   @override
   Stream<SocketConnectionStatus> get connectionStatusStream =>
-      _statusCtrl.stream;
+      _statusController.stream;
 
   @override
-  Stream<TrackingSocketEvent> get deliveryEventsStream => _eventCtrl.stream;
+  Stream<TrackingSocketEvent> get deliveryEventsStream =>
+      _eventController.stream;
 
   @override
-  SocketConnectionStatus get currentStatus => _status;
+  SocketConnectionStatus get currentStatus => _currentStatus;
 
-  void _setStatus(SocketConnectionStatus next) {
-    if (_disposed || _status == next) return;
-    _status = next;
-    _statusCtrl.add(next);
+  void _emitStatus(SocketConnectionStatus status) {
+    if (_disposed) return;
+    _currentStatus = status;
+    _statusController.add(status);
   }
 
   @override
   Future<void> connect() async {
     if (_disposed) return;
-    if (_socket != null &&
-        (_status == SocketConnectionStatus.connected ||
-            _status == SocketConnectionStatus.connecting)) {
-      return;
-    }
-    _manualDisconnect = false;
-    _retriedAuthRefresh = false;
-    await _connectWithToken(forceRefresh: false);
-  }
-
-  Future<void> _connectWithToken({required bool forceRefresh}) async {
-    if (_disposed || _manualDisconnect) return;
-    _setStatus(SocketConnectionStatus.connecting);
-
-    String? token;
-    try {
-      token = await _getIdToken(forceRefresh: forceRefresh);
-    } catch (_) {
-      token = null;
-    }
-    if (_disposed || _manualDisconnect) return;
-    if (token == null || token.isEmpty) {
-      _setStatus(SocketConnectionStatus.authError);
+    if (_currentStatus == SocketConnectionStatus.connected || _isConnecting) {
       return;
     }
 
-    _disposeSocketOnly();
+    _isConnecting = true;
+    _emitStatus(SocketConnectionStatus.connecting);
 
-    final opts = sio.OptionBuilder()
-        .setTransports(<String>['websocket', 'polling'])
-        .setAuth(<String, dynamic>{'token': token})
-        .enableReconnection()
-        .setReconnectionAttempts(9999)
-        .setReconnectionDelay(2000)
-        .setReconnectionDelayMax(15000)
-        .disableAutoConnect()
-        .build();
+    final token = await _getAccessToken(forceRefresh: false);
+    if (_disposed || token == null || token.trim().isEmpty) {
+      _isConnecting = false;
+      _emitStatus(SocketConnectionStatus.authError);
+      return;
+    }
 
-    final socket = sio.io(_config.patientSocketNamespaceUrl, opts);
-    _socket = socket;
+    await _disposeSocketOnly();
+
+    final socket = io.io(
+      _config.patientSocketNamespaceUrl,
+      io.OptionBuilder()
+          .setTransports(<String>['websocket', 'polling'])
+          .disableAutoConnect()
+          .enableReconnection()
+          .setReconnectionAttempts(999999)
+          .setReconnectionDelay(1500)
+          .setReconnectionDelayMax(8000)
+          .setTimeout(12000)
+          .setAuth(<String, dynamic>{'token': token})
+          .build(),
+    );
 
     socket.onConnect((_) {
-      _retriedAuthRefresh = false;
-      _setStatus(SocketConnectionStatus.connected);
-      socket.emit('delivery:request_current');
+      _isConnecting = false;
+      _emitStatus(SocketConnectionStatus.connected);
     });
 
     socket.onDisconnect((_) {
-      if (_manualDisconnect || _disposed) {
-        _setStatus(SocketConnectionStatus.disconnected);
+      _isConnecting = false;
+      _emitStatus(SocketConnectionStatus.disconnected);
+    });
+
+    socket.onConnectError((err) async {
+      _isConnecting = false;
+      final errText = '$err'.toLowerCase();
+      if (errText.contains('unauthorized') ||
+          errText.contains('expired') ||
+          errText.contains('revoked') ||
+          errText.contains('401') ||
+          errText.contains('403')) {
+        _emitStatus(SocketConnectionStatus.authError);
       } else {
-        _setStatus(SocketConnectionStatus.reconnecting);
+        _emitStatus(SocketConnectionStatus.reconnecting);
       }
+      await _refreshSocketAuthToken(socket);
     });
 
-    socket.onReconnectAttempt((_) async {
-      if (_manualDisconnect || _disposed) return;
-      _setStatus(SocketConnectionStatus.reconnecting);
-      try {
-        final fresh = await _getIdToken(forceRefresh: false);
-        if (fresh != null && fresh.isNotEmpty) {
-          socket.auth = <String, dynamic>{'token': fresh};
-        }
-      } catch (_) {}
+    socket.onError((_) {
+      _isConnecting = false;
+      _emitStatus(SocketConnectionStatus.disconnected);
     });
 
-    socket.onConnectError((dynamic err) async {
-      if (_manualDisconnect || _disposed) return;
-      final msg = (err ?? '').toString().toLowerCase();
-      final isServerUnavailable =
-          msg.contains('service unavailable') ||
-          msg.contains('database is disconnected') ||
-          msg.contains('authentication is unavailable');
-      final isAuthFailure =
-          !isServerUnavailable &&
-          (msg.contains('unauthorized') ||
-              msg.contains('forbidden') ||
-              msg.contains('expired') ||
-              msg.contains('invalid') ||
-              msg.contains('token') ||
-              msg.contains('enrolled') ||
-              msg.contains('linked to another') ||
-              msg.contains('suspended'));
-
-      if (isAuthFailure && !_retriedAuthRefresh) {
-        _retriedAuthRefresh = true;
-        _disposeSocketOnly();
-        await _connectWithToken(forceRefresh: true);
-        return;
-      }
-
-      if (isAuthFailure) {
-        _setStatus(SocketConnectionStatus.authError);
-        _disposeSocketOnly();
-      } else {
-        _setStatus(SocketConnectionStatus.reconnecting);
-      }
+    socket.on('reconnect_attempt', (_) async {
+      _emitStatus(SocketConnectionStatus.reconnecting);
+      await _refreshSocketAuthToken(socket);
     });
 
-    socket.on('delivery:current', (dynamic data) {
+    socket.on('delivery:current', (data) {
       if (_disposed || data is! Map) return;
       final map = Map<String, dynamic>.from(data);
       final hasActive = map['hasActiveDelivery'] == true;
       final rawDelivery = map['delivery'];
-      final delivery = rawDelivery is Map
+      final delivery = hasActive && rawDelivery is Map
           ? Delivery.fromJson(Map<String, dynamic>.from(rawDelivery))
           : null;
-      _eventCtrl.add(
+      _eventController.add(
         TrackingSocketEvent(
           type: 'current',
-          hasActiveDelivery: hasActive,
+          hasActiveDelivery: delivery != null,
           delivery: delivery,
         ),
       );
     });
 
-    socket.on('delivery:tracking', (dynamic data) {
+    socket.on('delivery:status', (data) {
       if (_disposed || data is! Map) return;
       final rawDelivery = data['delivery'];
       if (rawDelivery is! Map) return;
-      _eventCtrl.add(
-        TrackingSocketEvent(
-          type: 'tracking',
-          delivery: Delivery.fromJson(Map<String, dynamic>.from(rawDelivery)),
-        ),
+      final delivery = Delivery.fromJson(
+        Map<String, dynamic>.from(rawDelivery),
       );
-    });
-
-    socket.on('delivery:status', (dynamic data) {
-      if (_disposed || data is! Map) return;
-      final rawDelivery = data['delivery'];
-      if (rawDelivery is! Map) return;
-      _eventCtrl.add(
+      _eventController.add(
         TrackingSocketEvent(
           type: 'status',
-          delivery: Delivery.fromJson(Map<String, dynamic>.from(rawDelivery)),
+          hasActiveDelivery: delivery.isActive,
+          delivery: delivery,
         ),
       );
     });
 
-    socket.on('medicine-request:updated', (dynamic data) {
+    socket.on('delivery:tracking', (data) {
       if (_disposed || data is! Map) return;
-      final rawRequest = data['request'];
-      if (rawRequest is! Map) return;
-      _eventCtrl.add(
+      final rawDelivery = data['delivery'];
+      if (rawDelivery is! Map) return;
+      final delivery = Delivery.fromJson(
+        Map<String, dynamic>.from(rawDelivery),
+      );
+      _eventController.add(
+        TrackingSocketEvent(
+          type: 'tracking',
+          hasActiveDelivery: true,
+          delivery: delivery,
+        ),
+      );
+    });
+
+    socket.on('medicine-request:updated', (data) {
+      if (_disposed || data is! Map) return;
+      final rawReq = data['request'];
+      if (rawReq is! Map) return;
+      final req = MedicineRequest.fromJson(Map<String, dynamic>.from(rawReq));
+      _eventController.add(
         TrackingSocketEvent(
           type: 'medicine_request_updated',
-          medicineRequest: MedicineRequest.fromJson(
-            Map<String, dynamic>.from(rawRequest),
-          ),
+          medicineRequest: req,
         ),
       );
     });
 
+    socket.on('notification:new', (data) {
+      if (_disposed || data is! Map) return;
+      final rawNotif = data['notification'];
+      if (rawNotif is! Map) return;
+      final item = PatientNotificationItem.fromJson(
+        Map<String, dynamic>.from(rawNotif),
+      );
+      _eventController.add(
+        TrackingSocketEvent(
+          type: 'notification:new',
+          notification: item,
+        ),
+      );
+    });
+
+    _socket = socket;
     socket.connect();
+  }
+
+  Future<void> _refreshSocketAuthToken(io.Socket socket) async {
+    if (_refreshingAuth || _disposed) return;
+    _refreshingAuth = true;
+    try {
+      final fresh = await _getAccessToken(forceRefresh: true);
+      if (fresh != null && fresh.trim().isNotEmpty) {
+        socket.auth = <String, dynamic>{'token': fresh};
+      }
+    } catch (_) {
+      // Handled via AuthNotifier session checks
+    } finally {
+      _refreshingAuth = false;
+    }
   }
 
   @override
   void requestCurrentDelivery() {
-    final s = _socket;
-    if (s != null && s.connected) {
-      s.emit('delivery:request_current');
+    if (_socket == null || _currentStatus != SocketConnectionStatus.connected) {
+      return;
     }
+    _socket!.emit('delivery:request_current');
   }
 
   @override
   void subscribeToDelivery(String deliveryId) {
     final cleanId = deliveryId.trim();
-    if (cleanId.isEmpty) return;
-    final s = _socket;
-    if (s != null && s.connected) {
-      s.emit('delivery:subscribe', <String, dynamic>{'deliveryId': cleanId});
+    if (_socket == null ||
+        cleanId.isEmpty ||
+        _currentStatus != SocketConnectionStatus.connected) {
+      return;
     }
+    _socket!.emit('delivery:subscribe', <String, dynamic>{
+      'deliveryId': cleanId,
+    });
   }
 
-  void _disposeSocketOnly() {
-    final s = _socket;
+  @override
+  Future<void> disconnect() async {
+    _isConnecting = false;
+    await _disposeSocketOnly();
+    _emitStatus(SocketConnectionStatus.disconnected);
+  }
+
+  Future<void> _disposeSocketOnly() async {
+    final existing = _socket;
     _socket = null;
-    if (s != null) {
+    if (existing != null) {
       try {
-        s.clearListeners();
-        s.disconnect();
-        s.dispose();
+        existing.clearListeners();
+        existing.disconnect();
+        existing.dispose();
       } catch (_) {}
     }
   }
 
   @override
-  Future<void> disconnect() async {
-    _manualDisconnect = true;
-    _disposeSocketOnly();
-    _setStatus(SocketConnectionStatus.disconnected);
-  }
-
-  @override
   void dispose() {
     _disposed = true;
-    _manualDisconnect = true;
     _disposeSocketOnly();
-    _statusCtrl.close();
-    _eventCtrl.close();
+    _statusController.close();
+    _eventController.close();
   }
 }

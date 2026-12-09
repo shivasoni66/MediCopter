@@ -1,166 +1,437 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/errors/app_exception.dart';
 import '../core/utils/formatters.dart';
 import '../models/delivery.dart';
 import '../models/medicine_request.dart';
 import '../models/patient_notification.dart';
+import '../repositories/patient_notification_repository.dart';
+import '../services/tracking_socket_service.dart';
+import 'providers.dart';
 
-class NotificationsNotifier extends Notifier<List<PatientNotificationItem>> {
-  final Set<String> _seenKeys = <String>{};
+class NotificationsState {
+  const NotificationsState({
+    this.items = const <PatientNotificationItem>[],
+    this.unreadCount = 0,
+    this.isLoading = false,
+    this.isUpdating = false,
+    this.hasLoaded = false,
+    this.errorMessage,
+  });
+
+  final List<PatientNotificationItem> items;
+  final int unreadCount;
+  final bool isLoading;
+  final bool isUpdating;
+  final bool hasLoaded;
+  final String? errorMessage;
+
+  NotificationsState copyWith({
+    List<PatientNotificationItem>? items,
+    int? unreadCount,
+    bool? isLoading,
+    bool? isUpdating,
+    bool? hasLoaded,
+    String? errorMessage,
+    bool clearError = false,
+  }) {
+    return NotificationsState(
+      items: items ?? this.items,
+      unreadCount: unreadCount ?? this.unreadCount,
+      isLoading: isLoading ?? this.isLoading,
+      isUpdating: isUpdating ?? this.isUpdating,
+      hasLoaded: hasLoaded ?? this.hasLoaded,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    );
+  }
+}
+
+class NotificationsNotifier extends Notifier<NotificationsState> {
+  final Set<String> _seenTransitionKeys = <String>{};
+  StreamSubscription<TrackingSocketEvent>? _socketSub;
+  Future<void>? _startFuture;
+  bool _sessionStarted = false;
+  int _sessionGeneration = 0;
 
   @override
-  List<PatientNotificationItem> build() => const <PatientNotificationItem>[];
-
-  void clear() {
-    _seenKeys.clear();
-    state = const <PatientNotificationItem>[];
+  NotificationsState build() {
+    ref.onDispose(() {
+      _sessionStarted = false;
+      _sessionGeneration += 1;
+      _startFuture = null;
+      _socketSub?.cancel();
+      _socketSub = null;
+    });
+    return const NotificationsState();
   }
 
-  void observeDeliveryUpdate(Delivery? previous, Delivery current) {
-    final statusKey = 'status:${current.deliveryId}:${current.status}';
-    if (previous == null ||
-        previous.deliveryId != current.deliveryId ||
-        previous.status != current.status) {
-      if (_seenKeys.add(statusKey)) {
-        _prepend(
-          PatientNotificationItem(
-            id: statusKey,
-            deliveryId: current.deliveryId,
-            title: 'Delivery ${deliveryStatusLabel(current.status)}',
-            message:
-                '${current.title} (${current.deliveryId}) — ${deliveryStatusLabel(current.status)} for ${current.destination.name}.',
-            timestamp: current.updatedAt ?? DateTime.now(),
-            severity: current.status == 'cancelled'
-                ? NotificationSeverity.alert
-                : (current.status == 'completed' || current.status == 'arrived')
-                ? NotificationSeverity.success
-                : NotificationSeverity.info,
-          ),
-        );
+  PatientNotificationRepository get _repo =>
+      ref.read(patientNotificationRepositoryProvider);
+
+  Future<void> startSession() {
+    if (_startFuture != null) return _startFuture!;
+    if (_sessionStarted) return Future<void>.value();
+    final future = _runStartSession();
+    _startFuture = future;
+    return future;
+  }
+
+  Future<void> _runStartSession() async {
+    _sessionStarted = true;
+    final generation = ++_sessionGeneration;
+
+    _socketSub?.cancel();
+    _socketSub = _repo.socketEventsStream.listen((evt) {
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
       }
+      if (evt.type == 'notification:new' && evt.notification != null) {
+        _prependOrReplace(evt.notification!);
+      }
+    });
+
+    try {
+      if (ref.read(isDemoModeProvider)) {
+        state = state.copyWith(hasLoaded: true, isLoading: false);
+        return;
+      }
+
+      await refreshNotifications();
+    } finally {
+      if (generation == _sessionGeneration) {
+        _startFuture = null;
+      }
+    }
+  }
+
+  Future<void> refreshNotifications({bool silent = false}) async {
+    if (!ref.mounted) return;
+    if (ref.read(isDemoModeProvider)) {
+      state = state.copyWith(hasLoaded: true, isLoading: false, clearError: true);
+      return;
     }
 
-    if (previous != null &&
-        previous.deliveryId == current.deliveryId &&
-        previous.tracking.state != current.tracking.state &&
-        current.isActive) {
-      final tsKey =
-          'track:${current.deliveryId}:${current.tracking.state.label}:${DateTime.now().millisecondsSinceEpoch ~/ 30000}';
-      if (_seenKeys.add(tsKey)) {
-        switch (current.tracking.state) {
-          case TrackingState.live:
-            _prepend(
-              PatientNotificationItem(
-                id: tsKey,
-                deliveryId: current.deliveryId,
-                title: 'Live Tracking Active',
-                message: 'Receiving live drone location for ${current.title}.',
-                timestamp: current.tracking.updatedAt ?? DateTime.now(),
-                severity: NotificationSeverity.success,
-              ),
-            );
-            break;
-          case TrackingState.stale:
-            _prepend(
-              PatientNotificationItem(
-                id: tsKey,
-                deliveryId: current.deliveryId,
-                title: 'Location Update Delayed',
-                message:
-                    'Location data for ${current.title} is temporarily outdated.',
-                timestamp: DateTime.now(),
-                severity: NotificationSeverity.warning,
-              ),
-            );
-            break;
-          case TrackingState.offline:
-            _prepend(
-              PatientNotificationItem(
-                id: tsKey,
-                deliveryId: current.deliveryId,
-                title: 'Drone Tracking Unavailable',
-                message:
-                    'Live location is currently unavailable for ${current.title}.',
-                timestamp: DateTime.now(),
-                severity: NotificationSeverity.alert,
-              ),
-            );
-            break;
-        }
-      }
+    final generation = _sessionGeneration;
+    if (!silent) {
+      state = state.copyWith(isLoading: true, clearError: true);
     }
+
+    try {
+      final res = await _repo.getNotifications(limit: 50);
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
+      state = state.copyWith(
+        items: res.notifications,
+        unreadCount: res.unreadCount,
+        isLoading: false,
+        hasLoaded: true,
+        clearError: true,
+      );
+    } on AppException catch (e) {
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
+      state = state.copyWith(
+        isLoading: false,
+        hasLoaded: true,
+        errorMessage: e.message,
+      );
+    } catch (_) {
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
+      state = state.copyWith(
+        isLoading: false,
+        hasLoaded: true,
+        errorMessage: 'Unable to load notifications right now.',
+      );
+    }
+  }
+
+  void observeDeliveryUpdate(Delivery? previous, Delivery incoming) {
+    // Real backend mode persists notifications server-side & emits notification:new.
+    if (!ref.read(isDemoModeProvider)) return;
+
+    final statusChanged =
+        previous == null ||
+        previous.deliveryId != incoming.deliveryId ||
+        previous.status != incoming.status;
+    if (!statusChanged) return;
+
+    final key = 'del:${incoming.deliveryId}:${incoming.status}';
+    if (!_seenTransitionKeys.add(key)) return;
+
+    final now = DateTime.now();
+    late final String title;
+    late final String body;
+    late final PatientNotificationSeverity severity;
+
+    switch (incoming.status) {
+      case 'assigned':
+      case 'approved':
+        title = 'Delivery assigned';
+        body =
+            'Your medicine delivery (${incoming.payloadSummary}) is scheduled and awaiting dispatch.';
+        severity = PatientNotificationSeverity.info;
+        break;
+      case 'dispatched':
+        title = 'Drone dispatched';
+        body = 'MEDICOPTER has dispatched ${incoming.deliveryId}.';
+        severity = PatientNotificationSeverity.info;
+        break;
+      case 'in_transit':
+        title = 'In transit';
+        body =
+            'Delivery ${incoming.deliveryId} is airborne and heading toward ${incoming.destination.name}.';
+        severity = PatientNotificationSeverity.info;
+        break;
+      case 'arrived':
+        title = 'Drone arriving';
+        body =
+            'MEDICOPTER has arrived at ${incoming.destination.name}. Stand clear during release.';
+        severity = PatientNotificationSeverity.success;
+        break;
+      case 'completed':
+        title = 'Delivered';
+        body =
+            'Delivery ${incoming.deliveryId} (${incoming.payloadSummary}) is complete.';
+        severity = PatientNotificationSeverity.success;
+        break;
+      case 'cancelled':
+        title = 'Delivery cancelled';
+        body = 'Delivery ${incoming.deliveryId} was cancelled.';
+        severity = PatientNotificationSeverity.warning;
+        break;
+      default:
+        title = 'Delivery update';
+        body =
+            'Delivery ${incoming.deliveryId} status: ${deliveryStatusLabel(incoming.status)}.';
+        severity = PatientNotificationSeverity.info;
+        break;
+    }
+
+    _prependOrReplace(
+      PatientNotificationItem(
+        id: 'local-$key',
+        title: title,
+        message: body,
+        timestamp: now,
+        severity: severity,
+        deliveryId: incoming.deliveryId,
+      ),
+    );
   }
 
   void observeMedicineRequestSubmitted(MedicineRequest request) {
-    final reqKey = 'medreq-sub:${request.requestId}';
-    if (!_seenKeys.add(reqKey)) return;
-
-    _prepend(
+    if (!ref.read(isDemoModeProvider)) return;
+    final key = 'req:${request.requestId}:submitted';
+    if (!_seenTransitionKeys.add(key)) return;
+    _prependOrReplace(
       PatientNotificationItem(
-        id: reqKey,
-        requestId: request.requestId,
-        title: 'Medicine Request Submitted',
+        id: 'local-$key',
+        title: 'Medicine request submitted',
         message:
-            'Request ${request.requestId} for ${request.medicineHeading} was submitted (${formatDateTime(request.createdAt)}).',
+            'Request ${request.requestId} for ${request.medicineHeading} was received for operator review.',
         timestamp: request.createdAt ?? DateTime.now(),
-        severity: NotificationSeverity.info,
+        severity: PatientNotificationSeverity.info,
+        requestId: request.requestId,
       ),
     );
   }
 
   void observeMedicineRequestStatusUpdate(
     MedicineRequest? previous,
-    MedicineRequest current, {
-    bool fromRealtime = false,
+    MedicineRequest incoming, {
+    bool fromRealtime = true,
   }) {
-    final normalizedStatus = current.status.trim().toLowerCase();
-    if (normalizedStatus == 'pending_review') return;
+    if (!ref.read(isDemoModeProvider)) return;
+    final statusChanged =
+        previous == null ||
+        previous.requestId != incoming.requestId ||
+        previous.status != incoming.status ||
+        previous.deliveryId != incoming.deliveryId;
+    if (!statusChanged) return;
+    if (previous == null &&
+        !fromRealtime &&
+        incoming.status == 'pending_review') {
+      return;
+    }
 
-    final transitioned = previous != null && previous.status != current.status;
-    if (!fromRealtime && !transitioned) return;
+    final key =
+        'req:${incoming.requestId}:${incoming.status}:${incoming.deliveryId ?? 'none'}';
+    if (!_seenTransitionKeys.add(key)) return;
 
-    final statusKey = 'medreq-status:${current.requestId}:$normalizedStatus';
-    if (!_seenKeys.add(statusKey)) return;
+    late final String title;
+    late final String body;
+    late final PatientNotificationSeverity severity;
 
-    final latestNote = current.timeline.isNotEmpty
-        ? current.timeline.last.message.trim()
-        : '';
-    final statusTitle =
-        'Request ${medicineRequestStatusLabel(normalizedStatus)}';
-    final detailText = latestNote.isNotEmpty
-        ? latestNote
-        : medicineRequestStatusExplanation(normalizedStatus);
+    switch (incoming.status) {
+      case 'under_review':
+        title = 'Medicine request under review';
+        body =
+            'Your request (${incoming.requestId}) for ${incoming.medicineName} is being reviewed by our team.';
+        severity = PatientNotificationSeverity.info;
+        break;
+      case 'approved':
+        if (incoming.deliveryId != null && incoming.deliveryId!.trim().isNotEmpty) {
+          title = 'Delivery assigned to request';
+          body =
+              'Delivery ${incoming.deliveryId} was assigned for your approved ${incoming.medicineName} request.';
+          severity = PatientNotificationSeverity.success;
+        } else {
+          title = 'Medicine request approved';
+          body =
+              'Request ${incoming.requestId} (${incoming.medicineName}) is approved for delivery assignment.';
+          severity = PatientNotificationSeverity.success;
+        }
+        break;
+      case 'rejected':
+        title = 'Medicine request declined';
+        body =
+            'Request ${incoming.requestId} (${incoming.medicineName}) could not be approved.';
+        severity = PatientNotificationSeverity.alert;
+        break;
+      case 'cancelled':
+        title = 'Medicine request cancelled';
+        body = 'Request ${incoming.requestId} was cancelled.';
+        severity = PatientNotificationSeverity.warning;
+        break;
+      case 'fulfilled':
+        title = 'Medicine request fulfilled';
+        body =
+            'Your request (${incoming.requestId}) for ${incoming.medicineName} has been delivered and completed.';
+        severity = PatientNotificationSeverity.success;
+        break;
+      default:
+        return;
+    }
 
-    _prepend(
+    _prependOrReplace(
       PatientNotificationItem(
-        id: statusKey,
-        requestId: current.requestId,
-        title: statusTitle,
-        message:
-            '${current.medicineHeading} (${current.requestId}): $detailText',
-        timestamp: current.updatedAt ?? DateTime.now(),
-        severity:
-            (normalizedStatus == 'approved' || normalizedStatus == 'fulfilled')
-            ? NotificationSeverity.success
-            : (normalizedStatus == 'rejected' ||
-                  normalizedStatus == 'cancelled')
-            ? NotificationSeverity.alert
-            : NotificationSeverity.info,
+        id: 'local-$key',
+        title: title,
+        message: body,
+        timestamp: incoming.updatedAt ?? DateTime.now(),
+        severity: severity,
+        deliveryId: incoming.deliveryId,
+        requestId: incoming.requestId,
       ),
     );
   }
 
-  void markAllRead() {
-    state = state.map((n) => n.copyWith(isRead: true)).toList(growable: false);
+  Future<void> markAsRead(String id) async {
+    if (ref.read(isDemoModeProvider)) {
+      final updated = state.items
+          .map(
+            (n) => n.id == id ? n.copyWith(isRead: true, readAt: DateTime.now()) : n,
+          )
+          .toList(growable: false);
+      state = state.copyWith(
+        items: updated,
+        unreadCount: updated.where((n) => !n.isRead).length,
+      );
+      return;
+    }
+
+    if (state.isUpdating) return;
+    state = state.copyWith(isUpdating: true, clearError: true);
+    try {
+      final unreadCount = await _repo.markNotificationRead(id);
+      final updated = state.items
+          .map(
+            (n) => n.id == id ? n.copyWith(isRead: true, readAt: DateTime.now()) : n,
+          )
+          .toList(growable: false);
+      state = state.copyWith(
+        items: updated,
+        unreadCount: unreadCount,
+        isUpdating: false,
+        clearError: true,
+      );
+    } on AppException catch (e) {
+      state = state.copyWith(isUpdating: false, errorMessage: e.message);
+    } catch (_) {
+      state = state.copyWith(
+        isUpdating: false,
+        errorMessage: 'Failed to update notification read status.',
+      );
+    }
   }
 
-  void _prepend(PatientNotificationItem item) {
-    final next = <PatientNotificationItem>[item, ...state];
-    state = next.length > 50 ? next.sublist(0, 50) : next;
+  Future<void> markAllRead() async {
+    if (ref.read(isDemoModeProvider)) {
+      final updated = state.items
+          .map((n) => n.copyWith(isRead: true, readAt: DateTime.now()))
+          .toList(growable: false);
+      state = state.copyWith(items: updated, unreadCount: 0);
+      return;
+    }
+
+    if (state.isUpdating) return;
+    state = state.copyWith(isUpdating: true, clearError: true);
+    try {
+      final unreadCount = await _repo.markAllNotificationsRead();
+      final updated = state.items
+          .map((n) => n.copyWith(isRead: true, readAt: DateTime.now()))
+          .toList(growable: false);
+      state = state.copyWith(
+        items: updated,
+        unreadCount: unreadCount,
+        isUpdating: false,
+        clearError: true,
+      );
+    } on AppException catch (e) {
+      state = state.copyWith(isUpdating: false, errorMessage: e.message);
+    } catch (_) {
+      state = state.copyWith(
+        isUpdating: false,
+        errorMessage: 'Failed to mark notifications as read.',
+      );
+    }
+  }
+
+  void _prependOrReplace(PatientNotificationItem item) {
+    final existingIdx = state.items.indexWhere((n) => n.id == item.id);
+    if (existingIdx >= 0) {
+      final next = List<PatientNotificationItem>.of(state.items);
+      next[existingIdx] = item;
+      state = state.copyWith(
+        items: next,
+        unreadCount: next.where((n) => !n.isRead).length,
+      );
+      return;
+    }
+
+    final next = <PatientNotificationItem>[item, ...state.items];
+    final trimmed = next.length > 50 ? next.sublist(0, 50) : next;
+    state = state.copyWith(
+      items: trimmed,
+      unreadCount: trimmed.where((n) => !n.isRead).length,
+    );
+  }
+
+  void resetSession() {
+    _sessionStarted = false;
+    _sessionGeneration += 1;
+    _socketSub?.cancel();
+    _socketSub = null;
+    _seenTransitionKeys.clear();
+    state = const NotificationsState();
+  }
+
+  void clear() {
+    resetSession();
   }
 }
 
 final notificationsProvider =
-    NotifierProvider<NotificationsNotifier, List<PatientNotificationItem>>(
+    NotifierProvider<NotificationsNotifier, NotificationsState>(
       NotificationsNotifier.new,
     );
+
+final unreadNotificationsCountProvider = Provider<int>((ref) {
+  return ref.watch(notificationsProvider).unreadCount;
+});

@@ -140,10 +140,6 @@ const MIME = {
     });
     await waitPort(mongoPort);
 
-    const tokenMap = new Map([
-        ['tok-p7-pat', { uid: 'fb-p7-pat', phone_number: '+919866669999' }]
-    ]);
-
     const app = createBackendApp(
         {
             port: 0,
@@ -153,6 +149,7 @@ const MIME = {
             deviceToken: TEST_DEV_TOKEN,
             operatorToken: TEST_OP_TOKEN,
             operatorSessionSecret: 'p7-secret-0123456789abcdef0123456789abcdef',
+            patientJwtSecret: 'p7-pat-jwt-secret-0123456789abcdef0123456789abcdef',
             cameraToken: TEST_CAM_TOKEN,
             defaultDeviceId: 'MEDICOPTER-01',
             allowedDeviceIds: ['MEDICOPTER-01'],
@@ -162,14 +159,6 @@ const MIME = {
             cameraStaleThresholdMs: 1800,
             cameraMaxViewers: 4,
             allowedOrigins: [`http://127.0.0.1:${dashPort}`]
-        },
-        {
-            firebaseAuth: {
-                async verifyIdToken(token) {
-                    if (!tokenMap.has(token)) throw Object.assign(new Error('bad'), { code: 'auth/id-token-expired' });
-                    return tokenMap.get(token);
-                }
-            }
         }
     );
 
@@ -207,17 +196,17 @@ const MIME = {
         await new Promise((r) => server.listen(dashPort, '127.0.0.1', r));
 
         await Promise.all([Patient.deleteMany({}), MedicineRequest.deleteMany({})]);
-        await Patient.create({
+        const patP7 = await Patient.create({
             patientId: 'PAT-P7-1',
-            firebaseUid: null,
             phoneE164: '+919866669999',
             displayName: 'Ananya Rao',
             status: 'active'
         });
+        const tokP7Pat = (await app.patientAuthService.createSessionForPatient(patP7)).tokens.accessToken;
 
         await fetch(`${apiBase}/api/patient/medicine-requests`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-p7-pat' },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokP7Pat}` },
             body: JSON.stringify({
                 medicineName: 'Epinephrine Auto-Injector',
                 strength: '0.3 mg',

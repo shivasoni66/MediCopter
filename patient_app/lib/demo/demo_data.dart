@@ -66,7 +66,8 @@ class DemoDataFactory {
   static const PatientProfile demoPatient = PatientProfile(
     patientId: 'DEMO-PAT-001',
     displayName: 'MEDICOPTER Demo Patient',
-    phoneNumberMasked: 'DEMO (+91 ••••••0000)',
+    email: 'demo@medicopter.local',
+    role: 'patient',
     languagePref: 'en',
   );
 

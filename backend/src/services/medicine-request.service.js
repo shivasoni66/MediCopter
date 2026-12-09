@@ -268,7 +268,7 @@ async function computeOperatorSummary() {
     return summary;
 }
 
-function createMedicineRequestService({ idGenerator = generateRequestId, emitter = null } = {}) {
+function createMedicineRequestService({ idGenerator = generateRequestId, emitter = null, patientNotificationService = null } = {}) {
     async function createPatientRequest(patientId, rawBody) {
         const cleanPatientId = typeof patientId === 'string' ? patientId.trim() : '';
         if (!cleanPatientId) {
@@ -306,6 +306,9 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
                     emitter.emit('medicine-request:updated', {
                         request: created.toOperatorJson(summaryMap.get(cleanPatientId) || null)
                     });
+                }
+                if (patientNotificationService) {
+                    await patientNotificationService.notifyMedicineRequestEvent(created);
                 }
                 return { ok: true, request: patientJson };
             } catch (err) {
@@ -610,6 +613,9 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
             emitter.emit('medicine-request:updated', {
                 request: operatorDto
             });
+        }
+        if (patientNotificationService) {
+            await patientNotificationService.notifyMedicineRequestEvent(updatedDoc);
         }
 
         return { ok: true, request: operatorDto };

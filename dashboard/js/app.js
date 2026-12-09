@@ -26,7 +26,14 @@
         let activeMissionSection = 'operations';
         let latestSnap = telemetry.getLatestTelemetry();
 
-        const historyState = { historySearch: '', historyFilter: 'all', selectedFlightId: null };
+        const historyState = {
+            historySearch: '',
+            historyFilter: 'all',
+            selectedFlightId: null,
+            loadedRouteFlight: null,
+            loadingRoute: false,
+            routeError: null
+        };
         const alertState = { alertFilter: 'all', selectedAlertId: null, loading: false, actionFeedback: null };
         const appEventsAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const globalListenerOpts = appEventsAbort ? { signal: appEventsAbort.signal } : undefined;
@@ -1240,6 +1247,14 @@
                     Pages.cleanupLiveVideoViewer();
                 }
             }
+            if (prevRoute === 'history' && route !== 'history') {
+                if (typeof Pages.pauseHistoryPlayback === 'function') {
+                    Pages.pauseHistoryPlayback();
+                }
+            }
+            if (route === 'history' && historyState.selectedFlightId && typeof Pages.invalidateHistoryMapSize === 'function') {
+                setTimeout(() => Pages.invalidateHistoryMapSize(true), 60);
+            }
 
             if (route === 'missions' && parsed.section) {
                 activeMissionSection = normalizeMissionSection(parsed.section);
@@ -1696,6 +1711,12 @@
             const closeHistoryDetail = ({ restoreFocus = false } = {}) => {
                 if (!historyState.selectedFlightId) return;
                 historyState.selectedFlightId = null;
+                historyState.loadedRouteFlight = null;
+                historyState.loadingRoute = false;
+                historyState.routeError = null;
+                if (typeof Pages.cleanupHistoryRouteViewer === 'function') {
+                    Pages.cleanupHistoryRouteViewer();
+                }
                 Pages.renderHistoryPage(latestSnap, historyState);
                 if (restoreFocus && lastHistoryOpener && lastHistoryOpener.isConnected && typeof lastHistoryOpener.focus === 'function') {
                     lastHistoryOpener.focus();
@@ -1728,13 +1749,69 @@
                 if (fid) {
                     lastHistoryOpener = btn;
                     historyState.selectedFlightId = fid;
+                    historyState.loadedRouteFlight = null;
+                    historyState.routeError = null;
+                    const needsRemoteFetch = Boolean(
+                        telemetry.getSettings().apiBaseUrl &&
+                        latestSnap &&
+                        latestSnap.operatorAuthenticated
+                    );
+                    historyState.loadingRoute = needsRemoteFetch;
                     Pages.renderHistoryPage(latestSnap, historyState);
                     const detailBox = document.getElementById('history-detail-panel');
                     if (detailBox && typeof detailBox.scrollIntoView === 'function') {
                         detailBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                     }
+                    if (needsRemoteFetch && typeof telemetry.fetchFlightById === 'function') {
+                        telemetry.fetchFlightById(fid)
+                            .then((res) => {
+                                if (historyState.selectedFlightId !== fid) return;
+                                historyState.loadingRoute = false;
+                                if (res && res.ok && res.data && res.data.flight) {
+                                    historyState.loadedRouteFlight = res.data.flight;
+                                    historyState.routeError = null;
+                                } else {
+                                    const localFlight = Array.isArray(latestSnap && latestSnap.flightHistory)
+                                        ? latestSnap.flightHistory.find((f) => String(f.flightId) === String(fid))
+                                        : null;
+                                    if (!localFlight || !(Array.isArray(localFlight.routePoints) && localFlight.routePoints.length > 0)) {
+                                        historyState.routeError = (res && res.error) || null;
+                                    }
+                                }
+                                Pages.renderHistoryPage(latestSnap, historyState);
+                            })
+                            .catch(() => {
+                                if (historyState.selectedFlightId !== fid) return;
+                                historyState.loadingRoute = false;
+                                Pages.renderHistoryPage(latestSnap, historyState);
+                            });
+                    }
                 }
             });
+            const histLayerSatBtn = document.getElementById('btn-hist-layer-sat');
+            const histLayerStdBtn = document.getElementById('btn-hist-layer-std');
+            const histFitRouteBtn = document.getElementById('btn-hist-fit-route');
+            const histPlaybackToggleBtn = document.getElementById('btn-hist-playback-toggle');
+            const histPlaybackRestartBtn = document.getElementById('btn-hist-playback-restart');
+            const histPlaybackSlider = document.getElementById('hist-playback-slider');
+            if (histLayerSatBtn && typeof Pages.switchHistoryMapLayer === 'function') {
+                histLayerSatBtn.addEventListener('click', () => Pages.switchHistoryMapLayer('satellite'));
+            }
+            if (histLayerStdBtn && typeof Pages.switchHistoryMapLayer === 'function') {
+                histLayerStdBtn.addEventListener('click', () => Pages.switchHistoryMapLayer('standard'));
+            }
+            if (histFitRouteBtn && typeof Pages.fitHistoryRouteMap === 'function') {
+                histFitRouteBtn.addEventListener('click', () => Pages.fitHistoryRouteMap());
+            }
+            if (histPlaybackToggleBtn && typeof Pages.toggleHistoryPlayback === 'function') {
+                histPlaybackToggleBtn.addEventListener('click', () => Pages.toggleHistoryPlayback());
+            }
+            if (histPlaybackRestartBtn && typeof Pages.restartHistoryPlayback === 'function') {
+                histPlaybackRestartBtn.addEventListener('click', () => Pages.restartHistoryPlayback());
+            }
+            if (histPlaybackSlider && typeof Pages.scrubHistoryPlayback === 'function') {
+                histPlaybackSlider.addEventListener('input', (e) => Pages.scrubHistoryPlayback(e.target.value));
+            }
             const histCloseBtn = document.getElementById('btn-hist-detail-close');
             if (histCloseBtn) {
                 histCloseBtn.addEventListener('click', () => closeHistoryDetail({ restoreFocus: true }));
@@ -2399,6 +2476,7 @@
             cleanupDroneMarkerHandlers();
             if (typeof telemetry.stop === 'function') telemetry.stop();
             if (typeof Pages.cleanupLiveVideoViewer === 'function') Pages.cleanupLiveVideoViewer();
+            if (typeof Pages.cleanupHistoryRouteViewer === 'function') Pages.cleanupHistoryRouteViewer();
         }, globalListenerOpts);
         initMapOnce();
         bindAllHandlers();
@@ -2408,6 +2486,9 @@
         });
         activateRoute(parseRouteFromHash());
         telemetry.start();
+        if (typeof document !== 'undefined' && document.body && document.body.dataset) {
+            document.body.dataset.mcReady = '1';
+        }
     }
 
     global.MedicopterApp = { init: initApp };

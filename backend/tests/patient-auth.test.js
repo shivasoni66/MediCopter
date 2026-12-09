@@ -6,14 +6,31 @@ const path = require('path');
 const net = require('net');
 const assert = require('assert');
 const { spawn } = require('child_process');
+const bcrypt = require('bcryptjs');
+const { io: ioClient } = require('socket.io-client');
 const { createBackendApp } = require('../server');
 const Patient = require('../src/models/Patient');
-const { normalizePhoneE164, maskPhoneNumber } = require('../src/models/Patient');
-const { normalizePrivateKey } = require('../src/config/environment');
+const PatientSession = require('../src/models/PatientSession');
+const PatientPasswordResetToken = require('../src/models/PatientPasswordResetToken');
+const PatientNotification = require('../src/models/PatientNotification');
+const {
+    normalizeEmail,
+    normalizePhoneE164,
+    maskPhoneNumber
+} = Patient;
+const {
+    TOKEN_TYPE_ACCESS,
+    issuePatientAccessToken,
+    issuePatientRefreshToken,
+    verifyPatientJwt
+} = require('../src/utils/patient-jwt');
 
-const TEST_DEVICE_TOKEN = 'test-dev-token-patient-suite-0123456789abcdef';
-const TEST_OPERATOR_TOKEN = 'test-op-token-patient-suite-fedcba9876543210';
-const TEST_OP_SESSION_SECRET = 'test-op-secret-patient-suite-0011223344556677';
+const TEST_DEVICE_TOKEN = 'test-dev-token-pa-0123456789abcdef0123456789abcdef';
+const TEST_CAMERA_TOKEN = 'test-cam-token-pa-0123456789abcdef0123456789abcdef';
+const TEST_OPERATOR_TOKEN = 'test-op-token-pa-fedcba9876543210fedcba9876543210';
+const TEST_OP_SESSION_SECRET = 'test-op-secret-pa-00112233445566778899aabbccddeeff';
+const TEST_PATIENT_JWT_SECRET = 'test-pat-jwt-secret-pa-0123456789abcdef0123456789abcdef';
+const TEST_PATIENT_REFRESH_SECRET = 'test-pat-ref-secret-pa-fedcba9876543210fedcba9876543210';
 const TEST_ORIGIN = 'http://localhost:8787';
 
 function delay(ms) {
@@ -62,14 +79,14 @@ async function waitForPortOpen(port, host = '127.0.0.1', timeoutMs = 15000) {
 
 async function startEphemeralMongod() {
     if (process.env.TEST_MONGODB_URI) {
-        return { uri: process.env.TEST_MONGODB_URI, stop: async () => { } };
+        return { uri: process.env.TEST_MONGODB_URI, stop: async () => {} };
     }
     const bin = findMongodBinary();
     if (!bin) {
         throw new Error('mongod binary not found and TEST_MONGODB_URI not set');
     }
     const port = await getFreePort();
-    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicopter-patient-mongod-'));
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicopter-pa-mongod-'));
     const proc = spawn(bin, ['--dbpath', dbDir, '--port', String(port), '--bind_ip', '127.0.0.1'], {
         stdio: 'ignore',
         windowsHide: true
@@ -84,7 +101,7 @@ async function startEphemeralMongod() {
     }
 
     return {
-        uri: `mongodb://127.0.0.1:${port}/medicopter_patient_test`,
+        uri: `mongodb://127.0.0.1:${port}/medicopter_pa_test`,
         stop: async () => {
             await new Promise((resolve) => {
                 proc.once('exit', resolve);
@@ -96,74 +113,170 @@ async function startEphemeralMongod() {
     };
 }
 
-function createFakeFirebaseAuth() {
-    const tokens = new Map();
-    const calls = [];
+function createFakeEmailProvider() {
+    let shouldFail = false;
+    const sent = [];
     return {
-        tokens,
-        calls,
-        async verifyIdToken(idToken, checkRevoked) {
-            calls.push({ idToken, checkRevoked });
-            if (!tokens.has(idToken)) {
-                const err = new Error('Firebase ID token has invalid signature.');
-                err.code = 'auth/argument-error';
-                throw err;
+        providerName: 'test_email_stub',
+        sent,
+        setShouldFail(flag) {
+            shouldFail = Boolean(flag);
+        },
+        async sendPasswordReset({ toEmail, resetToken, expiresInSec }) {
+            if (shouldFail) {
+                return {
+                    ok: false,
+                    statusCode: 502,
+                    code: 'EMAIL_DELIVERY_FAILED',
+                    error: 'Simulated email upstream outage.'
+                };
             }
-            const entry = tokens.get(idToken);
-            if (entry.errorCode) {
-                const err = new Error(entry.errorMessage || 'Token error');
-                err.code = entry.errorCode;
-                throw err;
-            }
-            return entry.claims;
+            sent.push({ toEmail, resetToken, expiresInSec, ts: Date.now() });
+            return { ok: true, provider: 'test_email_stub' };
         }
     };
+}
+
+async function connectPatientSocket(url, token, events = ['notification:new', 'delivery:current']) {
+    return new Promise((resolve, reject) => {
+        const s = ioClient(url, {
+            transports: ['websocket', 'polling'],
+            auth: { token },
+            reconnection: false
+        });
+        const log = [];
+        for (const ev of events) {
+            s.on(ev, (payload) => log.push({ ev, payload }));
+        }
+        s.once('connect', () => resolve({ socket: s, log }));
+        s.once('connect_error', (err) => {
+            try { s.disconnect(); } catch (_) {}
+            reject(err);
+        });
+    });
 }
 
 (async () => {
     process.env.LOG_LEVEL = 'silent';
 
     // -------------------------------------------------------------------------
-    // PART 0: Helpers & Fail-Closed Startup Without Firebase Env Vars
+    // PART 0: Helpers, JWT claims & fail-closed startup/email checks
     // -------------------------------------------------------------------------
+    assert.strictEqual(normalizeEmail('  Aarav.Verma@Example.COM '), 'aarav.verma@example.com');
+    assert.strictEqual(normalizeEmail('not-an-email'), null);
+    assert.strictEqual(normalizeEmail(''), null);
     assert.strictEqual(normalizePhoneE164(' +91 98765-43210 '), '+919876543210');
-    assert.strictEqual(normalizePhoneE164('9876543210'), null, 'Non-E.164 phone without +country must be rejected');
     assert.strictEqual(maskPhoneNumber('+919876543210'), '+91******3210');
-    assert.strictEqual(normalizePrivateKey('"line1\\nline2"'), 'line1\nline2');
 
-    const unconfiguredPort = await getFreePort();
+    const unitCfg = {
+        patientJwtSecret: TEST_PATIENT_JWT_SECRET,
+        patientJwtRefreshSecret: TEST_PATIENT_REFRESH_SECRET,
+        patientJwtIssuer: 'medicopter-backend',
+        patientJwtAudience: 'medicopter-patient-app',
+        patientAccessTokenTtlSec: 60,
+        patientRefreshTokenTtlSec: 3600
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const unitAcc = issuePatientAccessToken({ patientId: 'PAT-U1', sessionId: 'SES-U1', config: unitCfg, nowSec });
+    const unitRef = issuePatientRefreshToken({ patientId: 'PAT-U1', sessionId: 'SES-U1', familyId: 'FAM-U1', config: unitCfg, nowSec });
+
+    const decodedUnitAcc = verifyPatientJwt(unitAcc.token, { expectedType: TOKEN_TYPE_ACCESS, config: unitCfg, nowSec: nowSec + 10 });
+    assert.strictEqual(decodedUnitAcc.ok, true);
+    assert.strictEqual(decodedUnitAcc.payload.role, 'patient');
+    assert.strictEqual(verifyPatientJwt(unitAcc.token, { expectedType: TOKEN_TYPE_ACCESS, config: unitCfg, nowSec: nowSec + 61 }).code, 'PATIENT_TOKEN_EXPIRED');
+    assert.strictEqual(verifyPatientJwt(unitRef.token, { expectedType: TOKEN_TYPE_ACCESS, config: unitCfg, nowSec }).code, 'PATIENT_AUTH_INVALID', 'Refresh token must not verify as access token');
+    assert.strictEqual(
+        verifyPatientJwt(unitAcc.token, { expectedType: TOKEN_TYPE_ACCESS, config: { ...unitCfg, patientJwtSecret: 'wrong-secret-0123456789abcdef' }, nowSec }).code,
+        'PATIENT_AUTH_INVALID'
+    );
+    assert.strictEqual(
+        verifyPatientJwt(unitAcc.token, { expectedType: TOKEN_TYPE_ACCESS, config: { ...unitCfg, patientJwtIssuer: 'other-iss' }, nowSec }).code,
+        'PATIENT_AUTH_INVALID'
+    );
+    assert.strictEqual(
+        verifyPatientJwt(unitAcc.token, { expectedType: TOKEN_TYPE_ACCESS, config: { ...unitCfg, patientJwtAudience: 'other-aud' }, nowSec }).code,
+        'PATIENT_AUTH_INVALID'
+    );
+
+    const mongo = await startEphemeralMongod();
+
+    // Fail-closed startup: missing PATIENT_JWT_SECRET + dev_console email in production
     const unconfApp = createBackendApp({
         port: 0,
-        nodeEnv: 'test',
-        mongodbUri: `mongodb://127.0.0.1:${unconfiguredPort}/unconf_fb`,
-        dbConnectTimeoutMs: 250,
+        nodeEnv: 'production',
+        mongodbUri: mongo.uri,
+        dbConnectTimeoutMs: 5000,
         deviceToken: TEST_DEVICE_TOKEN,
         operatorToken: TEST_OPERATOR_TOKEN,
         operatorSessionSecret: TEST_OP_SESSION_SECRET,
-        firebaseProjectId: '',
-        firebaseClientEmail: '',
-        firebasePrivateKey: '',
+        patientJwtSecret: '',
+        emailProvider: 'dev_console',
         allowedOrigins: [TEST_ORIGIN]
     });
+    assert.strictEqual(unconfApp.emailProvider.getStatus().configured, false, 'dev_console email mode must fail closed in production');
+
     const { port: unconfHttpPort } = await unconfApp.start();
     try {
         const healthRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/health`);
-        assert.strictEqual(healthRes.status, 200, 'Backend must still start cleanly when Firebase env vars are absent');
-        const failClosedRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer some.firebase.token' }
+        assert.strictEqual(healthRes.status, 200);
+        const failJwtRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${unitAcc.token}` }
         });
-        assert.strictEqual(failClosedRes.status, 503);
-        assert.strictEqual((await failClosedRes.json()).code, 'PATIENT_AUTH_UNCONFIGURED');
-        console.log('[PASS] 0. Helpers & fail-closed patient auth when Firebase Admin is unconfigured');
+        assert.strictEqual(failJwtRes.status, 503);
+        assert.strictEqual((await failJwtRes.json()).code, 'PATIENT_AUTH_UNCONFIGURED');
+
+        const failResetStatus = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/password-reset-status`);
+        assert.strictEqual(failResetStatus.status, 200);
+        assert.strictEqual((await failResetStatus.json()).enabled, false);
+
+        const failForgotRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav@example.com' })
+        });
+        assert.strictEqual(failForgotRes.status, 503);
+        assert.strictEqual((await failForgotRes.json()).code, 'PATIENT_AUTH_UNCONFIGURED');
+        console.log('[PASS] 0. Helpers, JWT claim checks & fail-closed startup/email checks verified');
     } finally {
         await unconfApp.stop();
     }
 
+    // Also test EMAIL_PROVIDER=disabled with valid JWT secret returns honest unconfigured status
+    const noEmailApp = createBackendApp({
+        port: 0,
+        nodeEnv: 'test',
+        mongodbUri: mongo.uri,
+        dbConnectTimeoutMs: 5000,
+        deviceToken: TEST_DEVICE_TOKEN,
+        operatorToken: TEST_OPERATOR_TOKEN,
+        operatorSessionSecret: TEST_OP_SESSION_SECRET,
+        patientJwtSecret: TEST_PATIENT_JWT_SECRET,
+        emailProvider: 'disabled',
+        allowedOrigins: [TEST_ORIGIN]
+    });
+    const { port: noEmailPort } = await noEmailApp.start();
+    try {
+        const resetStatusRes = await fetch(`http://127.0.0.1:${noEmailPort}/api/patient/auth/password-reset-status`);
+        assert.strictEqual(resetStatusRes.status, 200);
+        const resetStatusJson = await resetStatusRes.json();
+        assert.strictEqual(resetStatusJson.enabled, false);
+        assert.strictEqual(resetStatusJson.provider, 'disabled');
+
+        const noEmailForgot = await fetch(`http://127.0.0.1:${noEmailPort}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav@example.com' })
+        });
+        assert.strictEqual(noEmailForgot.status, 503);
+        assert.strictEqual((await noEmailForgot.json()).code, 'EMAIL_PROVIDER_UNCONFIGURED');
+    } finally {
+        await noEmailApp.stop();
+    }
+
     // -------------------------------------------------------------------------
-    // PART 1: Full MongoDB + Firebase Verification & Account Linking Tests
+    // PART 1: Register, Login, Refresh Rotation, Logout, Forgot/Reset, Notifications
     // -------------------------------------------------------------------------
-    const mongo = await startEphemeralMongod();
-    const fakeFirebaseAuth = createFakeFirebaseAuth();
+    const emailStub = createFakeEmailProvider();
     const appInstance = createBackendApp(
         {
             port: 0,
@@ -171,169 +284,421 @@ function createFakeFirebaseAuth() {
             mongodbUri: mongo.uri,
             dbConnectTimeoutMs: 5000,
             deviceToken: TEST_DEVICE_TOKEN,
+            cameraToken: TEST_CAMERA_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
+            patientJwtSecret: TEST_PATIENT_JWT_SECRET,
+            patientJwtRefreshSecret: TEST_PATIENT_REFRESH_SECRET,
+            patientAccessTokenTtlSec: 120,
+            patientRefreshTokenTtlSec: 86400,
+            bcryptRounds: 4, // fast test hash while verifying full bcrypt roundtrip
+            passwordResetTtlSec: 600,
+            patientLoginWindowMs: 60000,
+            patientLoginMaxAttempts: 12,
             allowedOrigins: [TEST_ORIGIN]
         },
-        { firebaseAuth: fakeFirebaseAuth }
+        { emailProvider: emailStub }
     );
 
+    const sockets = [];
     try {
         const { port } = await appInstance.start();
         const baseUrl = `http://127.0.0.1:${port}`;
-        assert.strictEqual(appInstance.dbManager.getStatus().connected, true);
 
-        // Pre-create multiple unlinked patients (verifies partial unique index allows multiple firebaseUid: null)
-        await Patient.init();
-        await Patient.deleteMany({});
+        await Promise.all([
+            Patient.deleteMany({}),
+            PatientSession.deleteMany({}),
+            PatientPasswordResetToken.deleteMany({}),
+            PatientNotification.deleteMany({})
+        ]);
+
+        // Seed a suspended patient and a secondary patient directly to verify status & isolation
+        const suspendedHash = await bcrypt.hash('SuspendedPass!23', 4);
+        const rohanHash = await bcrypt.hash('RohanPass!23', 4);
         await Patient.create([
             {
-                patientId: 'PAT-001',
-                firebaseUid: null,
-                phoneE164: '+919876543210',
-                displayName: 'Aarav Verma',
-                languagePref: 'en',
-                status: 'active'
-            },
-            {
-                patientId: 'PAT-002',
-                firebaseUid: null,
-                phoneE164: '+919876543211',
+                patientId: 'PAT-SUSP',
+                email: 'meera.suspended@example.com',
+                passwordHash: suspendedHash,
                 displayName: 'Meera Nair',
                 languagePref: 'hi',
-                status: 'suspended'
+                status: 'suspended',
+                role: 'patient'
             },
             {
                 patientId: 'PAT-003',
-                firebaseUid: null,
-                phoneE164: '+919876543212',
+                email: 'rohan@example.com',
+                passwordHash: rohanHash,
                 displayName: 'Rohan Das',
                 languagePref: 'en',
-                status: 'active'
+                status: 'active',
+                role: 'patient'
             }
         ]);
 
-        fakeFirebaseAuth.tokens.set('tok-pat1-uid1', {
-            claims: { uid: 'fb-uid-001', phone_number: '+919876543210' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-pat1-uid2', {
-            claims: { uid: 'fb-uid-attacker', phone_number: '+919876543210' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-pat3-uid1-conflict', {
-            claims: { uid: 'fb-uid-001', phone_number: '+919876543212' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-suspended', {
-            claims: { uid: 'fb-uid-002', phone_number: '+919876543211' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-not-enrolled', {
-            claims: { uid: 'fb-uid-999', phone_number: '+919999999999' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-no-phone', {
-            claims: { uid: 'fb-uid-nophone' }
-        });
-        fakeFirebaseAuth.tokens.set('tok-expired', {
-            errorCode: 'auth/id-token-expired',
-            errorMessage: 'Firebase ID token has expired.'
-        });
-        fakeFirebaseAuth.tokens.set('tok-revoked', {
-            errorCode: 'auth/id-token-revoked',
-            errorMessage: 'Firebase ID token has been revoked.'
-        });
+        // 1. Registration validation errors
+        for (const [body, expectedCode] of [
+            [{ name: '', email: 'a@example.com', password: 'Password123' }, 'NAME_REQUIRED'],
+            [{ name: 'Aarav Verma', email: '', password: 'Password123' }, 'EMAIL_REQUIRED'],
+            [{ name: 'Aarav Verma', email: 'bad-email', password: 'Password123' }, 'INVALID_EMAIL'],
+            [{ name: 'Aarav Verma', email: 'a@example.com', password: '' }, 'PASSWORD_REQUIRED'],
+            [{ name: 'Aarav Verma', email: 'a@example.com', password: 'short' }, 'WEAK_PASSWORD']
+        ]) {
+            const r = await fetch(`${baseUrl}/api/patient/auth/register`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            assert.strictEqual(r.status, 400);
+            assert.strictEqual((await r.json()).code, expectedCode);
+        }
 
-        // 1. Missing Bearer token
-        const missingRes = await fetch(`${baseUrl}/api/patient/auth/me`);
-        assert.strictEqual(missingRes.status, 401);
-        assert.strictEqual((await missingRes.json()).code, 'PATIENT_AUTH_REQUIRED');
-
-        // 2. Invalid, expired, revoked, and missing phone claim tokens
-        const invalidRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer unknown-invalid-jwt' }
+        // 2. Successful registration (ignores attempted privileged role, normalizes email, hashes password)
+        const regRes = await fetch(`${baseUrl}/api/patient/auth/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                name: '  Aarav Verma  ',
+                email: '  Aarav.Verma@Example.COM ',
+                password: 'ValidPassword123',
+                role: 'operator'
+            })
         });
-        assert.strictEqual(invalidRes.status, 401);
-        assert.strictEqual((await invalidRes.json()).code, 'PATIENT_AUTH_INVALID');
+        assert.strictEqual(regRes.status, 201);
+        const regBody = await regRes.json();
+        assert.strictEqual(regBody.ok, true);
+        assert.strictEqual(regBody.patient.displayName, 'Aarav Verma');
+        assert.strictEqual(regBody.patient.email, 'aarav.verma@example.com');
+        assert.strictEqual(regBody.patient.role, 'patient');
+        assert.strictEqual(regBody.patient.passwordHash, undefined, 'passwordHash must never be returned');
+        assert.strictEqual(JSON.stringify(regBody).includes('ValidPassword123'), false);
+        assert.ok(regBody.tokens && regBody.tokens.accessToken && regBody.tokens.refreshToken);
+        const regPatId = regBody.patient.patientId;
 
-        const expiredRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-expired' }
-        });
-        assert.strictEqual(expiredRes.status, 401);
-        assert.strictEqual((await expiredRes.json()).code, 'PATIENT_TOKEN_EXPIRED');
+        const savedPatient = await Patient.findOne({ patientId: regPatId }).select('+passwordHash').lean();
+        assert.ok(savedPatient && savedPatient.passwordHash);
+        assert.strictEqual(savedPatient.role, 'patient');
+        assert.notStrictEqual(savedPatient.passwordHash, 'ValidPassword123');
+        assert.strictEqual(await bcrypt.compare('ValidPassword123', savedPatient.passwordHash), true);
 
-        const revokedRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-revoked' }
+        // Duplicate email registration rejected (case/whitespace insensitive)
+        const dupRes = await fetch(`${baseUrl}/api/patient/auth/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                name: 'Duplicate User',
+                email: 'aarav.verma@example.com',
+                password: 'AnotherPassword123'
+            })
         });
-        assert.strictEqual(revokedRes.status, 401);
-        assert.strictEqual((await revokedRes.json()).code, 'PATIENT_TOKEN_REVOKED');
-        assert.ok(fakeFirebaseAuth.calls.every((c) => c.checkRevoked === true), 'verifyIdToken must always pass checkRevoked=true');
+        assert.strictEqual(dupRes.status, 409);
+        assert.strictEqual((await dupRes.json()).code, 'EMAIL_ALREADY_EXISTS');
+        console.log('[PASS] 1. Registration validation, normalized unique email, bcrypt hash & role hardening verified');
 
-        const noPhoneRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-no-phone' }
-        });
-        assert.strictEqual(noPhoneRes.status, 401);
-        assert.strictEqual((await noPhoneRes.json()).code, 'PATIENT_PHONE_UNVERIFIED');
-        console.log('[PASS] 1. Missing, invalid, expired, revoked, and phone-unverified tokens rejected cleanly');
+        // 3. Login validation, uniform invalid credentials, suspended account, and successful login
+        for (const [body, expectedCode] of [
+            [{ email: '', password: 'ValidPassword123' }, 'EMAIL_REQUIRED'],
+            [{ email: 'not-valid', password: 'ValidPassword123' }, 'INVALID_EMAIL'],
+            [{ email: 'aarav.verma@example.com', password: '' }, 'PASSWORD_REQUIRED']
+        ]) {
+            const r = await fetch(`${baseUrl}/api/patient/auth/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+            });
+            assert.strictEqual(r.status, 400);
+            assert.strictEqual((await r.json()).code, expectedCode);
+        }
 
-        // 3. Not enrolled & suspended patient rejections (and zero mutation on suspended record)
-        const notEnrolledRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-not-enrolled' }
+        const unknownLoginRes = await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'nobody@example.com', password: 'ValidPassword123' })
         });
-        assert.strictEqual(notEnrolledRes.status, 403);
-        assert.strictEqual((await notEnrolledRes.json()).code, 'PATIENT_NOT_ENROLLED');
+        assert.strictEqual(unknownLoginRes.status, 401);
+        assert.strictEqual((await unknownLoginRes.json()).code, 'INVALID_CREDENTIALS');
 
-        const suspRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-suspended' }
+        const wrongPassRes = await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com', password: 'WrongPassword999' })
         });
-        assert.strictEqual(suspRes.status, 403);
-        assert.strictEqual((await suspRes.json()).code, 'PATIENT_SUSPENDED');
-        const pat2After = await Patient.findOne({ patientId: 'PAT-002' });
-        assert.strictEqual(pat2After.firebaseUid, null, 'Suspended patient must NOT be linked to firebaseUid');
-        assert.strictEqual(pat2After.lastLoginAt, null, 'Suspended patient lastLoginAt must remain null');
-        console.log('[PASS] 2. Non-enrolled (403 PATIENT_NOT_ENROLLED) and suspended patients rejected without linking');
+        assert.strictEqual(wrongPassRes.status, 401);
+        assert.strictEqual((await wrongPassRes.json()).code, 'INVALID_CREDENTIALS');
 
-        // 4. Successful first-time UID linking & subsequent login
-        const firstLoginRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-pat1-uid1' }
+        const suspLoginRes = await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'meera.suspended@example.com', password: 'SuspendedPass!23' })
         });
-        assert.strictEqual(firstLoginRes.status, 200);
-        const firstJson = await firstLoginRes.json();
-        assert.deepStrictEqual(firstJson, {
-            ok: true,
-            patient: {
-                patientId: 'PAT-001',
-                displayName: 'Aarav Verma',
-                phoneNumberMasked: '+91******3210',
-                languagePref: 'en'
-            }
-        });
-        const pat1Linked = await Patient.findOne({ patientId: 'PAT-001' });
-        assert.strictEqual(pat1Linked.firebaseUid, 'fb-uid-001');
-        assert.ok(pat1Linked.lastLoginAt instanceof Date);
-        const firstLoginTs = pat1Linked.lastLoginAt.getTime();
+        assert.strictEqual(suspLoginRes.status, 403);
+        assert.strictEqual((await suspLoginRes.json()).code, 'PATIENT_SUSPENDED');
 
-        await delay(20);
-        const secondLoginRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-pat1-uid1' }
+        const loginRes = await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: '  AARAV.VERMA@example.com ', password: 'ValidPassword123' })
         });
-        assert.strictEqual(secondLoginRes.status, 200);
-        const pat1Relogin = await Patient.findOne({ patientId: 'PAT-001' });
-        assert.ok(pat1Relogin.lastLoginAt.getTime() >= firstLoginTs);
-        console.log('[PASS] 3. First-time atomic UID linking, safe profile projection, and repeat login verified');
+        assert.strictEqual(loginRes.status, 200);
+        const loginBody = await loginRes.json();
+        assert.strictEqual(loginBody.ok, true);
+        assert.strictEqual(loginBody.patient.patientId, regPatId);
+        assert.strictEqual(loginBody.patient.email, 'aarav.verma@example.com');
+        assert.strictEqual(loginBody.patient.role, 'patient');
+        assert.strictEqual(loginBody.patient.passwordHash, undefined);
+        const accessTok1 = loginBody.tokens.accessToken;
+        const refreshTok1 = loginBody.tokens.refreshToken;
 
-        // 5. Reject when another UID tries to claim already-linked patient record & UID conflict across records
-        const mismatchRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-pat1-uid2' }
+        // Verify MongoDB session stores hash (never plaintext refresh token)
+        const sessionDoc = await PatientSession.findOne({ patientId: regPatId, revokedAt: null }).sort({ createdAt: -1 }).lean();
+        assert.ok(sessionDoc);
+        assert.notStrictEqual(sessionDoc.currentTokenHash, refreshTok1);
+        assert.ok(!JSON.stringify(sessionDoc).includes(refreshTok1));
+        console.log('[PASS] 2. Email/password login, uniform 401 error, suspended check & hashed refresh session verified');
+
+        // 4. Refresh rotation & reuse compromise detection
+        await delay(1100);
+        const refreshRes = await fetch(`${baseUrl}/api/patient/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refreshToken: refreshTok1 })
         });
-        assert.strictEqual(mismatchRes.status, 403);
-        assert.strictEqual((await mismatchRes.json()).code, 'PATIENT_UID_MISMATCH');
-        assert.strictEqual((await Patient.findOne({ patientId: 'PAT-001' })).firebaseUid, 'fb-uid-001');
+        assert.strictEqual(refreshRes.status, 200);
+        const refreshedBody = await refreshRes.json();
+        const accessTok2 = refreshedBody.tokens.accessToken;
+        const refreshTok2 = refreshedBody.tokens.refreshToken;
+        assert.notStrictEqual(refreshTok2, refreshTok1, 'Refresh must rotate token');
 
-        const uidConflictRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer tok-pat3-uid1-conflict' }
+        const meRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${accessTok2}` }
         });
-        assert.strictEqual(uidConflictRes.status, 403);
-        assert.strictEqual((await uidConflictRes.json()).code, 'PATIENT_UID_CONFLICT');
-        console.log('[PASS] 4. Already-linked UID ownership protection & cross-record UID conflict rejection verified');
+        assert.strictEqual(meRes.status, 200);
+        assert.strictEqual((await meRes.json()).patient.email, 'aarav.verma@example.com');
 
-        // 6. Strict Role Separation: OPERATOR_TOKEN, operator session, DEVICE_TOKEN, and cross-role rejection
+        const reuseRes = await fetch(`${baseUrl}/api/patient/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refreshToken: refreshTok1 })
+        });
+        assert.strictEqual(reuseRes.status, 401);
+        assert.strictEqual((await reuseRes.json()).code, 'REFRESH_TOKEN_REUSED');
+
+        const postReuseRefRes = await fetch(`${baseUrl}/api/patient/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refreshToken: refreshTok2 })
+        });
+        assert.strictEqual(postReuseRefRes.status, 401);
+        assert.strictEqual((await postReuseRefRes.json()).code, 'SESSION_REVOKED');
+        const postReuseMeRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${accessTok2}` }
+        });
+        assert.strictEqual(postReuseMeRes.status, 401);
+        assert.strictEqual((await postReuseMeRes.json()).code, 'SESSION_REVOKED');
+        console.log('[PASS] 3. Refresh token rotation & compromise reuse family revocation verified');
+
+        // 5. Forgot Password + Reset Password (hashed single-use token + session/socket revocation)
+        const resetStatusConfigured = await fetch(`${baseUrl}/api/patient/auth/password-reset-status`);
+        assert.strictEqual(resetStatusConfigured.status, 200);
+        assert.strictEqual((await resetStatusConfigured.json()).enabled, true);
+
+        // Unknown / suspended email returns 200 anti-enumeration and dispatches zero emails
+        const unknownForgotRes = await fetch(`${baseUrl}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'does-not-exist@example.com' })
+        });
+        assert.strictEqual(unknownForgotRes.status, 200);
+        assert.strictEqual(emailStub.sent.length, 0);
+
+        // Delivery failure does not leak or keep unconsumed token
+        emailStub.setShouldFail(true);
+        const failedForgotRes = await fetch(`${baseUrl}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com' })
+        });
+        assert.strictEqual(failedForgotRes.status, 502);
+        assert.strictEqual((await failedForgotRes.json()).code, 'EMAIL_DELIVERY_FAILED');
+        assert.strictEqual(await PatientPasswordResetToken.countDocuments({ patientId: regPatId }), 0);
+        emailStub.setShouldFail(false);
+
+        // Create an active session + Socket.IO connection before reset to prove password reset revokes all sessions
+        const patAarav = await Patient.findOne({ patientId: regPatId });
+        const preResetSess = await appInstance.patientAuthService.createSessionForPatient(patAarav);
+        const preResetSock = await connectPatientSocket(`${baseUrl}/patient`, preResetSess.tokens.accessToken);
+        sockets.push(preResetSock.socket);
+        const waitPreResetDisconnect = new Promise((resolve) => preResetSock.socket.once('disconnect', resolve));
+
+        const validForgotRes = await fetch(`${baseUrl}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com' })
+        });
+        assert.strictEqual(validForgotRes.status, 200);
+        const validForgotJson = await validForgotRes.json();
+        assert.strictEqual(validForgotJson.resetToken, undefined, 'Reset token must NEVER appear in API responses');
+        assert.strictEqual(emailStub.sent.length, 1);
+        const resetToken1 = emailStub.sent[0].resetToken;
+        assert.ok(resetToken1 && resetToken1.length >= 24);
+        assert.strictEqual(JSON.stringify(validForgotJson).includes(resetToken1), false);
+
+        const storedResetDoc = await PatientPasswordResetToken.findOne({ patientId: regPatId, usedAt: null }).lean();
+        assert.ok(storedResetDoc);
+        assert.notStrictEqual(storedResetDoc.tokenHash, resetToken1);
+        assert.strictEqual(JSON.stringify(storedResetDoc).includes(resetToken1), false);
+
+        // Weak password on reset rejected without consuming token
+        const weakResetRes = await fetch(`${baseUrl}/api/patient/auth/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: resetToken1, newPassword: 'short' })
+        });
+        assert.strictEqual(weakResetRes.status, 400);
+        assert.strictEqual((await weakResetRes.json()).code, 'WEAK_PASSWORD');
+
+        // Successful reset consumes token, updates password, revokes all sessions & disconnects sockets
+        const resetRes = await fetch(`${baseUrl}/api/patient/auth/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: resetToken1, newPassword: 'NewStrongPassword456' })
+        });
+        assert.strictEqual(resetRes.status, 200);
+        await waitPreResetDisconnect;
+
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${preResetSess.tokens.accessToken}` }
+        })).status, 401);
+
+        // Single-use token replay rejected
+        const replayResetRes = await fetch(`${baseUrl}/api/patient/auth/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: resetToken1, newPassword: 'YetAnotherPassword789' })
+        });
+        assert.strictEqual(replayResetRes.status, 400);
+        assert.strictEqual((await replayResetRes.json()).code, 'RESET_TOKEN_INVALID_OR_EXPIRED');
+
+        // Expired reset token rejected cleanly
+        const expForgotRes = await fetch(`${baseUrl}/api/patient/auth/forgot-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com' })
+        });
+        assert.strictEqual(expForgotRes.status, 200);
+        const resetTokenExpired = emailStub.sent[1].resetToken;
+        await PatientPasswordResetToken.updateMany(
+            { patientId: regPatId, usedAt: null },
+            { $set: { expiresAt: new Date(Date.now() - 5000) } }
+        );
+        const expiredResetRes = await fetch(`${baseUrl}/api/patient/auth/reset-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: resetTokenExpired, newPassword: 'ExpiredAttemptPassword99' })
+        });
+        assert.strictEqual(expiredResetRes.status, 400);
+        assert.strictEqual((await expiredResetRes.json()).code, 'RESET_TOKEN_INVALID_OR_EXPIRED');
+
+        // Old password rejected, new password succeeds
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com', password: 'ValidPassword123' })
+        })).status, 401);
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: 'aarav.verma@example.com', password: 'NewStrongPassword456' })
+        })).status, 200);
+        console.log('[PASS] 4. Forgot/reset password flow, hashed single-use tokens & session revocation verified');
+
+        // 6. Logout & Logout-All revoke sessions and disconnect live Socket.IO connections
+        const pat3 = await Patient.findOne({ patientId: 'PAT-003' });
+        const sessA = await appInstance.patientAuthService.createSessionForPatient(patAarav);
+        const sessB = await appInstance.patientAuthService.createSessionForPatient(patAarav);
+        const sessPat3 = await appInstance.patientAuthService.createSessionForPatient(pat3);
+
+        const sockConn = await connectPatientSocket(`${baseUrl}/patient`, sessA.tokens.accessToken);
+        sockets.push(sockConn.socket);
+        const waitDisconnect = new Promise((resolve) => sockConn.socket.once('disconnect', resolve));
+
+        const logoutOneRes = await fetch(`${baseUrl}/api/patient/auth/logout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessA.tokens.accessToken}` },
+            body: JSON.stringify({})
+        });
+        assert.strictEqual(logoutOneRes.status, 200);
+        await waitDisconnect;
+
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${sessA.tokens.accessToken}` }
+        })).status, 401);
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${sessB.tokens.accessToken}` }
+        })).status, 200);
+
+        const logoutAllRes = await fetch(`${baseUrl}/api/patient/auth/logout-all`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${sessB.tokens.accessToken}` }
+        });
+        assert.strictEqual(logoutAllRes.status, 200);
+        assert.strictEqual((await fetch(`${baseUrl}/api/patient/auth/me`, {
+            headers: { Authorization: `Bearer ${sessB.tokens.accessToken}` }
+        })).status, 401);
+        console.log('[PASS] 5. Single logout, logout-all & instant Socket.IO disconnect on revocation verified');
+
+        // 7. Persistent Patient Notifications + Real-time Socket.IO + Cross-Patient Isolation
+        const freshPat1Sess = await appInstance.patientAuthService.createSessionForPatient(patAarav);
+        const pat1Hdr = { 'Content-Type': 'application/json', Authorization: `Bearer ${freshPat1Sess.tokens.accessToken}` };
+        const pat3Hdr = { 'Content-Type': 'application/json', Authorization: `Bearer ${sessPat3.tokens.accessToken}` };
+
+        const sockNotifConn = await connectPatientSocket(`${baseUrl}/patient`, freshPat1Sess.tokens.accessToken);
+        sockets.push(sockNotifConn.socket);
+        const sockPat3Conn = await connectPatientSocket(`${baseUrl}/patient`, sessPat3.tokens.accessToken);
+        sockets.push(sockPat3Conn.socket);
+
+        const reqCreateRes = await fetch(`${baseUrl}/api/patient/medicine-requests`, {
+            method: 'POST',
+            headers: pat1Hdr,
+            body: JSON.stringify({
+                medicineName: 'Amoxicillin',
+                strength: '500 mg',
+                medicineForm: 'capsule',
+                quantity: 1,
+                quantityUnit: 'strips',
+                deliveryAddress: '10 Health Care Colony',
+                locality: 'Arera',
+                pinCode: '462016'
+            })
+        });
+        assert.strictEqual(reqCreateRes.status, 201);
+        await delay(150);
+
+        assert.ok(sockNotifConn.log.some((e) => e.ev === 'notification:new'), 'Patient 1 socket should receive notification:new');
+        assert.strictEqual(sockPat3Conn.log.some((e) => e.ev === 'notification:new'), false, 'Patient 3 must NOT receive Patient 1 notification');
+
+        const notifListRes = await fetch(`${baseUrl}/api/patient/notifications`, { headers: pat1Hdr });
+        assert.strictEqual(notifListRes.status, 200);
+        const notifBody = await notifListRes.json();
+        assert.strictEqual(notifBody.unreadCount, 1);
+        assert.strictEqual(notifBody.notifications.length, 1);
+        const notifId = notifBody.notifications[0].notificationId;
+
+        const pat3MarkAttempt = await fetch(`${baseUrl}/api/patient/notifications/${notifId}/read`, {
+            method: 'PATCH',
+            headers: pat3Hdr
+        });
+        assert.strictEqual(pat3MarkAttempt.status, 404);
+
+        const pat1MarkRes = await fetch(`${baseUrl}/api/patient/notifications/${notifId}/read`, {
+            method: 'PATCH',
+            headers: pat1Hdr
+        });
+        assert.strictEqual(pat1MarkRes.status, 200);
+        assert.strictEqual((await pat1MarkRes.json()).unreadCount, 0);
+        console.log('[PASS] 6. Persistent notifications API, Socket.IO push & cross-patient isolation verified');
+
+        // 8. Strict Role Separation: OPERATOR_TOKEN, operator session, DEVICE_TOKEN, CAMERA_TOKEN
         const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -343,44 +708,55 @@ function createFakeFirebaseAuth() {
         const opSessionToken = (await opLoginRes.json()).sessionToken;
         assert.ok(opSessionToken.startsWith('v1.'));
 
-        const opDirectOnPatient = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: `Bearer ${TEST_OPERATOR_TOKEN}` }
-        });
-        assert.strictEqual(opDirectOnPatient.status, 401);
-        assert.strictEqual((await opDirectOnPatient.json()).code, 'OPERATOR_TOKEN_FORBIDDEN');
+        for (const [tok, expectedCode] of [
+            [TEST_OPERATOR_TOKEN, 'OPERATOR_TOKEN_FORBIDDEN'],
+            [opSessionToken, 'OPERATOR_TOKEN_FORBIDDEN'],
+            [TEST_DEVICE_TOKEN, 'DEVICE_TOKEN_FORBIDDEN'],
+            [TEST_CAMERA_TOKEN, 'CAMERA_TOKEN_FORBIDDEN']
+        ]) {
+            const r = await fetch(`${baseUrl}/api/patient/auth/me`, {
+                headers: { Authorization: `Bearer ${tok}` }
+            });
+            assert.strictEqual(r.status, 401);
+            assert.strictEqual((await r.json()).code, expectedCode);
+        }
 
-        const opSessionOnPatient = await fetch(`${baseUrl}/api/patient/auth/me`, {
+        const patJwt = freshPat1Sess.tokens.accessToken;
+        assert.strictEqual((await fetch(`${baseUrl}/api/missions`, { headers: { Authorization: `Bearer ${patJwt}` } })).status, 401);
+        assert.strictEqual((await fetch(`${baseUrl}/api/telemetry/latest`, { headers: { Authorization: `Bearer ${patJwt}` } })).status, 401);
+        assert.strictEqual((await fetch(`${baseUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: patJwt })
+        })).status, 401);
+
+        assert.strictEqual((await fetch(`${baseUrl}/api/missions`, {
             headers: { Authorization: `Bearer ${opSessionToken}` }
-        });
-        assert.strictEqual(opSessionOnPatient.status, 401);
-        assert.strictEqual((await opSessionOnPatient.json()).code, 'OPERATOR_TOKEN_FORBIDDEN');
+        })).status, 200);
+        console.log('[PASS] 7. Strict patient/operator/device/camera credential separation verified');
 
-        const devTokenOnPatient = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: `Bearer ${TEST_DEVICE_TOKEN}` }
-        });
-        assert.strictEqual(devTokenOnPatient.status, 401);
-        assert.strictEqual((await devTokenOnPatient.json()).code, 'DEVICE_TOKEN_FORBIDDEN');
-
-        // Patient Firebase token MUST be rejected by existing operator routes
-        const patientOnMissions = await fetch(`${baseUrl}/api/missions`, {
-            headers: { Authorization: 'Bearer tok-pat1-uid1' }
-        });
-        assert.strictEqual(patientOnMissions.status, 401);
-        const patientOnTelemetry = await fetch(`${baseUrl}/api/telemetry/latest`, {
-            headers: { Authorization: 'Bearer tok-pat1-uid1' }
-        });
-        assert.strictEqual(patientOnTelemetry.status, 401);
-
-        // Existing operator auth & mission routes still work identically
-        const opMissionsRes = await fetch(`${baseUrl}/api/missions`, {
-            headers: { Authorization: `Bearer ${opSessionToken}` }
-        });
-        assert.strictEqual(opMissionsRes.status, 200);
-        console.log('[PASS] 5. Strict credential isolation & existing operator API compatibility verified');
+        // 9. Login rate limiting check (remaining attempts up to 12 in window)
+        let sawRateLimit = false;
+        for (let i = 0; i < 12; i += 1) {
+            const r = await fetch(`${baseUrl}/api/patient/auth/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: 'ratelimit-target@example.com', password: 'WrongPassword123' })
+            });
+            if (r.status === 429) {
+                sawRateLimit = true;
+                break;
+            }
+        }
+        assert.strictEqual(sawRateLimit, true, 'Expected login endpoint to enforce 429 rate limit');
+        console.log('[PASS] 8. Login rate limiting verified');
     } finally {
+        for (const s of sockets) {
+            try { s.disconnect(); } catch (_) {}
+        }
         await appInstance.stop();
         await mongo.stop();
     }
 
-    console.log('\n[ALL PATIENT AUTH TESTS PASSED]');
+    console.log('\n[ALL PATIENT EMAIL/PASSWORD AUTH, JWT & NOTIFICATION TESTS PASSED]');
 })();

@@ -5,97 +5,183 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:medicopter_patient/config/app_config.dart';
 import 'package:medicopter_patient/models/delivery.dart';
-import 'package:medicopter_patient/services/auth_gateway.dart';
+import 'package:medicopter_patient/screens/tracking/live_tracking_screen.dart';
+import 'package:medicopter_patient/services/patient_api_service.dart';
+import 'package:medicopter_patient/services/patient_session_manager.dart';
 import 'package:medicopter_patient/services/secure_prefs_service.dart';
+import 'package:medicopter_patient/services/token_storage.dart';
 import 'package:medicopter_patient/services/tracking_socket_service.dart';
+import 'package:medicopter_patient/state/providers.dart';
 
-class FakeAuthGateway implements AuthGateway {
-  FakeAuthGateway({
-    this.configured = true,
-    AuthSessionUser? initialUser,
-    this.token = 'fake-firebase-id-token',
-    this.refreshedToken = 'refreshed-firebase-id-token',
-  }) : _currentUser = initialUser;
+String buildTestJwt({
+  String sub = 'PAT-101',
+  Duration ttl = const Duration(minutes: 15),
+  String type = 'patient_access',
+}) {
+  final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+  String encodeMap(Map<String, dynamic> m) => base64Url
+      .encode(utf8.encode(jsonEncode(m)))
+      .replaceAll('=', '');
 
-  final bool configured;
-  AuthSessionUser? _currentUser;
-  String? token;
-  String? refreshedToken;
-  int forceRefreshCount = 0;
-  int signOutCount = 0;
-  String? lastPhoneRequested;
-  String? expectedOtp = '123456';
-  AuthVerificationFailure? nextOtpSendFailure;
-  AuthVerificationFailure? nextOtpVerifyFailure;
+  final hdr = encodeMap(<String, dynamic>{'alg': 'HS256', 'typ': 'JWT'});
+  final body = encodeMap(<String, dynamic>{
+    'iss': 'medicopter-backend',
+    'aud': 'medicopter-patient-app',
+    'sub': sub,
+    'patientId': sub,
+    'sid': 'SES-TEST-01',
+    'type': type,
+    'iat': nowSec,
+    'exp': nowSec + ttl.inSeconds,
+  });
+  return '$hdr.$body.testsignature';
+}
 
-  final StreamController<AuthSessionUser?> _authCtrl =
-      StreamController<AuthSessionUser?>.broadcast();
+StoredAuthTokens buildTestTokens({
+  String patientId = 'PAT-101',
+  Duration accessTtl = const Duration(minutes: 15),
+  Duration refreshTtl = const Duration(days: 30),
+  String? accessToken,
+  String? refreshToken,
+}) {
+  final now = DateTime.now().toUtc();
+  return StoredAuthTokens(
+    accessToken: accessToken ?? buildTestJwt(sub: patientId, ttl: accessTtl),
+    refreshToken:
+        refreshToken ??
+        buildTestJwt(
+          sub: patientId,
+          ttl: refreshTtl,
+          type: 'patient_refresh',
+        ),
+    accessTokenExpiresAt: now.add(accessTtl),
+    refreshTokenExpiresAt: now.add(refreshTtl),
+  );
+}
+
+class FakeTokenStorage implements TokenStorage {
+  FakeTokenStorage({StoredAuthTokens? initialTokens})
+    : storedTokens = initialTokens;
+
+  StoredAuthTokens? storedTokens;
+  int saveCount = 0;
+  int clearCount = 0;
 
   @override
-  bool get isConfigured => configured;
-
-  @override
-  AuthSessionUser? get currentUser => _currentUser;
-
-  @override
-  Stream<AuthSessionUser?> authStateChanges() => _authCtrl.stream;
-
-  void setSignedInUser(AuthSessionUser? user) {
-    _currentUser = user;
-    _authCtrl.add(user);
+  Future<void> saveTokens(StoredAuthTokens tokens) async {
+    saveCount += 1;
+    storedTokens = tokens;
   }
 
   @override
-  Future<String?> getIdToken({bool forceRefresh = false}) async {
-    if (_currentUser == null) return null;
-    if (forceRefresh) {
-      forceRefreshCount += 1;
-      token = refreshedToken;
-    }
-    return token;
-  }
+  Future<StoredAuthTokens?> readTokens() async => storedTokens;
 
   @override
-  Future<void> verifyPhoneNumber({
-    required String phoneE164,
-    int? forceResendingToken,
-    required void Function() onAutoVerified,
-    required void Function(String verificationId, int? resendToken) onCodeSent,
-    required void Function(AuthVerificationFailure error) onVerificationFailed,
-    required void Function(String verificationId) onAutoRetrievalTimeout,
-  }) async {
-    lastPhoneRequested = phoneE164;
-    if (nextOtpSendFailure != null) {
-      onVerificationFailed(nextOtpSendFailure!);
-      return;
-    }
-    onCodeSent('fake-verification-id', 99);
-  }
+  Future<String?> readAccessToken() async => storedTokens?.accessToken;
 
   @override
-  Future<void> verifyOtpCode({
-    required String verificationId,
-    required String smsCode,
-  }) async {
-    if (nextOtpVerifyFailure != null) {
-      throw nextOtpVerifyFailure!;
-    }
-    if (smsCode != expectedOtp) {
-      throw const AuthVerificationFailure(
-        code: 'invalid-verification-code',
-        message:
-            'The OTP code entered is incorrect. Please check and try again.',
-      );
-    }
-    setSignedInUser(const AuthSessionUser(id: 'opaque-patient-session'));
-  }
+  Future<String?> readRefreshToken() async => storedTokens?.refreshToken;
 
   @override
-  Future<void> signOut() async {
-    signOutCount += 1;
-    setSignedInUser(null);
+  Future<void> clearTokens() async {
+    clearCount += 1;
+    storedTokens = null;
   }
+}
+
+class TestPatientApiBundle {
+  TestPatientApiBundle({
+    required this.api,
+    required this.sessionManager,
+    required this.tokenStorage,
+    required this.prefs,
+    required this.socketClient,
+  });
+
+  final PatientApiService api;
+  final PatientSessionManager sessionManager;
+  final FakeTokenStorage tokenStorage;
+  final FakeSecurePrefsService prefs;
+  final FakeTrackingSocketClient socketClient;
+}
+
+TestPatientApiBundle buildTestPatientBundle({
+  required Future<MockResponse> Function(RequestOptions options) apiHandler,
+  HttpClientAdapter? adapterOverride,
+  StoredAuthTokens? initialTokens,
+  FakeTokenStorage? tokenStorage,
+  FakeSecurePrefsService? prefs,
+  FakeTrackingSocketClient? socketClient,
+  bool isDemoMode = false,
+  Duration transientRetryDelay = Duration.zero,
+}) {
+  final config = AppConfig(
+    apiBaseUrl: 'https://example.invalid',
+    isDemoMode: isDemoMode,
+  );
+  final storage =
+      tokenStorage ?? FakeTokenStorage(initialTokens: initialTokens);
+  final sessionManager = PatientSessionManager(tokenStorage: storage);
+  final resolvedPrefs = prefs ?? FakeSecurePrefsService();
+  final resolvedSocket = socketClient ?? FakeTrackingSocketClient();
+  final adapter = adapterOverride ?? MockHttpAdapter(apiHandler);
+
+  final api = PatientApiService(
+    config: config,
+    sessionManager: sessionManager,
+    httpClientAdapter: adapter,
+    transientRetryDelay: transientRetryDelay,
+  );
+
+  return TestPatientApiBundle(
+    api: api,
+    sessionManager: sessionManager,
+    tokenStorage: storage,
+    prefs: resolvedPrefs,
+    socketClient: resolvedSocket,
+  );
+}
+
+ProviderContainer buildTestPatientContainer({
+  required Future<MockResponse> Function(RequestOptions options) apiHandler,
+  HttpClientAdapter? adapterOverride,
+  bool signedIn = true,
+  StoredAuthTokens? initialTokens,
+  FakeTokenStorage? tokenStorage,
+  FakeSecurePrefsService? prefs,
+  FakeTrackingSocketClient? socketClient,
+  AppConfig? configOverride,
+}) {
+  final effectiveTokens =
+      initialTokens ?? (signedIn ? buildTestTokens() : null);
+  final storage =
+      tokenStorage ?? FakeTokenStorage(initialTokens: effectiveTokens);
+  final resolvedPrefs = prefs ?? FakeSecurePrefsService();
+  final resolvedSocket = socketClient ?? FakeTrackingSocketClient();
+  final config =
+      configOverride ?? const AppConfig(apiBaseUrl: 'https://example.invalid');
+  final adapter = adapterOverride ?? MockHttpAdapter(apiHandler);
+
+  return ProviderContainer(
+    overrides: [
+      appConfigProvider.overrideWithValue(config),
+      tokenStorageProvider.overrideWithValue(storage),
+      patientApiServiceProvider.overrideWith(
+        (ref) => PatientApiService(
+          config: config,
+          sessionManager: ref.watch(sessionManagerProvider),
+          httpClientAdapter: adapter,
+          transientRetryDelay: Duration.zero,
+        ),
+      ),
+      securePrefsProvider.overrideWithValue(resolvedPrefs),
+      trackingSocketClientProvider.overrideWithValue(resolvedSocket),
+      mapTileProviderProvider.overrideWithValue(TestTileProvider()),
+    ],
+  );
 }
 
 class FakeSecurePrefsService extends SecurePrefsService {

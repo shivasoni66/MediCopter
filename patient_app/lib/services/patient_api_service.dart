@@ -4,270 +4,471 @@ import '../config/app_config.dart';
 import '../core/errors/app_exception.dart';
 import '../models/delivery.dart';
 import '../models/medicine_request.dart';
+import '../models/patient_notification.dart';
 import '../models/patient_profile.dart';
-import 'auth_gateway.dart';
+import 'auth_interceptor.dart';
+import 'patient_session_manager.dart';
+import 'token_storage.dart';
+
+class PasswordResetStatusResult {
+  const PasswordResetStatusResult({
+    required this.enabled,
+    required this.provider,
+  });
+
+  final bool enabled;
+  final String provider;
+
+  factory PasswordResetStatusResult.fromJson(Map<String, dynamic> json) {
+    return PasswordResetStatusResult(
+      enabled: json['enabled'] == true,
+      provider: (json['provider'] as String? ?? 'disabled').trim(),
+    );
+  }
+}
+
+class PasswordResetRequestResult {
+  const PasswordResetRequestResult({
+    required this.message,
+    this.expiresInSec,
+  });
+
+  final String message;
+  final int? expiresInSec;
+
+  factory PasswordResetRequestResult.fromJson(Map<String, dynamic> json) {
+    return PasswordResetRequestResult(
+      message:
+          (json['message'] as String? ??
+                  'If an active account exists for that email, reset instructions have been sent.')
+              .trim(),
+      expiresInSec: (json['expiresInSec'] as num?)?.toInt(),
+    );
+  }
+}
+
+class PatientAuthSessionResult {
+  const PatientAuthSessionResult({
+    required this.profile,
+    required this.tokens,
+  });
+
+  final PatientProfile profile;
+  final StoredAuthTokens tokens;
+
+  factory PatientAuthSessionResult.fromJson(Map<String, dynamic> json) {
+    final rawPatient = json['patient'];
+    final rawTokens = json['tokens'];
+    if (rawPatient is! Map<String, dynamic> ||
+        rawTokens is! Map<String, dynamic>) {
+      throw const AppException(
+        code: 'INVALID_RESPONSE',
+        message: 'Unexpected authentication payload returned by MEDICOPTER.',
+      );
+    }
+    return PatientAuthSessionResult(
+      profile: PatientProfile.fromJson(rawPatient),
+      tokens: StoredAuthTokens.fromJson(rawTokens),
+    );
+  }
+}
+
+class NotificationListResult {
+  const NotificationListResult({
+    required this.notifications,
+    required this.unreadCount,
+  });
+
+  final List<PatientNotificationItem> notifications;
+  final int unreadCount;
+}
 
 class PatientApiService {
   PatientApiService({
     required AppConfig config,
-    required this._authGateway,
+    required PatientSessionManager sessionManager,
     Dio? dio,
-    this.transientRetryDelay = const Duration(milliseconds: 400),
-  }) : _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               baseUrl: config.apiBaseUrl,
-               connectTimeout: const Duration(seconds: 20),
-               receiveTimeout: const Duration(seconds: 20),
-               sendTimeout: const Duration(seconds: 15),
-               headers: const <String, dynamic>{
-                 'Accept': 'application/json',
-                 'Content-Type': 'application/json',
-               },
-             ),
-           );
+    Dio? authDio,
+    HttpClientAdapter? httpClientAdapter,
+    this.transientRetryDelay = const Duration(milliseconds: 350),
+  }) : _sessionManager = sessionManager {
+    final baseOptions = BaseOptions(
+      baseUrl: config.apiBaseUrl,
+      connectTimeout: const Duration(seconds: 12),
+      receiveTimeout: const Duration(seconds: 15),
+      sendTimeout: const Duration(seconds: 12),
+      headers: const <String, dynamic>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+    );
 
-  final AuthGateway _authGateway;
-  final Dio _dio;
+    _authDio = authDio ?? Dio(baseOptions);
+    _dio = dio ?? Dio(baseOptions);
+
+    if (httpClientAdapter != null) {
+      _authDio.httpClientAdapter = httpClientAdapter;
+      _dio.httpClientAdapter = httpClientAdapter;
+    }
+
+    _sessionManager.configureRefreshHandler((refreshToken) async {
+      final session = await refreshTokens(refreshToken);
+      return AuthRefreshResult(
+        tokens: session.tokens,
+        profile: session.profile,
+      );
+    });
+
+    _dio.interceptors.add(
+      AuthInterceptor(
+        sessionManager: _sessionManager,
+        retryDio: _authDio,
+      ),
+    );
+  }
+
+  final PatientSessionManager _sessionManager;
   final Duration transientRetryDelay;
+  late final Dio _dio;
+  late final Dio _authDio;
 
-  static bool _isTransientRetryableError(DioException err) {
-    if (err.type == DioExceptionType.connectionError ||
-        err.type == DioExceptionType.connectionTimeout ||
-        err.type == DioExceptionType.receiveTimeout ||
-        err.type == DioExceptionType.sendTimeout) {
+  bool _shouldRetryTransientGet(DioException e) {
+    if (e.type == DioExceptionType.connectionError ||
+        e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.receiveTimeout) {
       return true;
     }
-    final status = err.response?.statusCode;
+    final status = e.response?.statusCode;
     return status == 502 || status == 503 || status == 504;
   }
 
-  Future<Map<String, dynamic>> _sendAuthorizedJson(
-    String path, {
-    required Future<Response<dynamic>> Function(String token) perform,
-    bool allowTransientRetry = false,
-    bool isMedicineRequestCreate = false,
-  }) async {
-    Future<Response<dynamic>> execute({required bool forceRefresh}) async {
-      String? token;
-      try {
-        token = await _authGateway.getIdToken(forceRefresh: forceRefresh);
-      } on AuthVerificationFailure catch (e) {
-        if (e.code == 'network-request-failed') {
-          throw const AppException(
-            code: 'NETWORK_UNAVAILABLE',
-            isTransientNetwork: true,
-            requiresSignOut: false,
-            message: 'Unable to verify your session without internet access. Check your connection and retry.',
-          );
-        }
-        throw const AppException(
-          code: 'PATIENT_AUTH_INVALID',
-          statusCode: 401,
-          requiresSignOut: true,
-          message: 'Your sign-in session expired; please sign in again.',
-        );
-      } catch (_) {
-        throw const AppException(
-          code: 'PATIENT_AUTH_INVALID',
-          statusCode: 401,
-          requiresSignOut: true,
-          message: 'Your sign-in session expired; please sign in again.',
-        );
-      }
-      if (token == null || token.isEmpty) {
-        throw const AppException(
-          code: 'PATIENT_AUTH_REQUIRED',
-          statusCode: 401,
-          requiresSignOut: true,
-          message: 'Please sign in to access your delivery details.',
-        );
-      }
-
-      return perform(token);
-    }
-
-    var tokenRefreshed = false;
-    var transientRetried = false;
-
-    while (true) {
-      try {
-        final res = await execute(forceRefresh: tokenRefreshed);
-        return _ensureJsonMap(res.data);
-      } on DioException catch (e) {
-        if (e.response?.statusCode == 401 && !tokenRefreshed) {
-          final serverCode = _extractErrorCode(e.response?.data);
-          if (serverCode == 'PATIENT_TOKEN_EXPIRED') {
-            tokenRefreshed = true;
-            continue;
-          }
-        }
-        if (allowTransientRetry &&
-            !transientRetried &&
-            _isTransientRetryableError(e)) {
-          transientRetried = true;
-          if (transientRetryDelay > Duration.zero) {
-            await Future<void>.delayed(transientRetryDelay);
-          }
-          continue;
-        }
-        if (isMedicineRequestCreate &&
-            (e.type == DioExceptionType.connectionTimeout ||
-                e.type == DioExceptionType.sendTimeout ||
-                e.type == DioExceptionType.receiveTimeout)) {
-          throw const AppException(
-            code: 'NETWORK_TIMEOUT',
-            isTransientNetwork: true,
-            message: 'Request timed out waiting for server confirmation. Please check My Requests before submitting again so a duplicate request is not created.',
-          );
-        }
-        throw AppException.fromDioException(e);
-      }
-    }
-  }
-
-  Future<Map<String, dynamic>> _getAuthorizedJson(
+  Future<Response<T>> _getWithRetry<T>(
     String path, {
     Map<String, dynamic>? queryParameters,
-  }) {
-    return _sendAuthorizedJson(
-      path,
-      allowTransientRetry: true,
-      perform: (token) => _dio.get<dynamic>(
-        path,
-        queryParameters: queryParameters,
-        options: Options(
-          headers: <String, dynamic>{'Authorization': 'Bearer $token'},
-        ),
-      ),
-    );
-  }
-
-  Future<Map<String, dynamic>> _postAuthorizedJson(
-    String path, {
-    required Map<String, dynamic> data,
-    bool isMedicineRequestCreate = false,
-  }) {
-    return _sendAuthorizedJson(
-      path,
-      allowTransientRetry: false,
-      isMedicineRequestCreate: isMedicineRequestCreate,
-      perform: (token) => _dio.post<dynamic>(
-        path,
-        data: data,
-        options: Options(
-          headers: <String, dynamic>{'Authorization': 'Bearer $token'},
-        ),
-      ),
-    );
-  }
-
-  static Map<String, dynamic> _ensureJsonMap(dynamic raw) {
-    if (raw is Map<String, dynamic>) return raw;
-    if (raw is Map) return Map<String, dynamic>.from(raw);
-    throw const AppException(
-      code: 'INVALID_RESPONSE',
-      message: 'Unexpected response received from MEDICOPTER server.',
-    );
-  }
-
-  static String? _extractErrorCode(dynamic raw) {
-    if (raw is Map && raw['code'] is String) {
-      return (raw['code'] as String).trim();
+  }) async {
+    try {
+      return await _dio.get<T>(path, queryParameters: queryParameters);
+    } on DioException catch (e) {
+      if (!_shouldRetryTransientGet(e)) rethrow;
+      if (transientRetryDelay > Duration.zero) {
+        await Future<void>.delayed(transientRetryDelay);
+      }
+      return _dio.get<T>(path, queryParameters: queryParameters);
     }
-    return null;
+  }
+
+  Future<PatientAuthSessionResult> register({
+    required String name,
+    required String email,
+    required String password,
+    String languagePref = 'en',
+  }) async {
+    try {
+      final response = await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/register',
+        data: <String, dynamic>{
+          'name': name.trim(),
+          'email': email.trim().toLowerCase(),
+          'password': password,
+          'languagePref': languagePref,
+        },
+      );
+      return PatientAuthSessionResult.fromJson(_requireMap(response.data));
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<PatientAuthSessionResult> login({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final response = await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/login',
+        data: <String, dynamic>{
+          'email': email.trim().toLowerCase(),
+          'password': password,
+        },
+      );
+      return PatientAuthSessionResult.fromJson(_requireMap(response.data));
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<PasswordResetStatusResult> fetchPasswordResetStatus() async {
+    try {
+      final response = await _authDio.get<Map<String, dynamic>>(
+        '/api/patient/auth/password-reset-status',
+      );
+      return PasswordResetStatusResult.fromJson(_requireMap(response.data));
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<PasswordResetRequestResult> requestPasswordReset({
+    required String email,
+  }) async {
+    try {
+      final response = await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/forgot-password',
+        data: <String, dynamic>{
+          'email': email.trim().toLowerCase(),
+        },
+      );
+      return PasswordResetRequestResult.fromJson(_requireMap(response.data));
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<void> resetPassword({
+    required String token,
+    required String newPassword,
+  }) async {
+    try {
+      await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/reset-password',
+        data: <String, dynamic>{
+          'token': token.trim(),
+          'newPassword': newPassword,
+        },
+      );
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<PatientAuthSessionResult> refreshTokens(String refreshToken) async {
+    try {
+      final response = await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/refresh',
+        data: <String, dynamic>{'refreshToken': refreshToken},
+      );
+      return PatientAuthSessionResult.fromJson(_requireMap(response.data));
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<void> logout({String? refreshToken, String? accessToken}) async {
+    try {
+      final headers = <String, dynamic>{};
+      if (accessToken != null && accessToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $accessToken';
+      }
+      await _authDio.post<Map<String, dynamic>>(
+        '/api/patient/auth/logout',
+        data: <String, dynamic>{
+          if (refreshToken != null && refreshToken.isNotEmpty)
+            'refreshToken': refreshToken,
+        },
+        options: Options(headers: headers),
+      );
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<void> logoutAll() async {
+    try {
+      await _dio.post<Map<String, dynamic>>('/api/patient/auth/logout-all');
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
   }
 
   Future<PatientProfile> fetchMe() async {
-    final json = await _getAuthorizedJson('/api/patient/auth/me');
-    final patientRaw = json['patient'];
-    if (patientRaw is! Map) {
-      throw const AppException(
-        code: 'INVALID_RESPONSE',
-        message: 'Patient profile payload missing from server response.',
-      );
+    try {
+      final response = await _getWithRetry<dynamic>('/api/patient/auth/me');
+      final data = _requireMap(response.data);
+      final rawPatient = data['patient'];
+      if (rawPatient is! Map<String, dynamic>) {
+        throw const AppException(
+          code: 'INVALID_RESPONSE',
+          message: 'Unexpected profile response format from MEDICOPTER.',
+        );
+      }
+      return PatientProfile.fromJson(rawPatient);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
     }
-    return PatientProfile.fromJson(Map<String, dynamic>.from(patientRaw));
   }
 
   Future<Delivery?> fetchCurrentDelivery() async {
-    final json = await _getAuthorizedJson('/api/patient/deliveries/current');
-    if (json['hasActiveDelivery'] != true || json['delivery'] is! Map) {
-      return null;
+    try {
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/deliveries/current',
+      );
+      final data = _requireMap(response.data);
+      final hasActive = data['hasActiveDelivery'] == true;
+      final rawDelivery = data['delivery'];
+      if (!hasActive || rawDelivery == null) {
+        return null;
+      }
+      if (rawDelivery is! Map<String, dynamic>) {
+        throw const AppException(
+          code: 'INVALID_RESPONSE',
+          message: 'Unexpected active delivery payload from MEDICOPTER.',
+        );
+      }
+      return Delivery.fromJson(rawDelivery);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
     }
-    return Delivery.fromJson(
-      Map<String, dynamic>.from(json['delivery'] as Map),
-    );
   }
 
   Future<DeliveryHistoryPage> fetchDeliveryHistory({
     int page = 1,
     int limit = 20,
   }) async {
-    final json = await _getAuthorizedJson(
-      '/api/patient/deliveries/history',
-      queryParameters: <String, dynamic>{'page': page, 'limit': limit},
-    );
-    return DeliveryHistoryPage.fromJson(json);
+    try {
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/deliveries/history',
+        queryParameters: <String, dynamic>{'page': page, 'limit': limit},
+      );
+      final data = _requireMap(response.data);
+      return DeliveryHistoryPage.fromJson(data);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
   }
 
   Future<Delivery> fetchDeliveryById(String deliveryId) async {
-    final cleanId = Uri.encodeComponent(deliveryId.trim());
-    final json = await _getAuthorizedJson('/api/patient/deliveries/$cleanId');
-    final deliveryRaw = json['delivery'];
-    if (deliveryRaw is! Map) {
-      throw const AppException(
-        code: 'DELIVERY_NOT_FOUND',
-        statusCode: 404,
-        message: 'Delivery not found.',
+    try {
+      final cleanId = deliveryId.trim();
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/deliveries/$cleanId',
       );
+      final data = _requireMap(response.data);
+      final rawDelivery = data['delivery'];
+      if (rawDelivery is! Map<String, dynamic>) {
+        throw const AppException(
+          code: 'INVALID_RESPONSE',
+          message: 'Unexpected delivery detail payload from MEDICOPTER.',
+        );
+      }
+      return Delivery.fromJson(rawDelivery);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
     }
-    return Delivery.fromJson(Map<String, dynamic>.from(deliveryRaw));
   }
 
   Future<MedicineRequest> submitMedicineRequest(
     CreateMedicineRequestInput input,
   ) async {
-    final json = await _postAuthorizedJson(
-      '/api/patient/medicine-requests',
-      data: input.toJson(),
-      isMedicineRequestCreate: true,
-    );
-    final reqRaw = json['request'];
-    if (reqRaw is! Map) {
-      throw const AppException(
-        code: 'INVALID_RESPONSE',
-        message: 'Submitted request details missing from server response.',
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/api/patient/medicine-requests',
+        data: input.toJson(),
       );
+      final data = _requireMap(response.data);
+      final rawReq = data['request'];
+      if (rawReq is! Map<String, dynamic>) {
+        throw const AppException(
+          code: 'INVALID_RESPONSE',
+          message: 'Unexpected medicine request response from MEDICOPTER.',
+        );
+      }
+      return MedicineRequest.fromJson(rawReq);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
     }
-    return MedicineRequest.fromJson(Map<String, dynamic>.from(reqRaw));
   }
 
   Future<MedicineRequestPage> fetchMedicineRequests({
     int page = 1,
     int limit = 20,
   }) async {
-    final json = await _getAuthorizedJson(
-      '/api/patient/medicine-requests',
-      queryParameters: <String, dynamic>{'page': page, 'limit': limit},
-    );
-    return MedicineRequestPage.fromJson(json);
+    try {
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/medicine-requests',
+        queryParameters: <String, dynamic>{'page': page, 'limit': limit},
+      );
+      final data = _requireMap(response.data);
+      return MedicineRequestPage.fromJson(data);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
   }
 
   Future<MedicineRequest> fetchMedicineRequestById(String requestId) async {
-    final cleanId = Uri.encodeComponent(requestId.trim());
-    final json = await _getAuthorizedJson(
-      '/api/patient/medicine-requests/$cleanId',
-    );
-    final reqRaw = json['request'];
-    if (reqRaw is! Map) {
-      throw const AppException(
-        code: 'MEDICINE_REQUEST_NOT_FOUND',
-        statusCode: 404,
-        message: 'Medicine request not found.',
+    try {
+      final cleanId = requestId.trim();
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/medicine-requests/$cleanId',
       );
+      final data = _requireMap(response.data);
+      final rawReq = data['request'];
+      if (rawReq is! Map<String, dynamic>) {
+        throw const AppException(
+          code: 'INVALID_RESPONSE',
+          message: 'Unexpected medicine request detail payload from MEDICOPTER.',
+        );
+      }
+      return MedicineRequest.fromJson(rawReq);
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
     }
-    return MedicineRequest.fromJson(Map<String, dynamic>.from(reqRaw));
+  }
+
+  Future<NotificationListResult> fetchNotifications({int limit = 50}) async {
+    try {
+      final response = await _getWithRetry<dynamic>(
+        '/api/patient/notifications',
+        queryParameters: <String, dynamic>{'limit': limit},
+      );
+      final data = _requireMap(response.data);
+      final rawList = data['notifications'];
+      final items = <PatientNotificationItem>[
+        if (rawList is List)
+          for (final entry in rawList)
+            if (entry is Map<String, dynamic>)
+              PatientNotificationItem.fromJson(entry),
+      ];
+      final unread = (data['unreadCount'] as num?)?.toInt() ??
+          items.where((item) => !item.isRead).length;
+      return NotificationListResult(
+        notifications: items,
+        unreadCount: unread,
+      );
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<int> markNotificationRead(String notificationId) async {
+    try {
+      final cleanId = notificationId.trim();
+      final response = await _dio.patch<Map<String, dynamic>>(
+        '/api/patient/notifications/$cleanId/read',
+      );
+      final data = _requireMap(response.data);
+      return (data['unreadCount'] as num?)?.toInt() ?? 0;
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Future<int> markAllNotificationsRead() async {
+    try {
+      final response = await _dio.patch<Map<String, dynamic>>(
+        '/api/patient/notifications/read-all',
+      );
+      final data = _requireMap(response.data);
+      return (data['unreadCount'] as num?)?.toInt() ?? 0;
+    } on DioException catch (e) {
+      throw AppException.fromDioException(e);
+    }
+  }
+
+  Map<String, dynamic> _requireMap(dynamic data) {
+    if (data is Map<String, dynamic>) return data;
+    throw const AppException(
+      code: 'INVALID_RESPONSE',
+      message: 'Unexpected response format from MEDICOPTER server.',
+    );
   }
 }

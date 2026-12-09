@@ -100,21 +100,6 @@ async function startEphemeralMongod() {
     };
 }
 
-function createFakeFirebaseAuth() {
-    const tokens = new Map();
-    return {
-        tokens,
-        async verifyIdToken(idToken) {
-            if (!tokens.has(idToken)) {
-                const err = new Error('Invalid token');
-                err.code = 'auth/argument-error';
-                throw err;
-            }
-            return tokens.get(idToken);
-        }
-    };
-}
-
 function validPayload(overrides = {}) {
     return {
         medicineName: 'Paracetamol',
@@ -168,7 +153,7 @@ function assertSanitizedPatientRequest(reqDto) {
 
 async function main() {
     const mongo = await startEphemeralMongod();
-    const fakeFirebaseAuth = createFakeFirebaseAuth();
+    const TEST_PAT_JWT_SECRET = 'test-medreq-patient-jwt-secret-0123456789abcdef';
 
     const appInstance = createBackendApp(
         {
@@ -179,11 +164,11 @@ async function main() {
             deviceToken: TEST_DEVICE_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             defaultDeviceId: TEST_DEVICE_ID,
             allowedDeviceIds: [TEST_DEVICE_ID],
             allowedOrigins: [TEST_ORIGIN]
-        },
-        { firebaseAuth: fakeFirebaseAuth }
+        }
     );
 
     try {
@@ -197,13 +182,13 @@ async function main() {
             MedicineRequest.deleteMany({})
         ]);
 
-        await Patient.create([
-            { patientId: 'PAT-REQ-A', firebaseUid: null, phoneE164: '+919844441111', displayName: 'Patient Request A', status: 'active' },
-            { patientId: 'PAT-REQ-B', firebaseUid: null, phoneE164: '+919844442222', displayName: 'Patient Request B', status: 'active' }
+        const [patReqA, patReqB] = await Patient.create([
+            { patientId: 'PAT-REQ-A', phoneE164: '+919844441111', displayName: 'Patient Request A', status: 'active' },
+            { patientId: 'PAT-REQ-B', phoneE164: '+919844442222', displayName: 'Patient Request B', status: 'active' }
         ]);
 
-        fakeFirebaseAuth.tokens.set('tok-req-a', { uid: 'fb-uid-req-a', phone_number: '+919844441111' });
-        fakeFirebaseAuth.tokens.set('tok-req-b', { uid: 'fb-uid-req-b', phone_number: '+919844442222' });
+        const tokReqA = (await appInstance.patientAuthService.createSessionForPatient(patReqA)).tokens.accessToken;
+        const tokReqB = (await appInstance.patientAuthService.createSessionForPatient(patReqB)).tokens.accessToken;
 
         const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
             method: 'POST',
@@ -213,8 +198,8 @@ async function main() {
         assert.strictEqual(opLoginRes.status, 200);
         const opSessionToken = (await opLoginRes.json()).sessionToken;
 
-        const patAHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer tok-req-a' };
-        const patBHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer tok-req-b' };
+        const patAHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${tokReqA}` };
+        const patBHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${tokReqB}` };
         const opHeaders = { Authorization: `Bearer ${opSessionToken}` };
 
         // 1. Valid patient request submission (including attempt to spoof patientId/status/requestId)
@@ -396,11 +381,11 @@ async function main() {
 
         // 14. Connect Patient A, Patient B (/patient) and Operator (/) Socket.IO clients
         const { sock: patASock, events: patAEvents } = await connectSocket(`${baseUrl}/patient`, {
-            token: 'tok-req-a',
+            token: tokReqA,
             listenEvents: ['medicine-request:updated']
         });
         const { sock: patBSock, events: patBEvents } = await connectSocket(`${baseUrl}/patient`, {
-            token: 'tok-req-b',
+            token: tokReqB,
             listenEvents: ['medicine-request:updated']
         });
         const { sock: dashSock, events: dashEvents } = await connectSocket(baseUrl, {

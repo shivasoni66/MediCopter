@@ -67,7 +67,7 @@ class _RequestDetailsScreenState extends ConsumerState<RequestDetailsScreen> {
         });
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       setState(() {

@@ -7,9 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medicopter_patient/app.dart';
 import 'package:medicopter_patient/config/app_config.dart';
+import 'package:medicopter_patient/demo/demo_repositories.dart';
 import 'package:medicopter_patient/models/delivery.dart';
+import 'package:medicopter_patient/models/patient_notification.dart';
 import 'package:medicopter_patient/screens/tracking/live_tracking_screen.dart';
-import 'package:medicopter_patient/services/auth_gateway.dart';
 import 'package:medicopter_patient/services/patient_api_service.dart';
 import 'package:medicopter_patient/services/tracking_socket_service.dart';
 import 'package:medicopter_patient/state/auth_notifier.dart';
@@ -21,28 +22,12 @@ import 'package:medicopter_patient/widgets/map_markers.dart';
 import 'test_fakes.dart';
 
 ProviderContainer _buildPhase5Container({
-  required FakeAuthGateway authGateway,
   required FakeTrackingSocketClient socketClient,
   required Future<MockResponse> Function(RequestOptions options) apiHandler,
 }) {
-  final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid'));
-  dio.httpClientAdapter = MockHttpAdapter(apiHandler);
-
-  final api = PatientApiService(
-    config: const AppConfig(apiBaseUrl: 'https://example.invalid'),
-    authGateway: authGateway,
-    dio: dio,
-  );
-
-  return ProviderContainer(
-    overrides: [
-      firebaseConfiguredProvider.overrideWithValue(true),
-      authGatewayProvider.overrideWithValue(authGateway),
-      patientApiServiceProvider.overrideWithValue(api),
-      securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
-      trackingSocketClientProvider.overrideWithValue(socketClient),
-      mapTileProviderProvider.overrideWithValue(TestTileProvider()),
-    ],
+  return buildTestPatientContainer(
+    socketClient: socketClient,
+    apiHandler: apiHandler,
   );
 }
 
@@ -66,9 +51,6 @@ void main() {
       var currentApiCalls = 0;
 
       final container = _buildPhase5Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p5-sub'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -138,7 +120,7 @@ void main() {
       expect(socketClient.disconnectCalls, greaterThanOrEqualTo(1));
       expect(container.read(deliveryProvider).currentDelivery, isNull);
       expect(container.read(deliveryProvider).history, isEmpty);
-      expect(container.read(notificationsProvider), isEmpty);
+      expect(container.read(notificationsProvider).items, isEmpty);
 
       await tester.pumpWidget(const SizedBox.shrink());
       socketClient.dispose();
@@ -152,9 +134,6 @@ void main() {
       final socketClient = FakeTrackingSocketClient();
 
       final container = _buildPhase5Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p5-map'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -197,6 +176,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.ensureVisible(find.text('Track Delivery'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Track Delivery'));
       await tester.pumpAndSettle();
 
@@ -355,9 +336,6 @@ void main() {
       var currentCallCount = 0;
 
       final container = _buildPhase5Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p5-order'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -475,9 +453,6 @@ void main() {
       var liveCurrentCalls = 0;
 
       final liveContainer = _buildPhase5Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p5-life'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -540,13 +515,13 @@ void main() {
       final demoContainer = ProviderContainer(
         overrides: [
           appConfigProvider.overrideWithValue(demoConfig),
-          firebaseConfiguredProvider.overrideWithValue(false),
+          tokenStorageProvider.overrideWithValue(DemoTokenStorage()),
           securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
           patientApiServiceProvider.overrideWith(
             (ref) => PatientApiService(
               config: demoConfig,
-              authGateway: ref.watch(authGatewayProvider),
-              dio: demoDio,
+              sessionManager: ref.watch(sessionManagerProvider),
+              httpClientAdapter: demoDio.httpClientAdapter,
             ),
           ),
           mapTileProviderProvider.overrideWithValue(TestTileProvider()),
@@ -578,9 +553,6 @@ void main() {
       var completedArchive = false;
 
       final container = _buildPhase5Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p5-notifs'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -652,23 +624,19 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Emit repeated OFFLINE tracking updates -> alert must be deduplicated cleanly
+      // Emit duplicate notification:new events with same notificationId -> deduplicated cleanly
       for (final ts in ['2026-12-05T10:01:00Z', '2026-12-05T10:02:00Z']) {
         socketClient.emitEvent(
           TrackingSocketEvent(
-            type: 'tracking',
-            delivery: Delivery.fromJson(<String, dynamic>{
-              ...sampleDeliveryJson(
-                deliveryId: 'DEL-P5-STAT',
-                status: 'assigned',
-                trackingState: 'OFFLINE',
-                trackingAvailable: false,
-                lat: null,
-                lng: null,
-                trackingUpdatedAt: ts,
-              ),
-              'updatedAt': ts,
-            }),
+            type: 'notification:new',
+            notification: PatientNotificationItem(
+              id: 'NTF-OFFLINE-1',
+              title: 'Drone Tracking Unavailable',
+              message: 'Live GPS temporarily unavailable.',
+              timestamp: DateTime.parse(ts),
+              severity: PatientNotificationSeverity.warning,
+              deliveryId: 'DEL-P5-STAT',
+            ),
           ),
         );
         await tester.pump();
@@ -676,6 +644,7 @@ void main() {
 
       final offlineNotifs = container
           .read(notificationsProvider)
+          .items
           .where((n) => n.title == 'Drone Tracking Unavailable')
           .toList();
       expect(offlineNotifs.length, 1);
@@ -714,28 +683,27 @@ void main() {
         );
       }
 
-      // Duplicate 'arrived' status push must not create duplicate notification
-      socketClient.emitEvent(
-        TrackingSocketEvent(
-          type: 'status',
-          delivery: Delivery.fromJson(<String, dynamic>{
-            ...sampleDeliveryJson(
+      // Emit 'Delivery Arrived' notification twice with same ID -> deduplicated cleanly
+      for (int i = 0; i < 2; i++) {
+        socketClient.emitEvent(
+          TrackingSocketEvent(
+            type: 'notification:new',
+            notification: PatientNotificationItem(
+              id: 'NTF-ARRIVED-1',
+              title: 'Delivery Arrived',
+              message: 'Drone reached destination.',
+              timestamp: DateTime.parse('2026-12-05T10:20:00Z'),
+              severity: PatientNotificationSeverity.success,
               deliveryId: 'DEL-P5-STAT',
-              status: 'arrived',
-              trackingState: 'LIVE',
-              trackingAvailable: true,
-              lat: 28.6230,
-              lng: 77.2180,
-              trackingUpdatedAt: '2026-12-05T10:20:00Z',
             ),
-            'updatedAt': '2026-12-05T10:20:00Z',
-          }),
-        ),
-      );
+          ),
+        );
+      }
       await tester.pumpAndSettle();
       expect(
         container
             .read(notificationsProvider)
+            .items
             .where((n) => n.title == 'Delivery Arrived')
             .length,
         1,

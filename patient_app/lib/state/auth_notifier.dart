@@ -2,11 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/patient_api_service.dart';
+
 import '../core/errors/app_exception.dart';
-import '../demo/demo_repositories.dart';
+import '../demo/demo_data.dart';
 import '../models/patient_profile.dart';
 import '../repositories/patient_auth_repository.dart';
-import '../services/auth_gateway.dart';
 import 'delivery_notifier.dart';
 import 'medicine_requests_notifier.dart';
 import 'notifications_notifier.dart';
@@ -16,9 +17,9 @@ enum AuthStatus {
   initial,
   checking,
   unauthenticated,
+  submitting,
   authenticated,
   backendOffline,
-  denied,
 }
 
 class AuthState {
@@ -26,369 +27,472 @@ class AuthState {
     this.status = AuthStatus.initial,
     this.profile,
     this.errorMessage,
-    this.errorCode,
-    this.isSendingOtp = false,
-    this.isVerifyingOtp = false,
-    this.pendingPhoneE164,
-    this.verificationId,
-    this.resendToken,
-    this.firebaseAvailable = true,
+    this.isBusy = false,
   });
 
   final AuthStatus status;
   final PatientProfile? profile;
   final String? errorMessage;
-  final String? errorCode;
-  final bool isSendingOtp;
-  final bool isVerifyingOtp;
-  final String? pendingPhoneE164;
-  final String? verificationId;
-  final int? resendToken;
-  final bool firebaseAvailable;
+  final bool isBusy;
 
-  bool get isSignedIn =>
-      status == AuthStatus.authenticated || status == AuthStatus.backendOffline;
+  bool get isSignedIn => status == AuthStatus.authenticated;
+
+  String get emailDisplay {
+    if (profile != null && profile!.emailDisplay.trim().isNotEmpty) {
+      return profile!.emailDisplay;
+    }
+    return '';
+  }
 
   AuthState copyWith({
     AuthStatus? status,
     PatientProfile? profile,
-    bool clearProfile = false,
     String? errorMessage,
+    bool? isBusy,
     bool clearError = false,
-    String? errorCode,
-    bool? isSendingOtp,
-    bool? isVerifyingOtp,
-    String? pendingPhoneE164,
-    String? verificationId,
-    int? resendToken,
-    bool clearOtpSession = false,
-    bool? firebaseAvailable,
+    bool clearProfile = false,
   }) {
     return AuthState(
       status: status ?? this.status,
       profile: clearProfile ? null : (profile ?? this.profile),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-      errorCode: clearError ? null : (errorCode ?? this.errorCode),
-      isSendingOtp: isSendingOtp ?? this.isSendingOtp,
-      isVerifyingOtp: isVerifyingOtp ?? this.isVerifyingOtp,
-      pendingPhoneE164: clearOtpSession
-          ? null
-          : (pendingPhoneE164 ?? this.pendingPhoneE164),
-      verificationId: clearOtpSession
-          ? null
-          : (verificationId ?? this.verificationId),
-      resendToken: clearOtpSession ? null : (resendToken ?? this.resendToken),
-      firebaseAvailable: firebaseAvailable ?? this.firebaseAvailable,
+      isBusy: isBusy ?? this.isBusy,
     );
   }
 }
 
 class AuthNotifier extends Notifier<AuthState> {
-  PatientAuthRepository get _repo => ref.read(patientAuthRepositoryProvider);
-  bool get _isDemoMode => ref.read(isDemoModeProvider);
+  static final RegExp _emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
 
-  Future<bool>? _inFlightAuthorize;
-  bool _isSigningOut = false;
+  int _sessionGeneration = 0;
+  Completer<bool>? _inFlightAuthorize;
+  bool _signingOut = false;
 
   @override
   AuthState build() {
-    return AuthState(
-      status: AuthStatus.initial,
-      firebaseAvailable: ref.read(authGatewayProvider).isConfigured,
-    );
+    ref.onDispose(() {
+      _sessionGeneration += 1;
+    });
+    return const AuthState();
   }
+
+  PatientAuthRepository get _repo => ref.read(patientAuthRepositoryProvider);
+
+  bool get _isDemoMode => ref.read(isDemoModeProvider);
 
   Future<void> bootstrapSession() async {
-    state = state.copyWith(
-      status: AuthStatus.checking,
-      clearProfile: true,
-      clearError: true,
-      clearOtpSession: true,
-      firebaseAvailable: _repo.isFirebaseConfigured,
-    );
+    if (state.status == AuthStatus.checking) return;
+    final generation = _sessionGeneration;
 
     if (_isDemoMode) {
-      if (_repo.currentFirebaseUser == null) {
-        state = state.copyWith(status: AuthStatus.unauthenticated);
+      state = state.copyWith(
+        status: AuthStatus.checking,
+        isBusy: true,
+        clearError: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (generation != _sessionGeneration) return;
+      final signedIn = await _repo.hasStoredSession();
+      if (!signedIn) {
+        state = state.copyWith(
+          status: AuthStatus.unauthenticated,
+          isBusy: false,
+          clearProfile: true,
+        );
         return;
       }
-      final profile = await _repo.verifyPatientWithBackend();
-      state = state.copyWith(
-        status: AuthStatus.authenticated,
-        profile: profile,
-        clearError: true,
-        clearOtpSession: true,
-      );
+      final profile = await _repo.fetchCurrentProfile();
+      if (generation != _sessionGeneration) return;
+      _onAuthenticated(profile);
       return;
     }
-
-    if (!_repo.isFirebaseConfigured) {
-      state = state.copyWith(
-        status: AuthStatus.unauthenticated,
-        firebaseAvailable: false,
-      );
-      return;
-    }
-
-    final user = _repo.currentFirebaseUser;
-    if (user == null) {
-      state = state.copyWith(status: AuthStatus.unauthenticated);
-      return;
-    }
-
-    await authorizeExistingFirebaseSession(isSplashBootstrap: true);
-  }
-
-  Future<bool> authorizeExistingFirebaseSession({
-    bool isSplashBootstrap = false,
-  }) async {
-    final inFlight = _inFlightAuthorize;
-    if (inFlight != null) return inFlight;
-
-    final future = _executeAuthorizeExistingFirebaseSession(
-      isSplashBootstrap: isSplashBootstrap,
-    );
-    _inFlightAuthorize = future;
-    try {
-      return await future;
-    } finally {
-      if (identical(_inFlightAuthorize, future)) {
-        _inFlightAuthorize = null;
-      }
-    }
-  }
-
-  Future<bool> _executeAuthorizeExistingFirebaseSession({
-    bool isSplashBootstrap = false,
-  }) async {
-    try {
-      final profileFuture = _repo.verifyPatientWithBackend();
-      final profile = isSplashBootstrap
-          ? await profileFuture.timeout(const Duration(seconds: 7))
-          : await profileFuture;
-
-      state = state.copyWith(
-        status: AuthStatus.authenticated,
-        profile: profile,
-        clearError: true,
-        clearOtpSession: true,
-        isVerifyingOtp: false,
-      );
-      return true;
-    } on TimeoutException {
-      state = state.copyWith(
-        status: AuthStatus.backendOffline,
-        errorCode: 'NETWORK_TIMEOUT',
-        errorMessage: 'MEDICOPTER server is taking longer to wake up. You can retry connecting below.',
-        isVerifyingOtp: false,
-      );
-      return false;
-    } on AppException catch (e) {
-      if (e.requiresSignOut) {
-        await _clearSignedOutSession(e);
-        return false;
-      }
-
-      state = state.copyWith(
-        status: AuthStatus.backendOffline,
-        errorCode: e.code,
-        errorMessage: e.message,
-        isVerifyingOtp: false,
-      );
-      return false;
-    } catch (_) {
-      state = state.copyWith(
-        status: AuthStatus.backendOffline,
-        errorCode: 'UNKNOWN_ERROR',
-        errorMessage: 'Unable to reach MEDICOPTER server right now.',
-        isVerifyingOtp: false,
-      );
-      return false;
-    }
-  }
-
-  Future<bool> requestOtp(String phoneE164, {bool isResend = false}) async {
-    if (state.isSendingOtp) return false;
 
     state = state.copyWith(
-      isSendingOtp: true,
-      pendingPhoneE164: phoneE164,
+      status: AuthStatus.checking,
+      isBusy: true,
       clearError: true,
     );
 
-    final completer = Completer<bool>();
-
-    try {
-      await _repo.requestOtp(
-        phoneE164: phoneE164,
-        forceResendingToken: isResend ? state.resendToken : null,
-        onAutoVerified: () async {
-          final ok = await authorizeExistingFirebaseSession();
-          state = state.copyWith(isSendingOtp: false);
-          if (!completer.isCompleted) completer.complete(ok);
-        },
-        onCodeSent: (String verificationId, int? resendToken) {
-          state = state.copyWith(
-            isSendingOtp: false,
-            verificationId: verificationId,
-            resendToken: resendToken,
-            clearError: true,
-          );
-          if (!completer.isCompleted) completer.complete(true);
-        },
-        onVerificationFailed: (AuthVerificationFailure error) {
-          state = state.copyWith(
-            isSendingOtp: false,
-            errorCode: error.code,
-            errorMessage: error.message,
-          );
-          if (!completer.isCompleted) completer.complete(false);
-        },
-        onAutoRetrievalTimeout: (String verificationId) {
-          state = state.copyWith(verificationId: verificationId);
-        },
-      );
-    } catch (_) {
+    final hasTokens = await _repo.hasStoredSession();
+    if (generation != _sessionGeneration) return;
+    if (!hasTokens) {
       state = state.copyWith(
-        isSendingOtp: false,
-        errorCode: 'OTP_SEND_FAILED',
-        errorMessage: 'Unable to send verification code. Please try again.',
+        status: AuthStatus.unauthenticated,
+        isBusy: false,
+        clearProfile: true,
       );
-      if (!completer.isCompleted) completer.complete(false);
+      return;
     }
 
-    return completer.future.timeout(
-      const Duration(seconds: 65),
-      onTimeout: () {
-        state = state.copyWith(
-          isSendingOtp: false,
-          errorCode: 'OTP_TIMEOUT',
-          errorMessage: 'OTP request timed out. Please try again.',
-        );
-        return false;
-      },
-    );
+    await authorizeExistingSession();
   }
 
-  Future<bool> verifyOtpAndSignIn(String smsCode) async {
-    if (state.isVerifyingOtp) return false;
-
-    final verId = state.verificationId;
-    if (verId == null || verId.isEmpty) {
-      state = state.copyWith(
-        errorCode: 'SESSION_EXPIRED',
-        errorMessage: 'Verification session expired. Please request a new OTP.',
-      );
-      return false;
+  Future<bool> authorizeExistingSession() async {
+    final existing = _inFlightAuthorize;
+    if (existing != null) {
+      return existing.future;
     }
 
-    state = state.copyWith(isVerifyingOtp: true, clearError: true);
+    final completer = Completer<bool>();
+    _inFlightAuthorize = completer;
 
-    try {
-      final profile = await _repo.submitOtpAndAuthorize(
-        verificationId: verId,
-        smsCode: smsCode,
-      );
-      state = state.copyWith(
-        status: AuthStatus.authenticated,
-        profile: profile,
-        isVerifyingOtp: false,
-        clearOtpSession: true,
-        clearError: true,
-      );
-      return true;
-    } on AuthVerificationFailure catch (e) {
-      state = state.copyWith(
-        isVerifyingOtp: false,
-        errorCode: e.code,
-        errorMessage: e.message,
-      );
-      return false;
-    } on AppException catch (e) {
-      if (e.requiresSignOut) {
-        await _clearSignedOutSession(e);
-      } else {
+    () async {
+      final generation = _sessionGeneration;
+
+      if (_isDemoMode) {
+        _onAuthenticated(DemoDataFactory.demoPatient);
+        completer.complete(true);
+        if (identical(_inFlightAuthorize, completer)) _inFlightAuthorize = null;
+        return;
+      }
+
+      try {
+        final token = await _repo.getValidAccessToken();
+        if (!ref.mounted || generation != _sessionGeneration) {
+          completer.complete(false);
+          return;
+        }
+
+        if (token == null || token.trim().isEmpty) {
+          await _clearLocalSessionState(
+            message: 'Your session expired. Please sign in again.',
+          );
+          completer.complete(false);
+          return;
+        }
+
+        final profile = await _repo.fetchCurrentProfile();
+        if (!ref.mounted || generation != _sessionGeneration) {
+          completer.complete(false);
+          return;
+        }
+        _onAuthenticated(profile);
+        completer.complete(true);
+      } on AppException catch (e) {
+        if (!ref.mounted || generation != _sessionGeneration) {
+          completer.complete(false);
+          return;
+        }
+        if (e.requiresSignOut) {
+          await _clearLocalSessionState(message: e.message);
+          completer.complete(false);
+          return;
+        }
+
         state = state.copyWith(
           status: AuthStatus.backendOffline,
-          isVerifyingOtp: false,
-          errorCode: e.code,
           errorMessage: e.message,
+          isBusy: false,
         );
+        completer.complete(false);
+      } catch (_) {
+        if (generation != _sessionGeneration) {
+          completer.complete(false);
+          return;
+        }
+        state = state.copyWith(
+          status: AuthStatus.backendOffline,
+          errorMessage:
+              'Could not verify your session with the MEDICOPTER server right now.',
+          isBusy: false,
+        );
+        completer.complete(false);
+      } finally {
+        if (identical(_inFlightAuthorize, completer)) {
+          _inFlightAuthorize = null;
+        }
       }
-      return false;
-    } catch (_) {
+    }();
+
+    return completer.future;
+  }
+
+  Future<bool> loginWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    if (state.isBusy) return false;
+    final cleanEmail = email.trim().toLowerCase();
+
+    if (cleanEmail.isEmpty) {
       state = state.copyWith(
-        isVerifyingOtp: false,
-        errorCode: 'UNKNOWN_ERROR',
-        errorMessage: 'Sign-in could not be completed. Please try again.',
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter your email address.',
       );
       return false;
     }
+    if (!_emailRegex.hasMatch(cleanEmail)) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter a valid email address.',
+      );
+      return false;
+    }
+    if (password.isEmpty) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter your password.',
+      );
+      return false;
+    }
+
+    if (_isDemoMode) {
+      final generation = ++_sessionGeneration;
+      state = state.copyWith(
+        status: AuthStatus.submitting,
+        isBusy: true,
+        clearError: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (generation != _sessionGeneration) return false;
+      final profile = await _repo.login(
+        email: cleanEmail,
+        password: password,
+      );
+      _onAuthenticated(profile);
+      return true;
+    }
+
+    final generation = _sessionGeneration;
+    state = state.copyWith(
+      status: AuthStatus.submitting,
+      isBusy: true,
+      clearError: true,
+    );
+
+    try {
+      final profile = await _repo.login(
+        email: cleanEmail,
+        password: password,
+      );
+      if (generation != _sessionGeneration) return false;
+      _onAuthenticated(profile);
+      return true;
+    } on AppException catch (e) {
+      if (generation != _sessionGeneration) return false;
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: e.message,
+        isBusy: false,
+      );
+      return false;
+    } catch (_) {
+      if (generation != _sessionGeneration) return false;
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Unable to sign in right now. Please try again.',
+        isBusy: false,
+      );
+      return false;
+    }
+  }
+
+  Future<bool> registerWithEmail({
+    required String name,
+    required String email,
+    required String password,
+    String languagePref = 'en',
+  }) async {
+    if (state.isBusy) return false;
+    final cleanName = name.trim();
+    final cleanEmail = email.trim().toLowerCase();
+
+    if (cleanName.isEmpty) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter your full name.',
+      );
+      return false;
+    }
+    if (cleanEmail.isEmpty) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter your email address.',
+      );
+      return false;
+    }
+    if (!_emailRegex.hasMatch(cleanEmail)) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Please enter a valid email address.',
+      );
+      return false;
+    }
+    if (password.length < 8) {
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Password must be at least 8 characters long.',
+      );
+      return false;
+    }
+
+    if (_isDemoMode) {
+      final generation = ++_sessionGeneration;
+      state = state.copyWith(
+        status: AuthStatus.submitting,
+        isBusy: true,
+        clearError: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (generation != _sessionGeneration) return false;
+      final profile = await _repo.register(
+        name: cleanName,
+        email: cleanEmail,
+        password: password,
+        languagePref: languagePref,
+      );
+      _onAuthenticated(profile);
+      return true;
+    }
+
+    final generation = _sessionGeneration;
+    state = state.copyWith(
+      status: AuthStatus.submitting,
+      isBusy: true,
+      clearError: true,
+    );
+
+    try {
+      final profile = await _repo.register(
+        name: cleanName,
+        email: cleanEmail,
+        password: password,
+        languagePref: languagePref,
+      );
+      if (generation != _sessionGeneration) return false;
+      _onAuthenticated(profile);
+      return true;
+    } on AppException catch (e) {
+      if (generation != _sessionGeneration) return false;
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: e.message,
+        isBusy: false,
+      );
+      return false;
+    } catch (_) {
+      if (generation != _sessionGeneration) return false;
+      state = state.copyWith(
+        status: AuthStatus.unauthenticated,
+        errorMessage: 'Unable to create your account right now. Please try again.',
+        isBusy: false,
+      );
+      return false;
+    }
+  }
+
+  Future<PasswordResetStatusResult> fetchPasswordResetStatus() {
+    return _repo.getPasswordResetStatus();
+  }
+
+  Future<PasswordResetRequestResult> requestPasswordReset({
+    required String email,
+  }) {
+    return _repo.requestPasswordReset(email: email);
+  }
+
+  Future<void> resetPassword({
+    required String token,
+    required String newPassword,
+  }) {
+    return _repo.resetPassword(token: token, newPassword: newPassword);
+  }
+
+  Future<void> enterDemoModeSession() async {
+    if (!_isDemoMode) return;
+    final profile = await _repo.fetchCurrentProfile();
+    _onAuthenticated(profile);
   }
 
   void clearError() {
+    if (state.errorMessage == null) return;
     state = state.copyWith(clearError: true);
   }
 
-  Future<void> resumeDemoSession() async {
-    if (!_isDemoMode) return;
-    final repo = _repo;
-    if (repo is DemoPatientAuthRepository) {
-      repo.resumeDemoSession();
+  Future<void> signOut({String? message}) async {
+    if (_signingOut) return;
+    _signingOut = true;
+    try {
+      _sessionGeneration += 1;
+      await ref.read(deliveryProvider.notifier).resetSession();
+      ref.read(medicineRequestsProvider.notifier).resetSession();
+      ref.read(notificationsProvider.notifier).resetSession();
+      await _repo.logout();
+      state = AuthState(
+        status: AuthStatus.unauthenticated,
+        errorMessage: message,
+      );
+    } finally {
+      _signingOut = false;
     }
-    final profile = await repo.verifyPatientWithBackend();
+  }
+
+  Future<void> signOutAllSessions() async {
+    if (_isDemoMode) {
+      await signOut();
+      return;
+    }
+
+    state = state.copyWith(isBusy: true, clearError: true);
+    try {
+      await _repo.logoutAllSessions();
+      _sessionGeneration += 1;
+      await ref.read(deliveryProvider.notifier).resetSession();
+      ref.read(medicineRequestsProvider.notifier).resetSession();
+      ref.read(notificationsProvider.notifier).resetSession();
+      state = const AuthState(
+        status: AuthStatus.unauthenticated,
+      );
+    } on AppException catch (e) {
+      state = state.copyWith(isBusy: false, errorMessage: e.message);
+      rethrow;
+    } catch (_) {
+      const err = AppException(
+        code: 'LOGOUT_ALL_FAILED',
+        message: 'Could not revoke all sessions right now. Please try again.',
+      );
+      state = state.copyWith(isBusy: false, errorMessage: err.message);
+      throw err;
+    }
+  }
+
+  Future<void> handleSessionExpiredFromInterceptor(String? reason) async {
+    if (state.status == AuthStatus.unauthenticated) return;
+    await _clearLocalSessionState(
+      message: reason ?? 'Your session expired. Please sign in again.',
+    );
+  }
+
+  void _onAuthenticated(PatientProfile profile) {
     state = state.copyWith(
       status: AuthStatus.authenticated,
       profile: profile,
+      isBusy: false,
       clearError: true,
-      clearOtpSession: true,
     );
+    ref.read(deliveryProvider.notifier).startSession();
+    ref.read(medicineRequestsProvider.notifier).startSession();
+    ref.read(notificationsProvider.notifier).startSession();
   }
 
-  Future<void> _clearSignedOutSession(AppException e) async {
-    try {
-      await ref.read(deliveryProvider.notifier).resetSession();
-      ref.read(medicineRequestsProvider.notifier).resetSession();
-      ref.read(notificationsProvider.notifier).clear();
-      await _repo.signOut();
-    } catch (_) {
-      // Ensure local state always resets even if cleanup encounters a transient error
-    }
-    final isDenied =
-        e.code == 'PATIENT_NOT_ENROLLED' ||
-        e.code == 'PATIENT_SUSPENDED' ||
-        e.code == 'PATIENT_UID_MISMATCH' ||
-        e.code == 'PATIENT_UID_CONFLICT';
-    state = state.copyWith(
-      status: isDenied ? AuthStatus.denied : AuthStatus.unauthenticated,
-      clearProfile: true,
-      clearOtpSession: true,
-      isVerifyingOtp: false,
-      errorCode: e.code,
-      errorMessage: e.message,
+  Future<void> _clearLocalSessionState({String? message}) async {
+    _sessionGeneration += 1;
+    await ref.read(deliveryProvider.notifier).resetSession();
+    ref.read(medicineRequestsProvider.notifier).resetSession();
+    ref.read(notificationsProvider.notifier).resetSession();
+    await _repo.clearLocalSession();
+    state = AuthState(
+      status: AuthStatus.unauthenticated,
+      errorMessage: message,
     );
-  }
-
-  Future<void> signOut() async {
-    if (_isSigningOut) return;
-    _isSigningOut = true;
-    try {
-      await ref.read(deliveryProvider.notifier).resetSession();
-      ref.read(medicineRequestsProvider.notifier).resetSession();
-      ref.read(notificationsProvider.notifier).clear();
-      await _repo.signOut();
-    } catch (_) {
-      // Ensure local auth state clears cleanly
-    } finally {
-      _isSigningOut = false;
-      state = AuthState(
-        status: AuthStatus.unauthenticated,
-        firebaseAvailable: _repo.isFirebaseConfigured,
-      );
-    }
   }
 }
+
+typedef PatientAuthNotifier = AuthNotifier;
 
 final authProvider = NotifierProvider<AuthNotifier, AuthState>(
   AuthNotifier.new,
 );
+
+/// Canonical alias matching PatientAuthProvider naming convention.
+final patientAuthProvider = authProvider;

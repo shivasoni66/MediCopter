@@ -212,8 +212,7 @@ function validTelemetryPacket(ts, extra = {}) {
 
 async function runTests() {
     const mongo = await startEphemeralMongod();
-    const fakeFirebase = createFakeFirebaseAuth();
-    fakeFirebase.tokens.set('pat-p4-token-1', { uid: 'uid-pat-p4-1', phone_number: '+919876543210' });
+    const TEST_PAT_JWT_SECRET = 'test-p4-patient-jwt-secret-0123456789abcdef';
 
     const appInstance = createBackendApp(
         {
@@ -224,6 +223,7 @@ async function runTests() {
             cameraToken: TEST_CAMERA_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             defaultDeviceId: TEST_DEVICE_ID,
             allowedDeviceIds: [TEST_DEVICE_ID],
             allowedCameraIds: [TEST_DEVICE_ID],
@@ -237,8 +237,7 @@ async function runTests() {
             deviceWsMaxInvalidPerWindow: 4,
             wsUpgradeMaxPerMin: 20,
             wsAuthFailMaxPerMin: 6
-        },
-        { firebaseAuth: fakeFirebase }
+        }
     );
 
     const { port } = await appInstance.start();
@@ -249,13 +248,13 @@ async function runTests() {
         // =====================================================================
         // PART 1: DELIVERY & MEDICINE REQUEST CONCURRENCY
         // =====================================================================
-        await Patient.create({
+        const patP4 = await Patient.create({
             patientId: 'PAT-P4-1',
-            firebaseUid: 'uid-pat-p4-1',
             phoneE164: '+919876543210',
             displayName: 'Phase 4 Patient',
             status: 'active'
         });
+        const tokPatP4 = (await appInstance.patientAuthService.createSessionForPatient(patP4)).tokens.accessToken;
 
         const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
             method: 'POST',
@@ -287,7 +286,7 @@ async function runTests() {
         const createApprovedReq = async (medName) => {
             const cRes = await fetch(`${baseUrl}/api/patient/medicine-requests`, {
                 method: 'POST',
-                headers: { Authorization: 'Bearer pat-p4-token-1', 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${tokPatP4}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     medicineName: medName,
                     medicineForm: 'tablet',
@@ -649,7 +648,7 @@ async function runTests() {
         assert.strictEqual((await cmdLockRes.json()).code, 'TELEMETRY_ONLY_LOCK');
 
         const patMeRes = await fetch(`${baseUrl}/api/patient/auth/me`, {
-            headers: { Authorization: 'Bearer pat-p4-token-1' }
+            headers: { Authorization: `Bearer ${tokPatP4}` }
         });
         assert.strictEqual(patMeRes.status, 200);
 

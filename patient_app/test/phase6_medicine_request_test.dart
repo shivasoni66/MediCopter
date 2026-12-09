@@ -6,9 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medicopter_patient/app.dart';
 import 'package:medicopter_patient/config/app_config.dart';
+import 'package:medicopter_patient/demo/demo_repositories.dart';
 import 'package:medicopter_patient/models/medicine_request.dart';
+import 'package:medicopter_patient/models/patient_notification.dart';
 import 'package:medicopter_patient/screens/tracking/live_tracking_screen.dart';
-import 'package:medicopter_patient/services/auth_gateway.dart';
 import 'package:medicopter_patient/services/patient_api_service.dart';
 import 'package:medicopter_patient/services/tracking_socket_service.dart';
 import 'package:medicopter_patient/state/notifications_notifier.dart';
@@ -17,28 +18,12 @@ import 'package:medicopter_patient/state/providers.dart';
 import 'test_fakes.dart';
 
 ProviderContainer _buildPhase6Container({
-  required FakeAuthGateway authGateway,
   required FakeTrackingSocketClient socketClient,
   required Future<MockResponse> Function(RequestOptions options) apiHandler,
 }) {
-  final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid'));
-  dio.httpClientAdapter = MockHttpAdapter(apiHandler);
-
-  final api = PatientApiService(
-    config: const AppConfig(apiBaseUrl: 'https://example.invalid'),
-    authGateway: authGateway,
-    dio: dio,
-  );
-
-  return ProviderContainer(
-    overrides: [
-      firebaseConfiguredProvider.overrideWithValue(true),
-      authGatewayProvider.overrideWithValue(authGateway),
-      patientApiServiceProvider.overrideWithValue(api),
-      securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
-      trackingSocketClientProvider.overrideWithValue(socketClient),
-      mapTileProviderProvider.overrideWithValue(TestTileProvider()),
-    ],
+  return buildTestPatientContainer(
+    socketClient: socketClient,
+    apiHandler: apiHandler,
   );
 }
 
@@ -106,9 +91,6 @@ void main() {
       final socketClient = FakeTrackingSocketClient();
 
       final container = _buildPhase6Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p6-nav'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -171,7 +153,7 @@ void main() {
       // Select History tab, then tap center PLUS -> returns to History when backed out
       await tester.tap(find.text('History'));
       await tester.pumpAndSettle();
-      expect(find.text('Delivery History'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'History'), findsOneWidget);
 
       await tester.tap(plusFinder);
       await tester.pumpAndSettle();
@@ -180,7 +162,7 @@ void main() {
 
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.text('Delivery History'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'History'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       socketClient.dispose();
@@ -199,13 +181,32 @@ void main() {
       final savedRequests = <Map<String, dynamic>>[];
 
       final container = _buildPhase6Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p6-flow'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
             return MockResponse(statusCode: 200, body: _signedInMeResponse());
+          }
+          if (opts.path == '/api/patient/notifications') {
+            return MockResponse(
+              statusCode: 200,
+              body: <String, dynamic>{
+                'ok': true,
+                'unreadCount': savedRequests.length,
+                'notifications': <Map<String, dynamic>>[
+                  for (final r in savedRequests)
+                    <String, dynamic>{
+                      'notificationId': 'NTF-SUB-${r['requestId']}',
+                      'title': 'Medicine Request Submitted',
+                      'message': 'Request submitted.',
+                      'severity': 'info',
+                      'requestId': r['requestId'],
+                      'deliveryId': null,
+                      'isRead': false,
+                      'timestamp': '2026-12-06T01:00:00Z',
+                    },
+                ],
+              },
+            );
           }
           if (opts.path == '/api/patient/deliveries/current') {
             return const MockResponse(
@@ -359,7 +360,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 20));
       expect(postCalls, 1);
-      expect(capturedAuthHeader, 'Bearer fake-firebase-id-token');
+      expect(capturedAuthHeader, startsWith('Bearer '));
       expect(capturedPostBody?['medicineForm'], 'syrup');
       expect(capturedPostBody?['quantity'], 2);
       expect(capturedPostBody?['quantityUnit'], 'bottles');
@@ -409,7 +410,7 @@ void main() {
       expect(find.text('REQ-20261206-9988AA'), findsOneWidget);
       expect(find.text('Pending Review'), findsOneWidget);
 
-      final notifs = container.read(notificationsProvider);
+      final notifs = container.read(notificationsProvider).items;
       expect(
         notifs.where((n) => n.title == 'Medicine Request Submitted').length,
         1,
@@ -483,9 +484,6 @@ void main() {
       );
 
       final container = _buildPhase6Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p6-err'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -553,7 +551,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // Open My Medicine Requests from Home screen entry point
-      await tester.tap(find.text('My Medicine Requests'));
+      await tester.ensureVisible(find.text('View All'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View All'));
       await tester.pumpAndSettle();
 
       expect(find.text('Retry'), findsOneWidget);
@@ -587,13 +587,13 @@ void main() {
       final demoContainer = ProviderContainer(
         overrides: [
           appConfigProvider.overrideWithValue(demoConfig),
-          firebaseConfiguredProvider.overrideWithValue(false),
+          tokenStorageProvider.overrideWithValue(DemoTokenStorage()),
           securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
           patientApiServiceProvider.overrideWith(
             (ref) => PatientApiService(
               config: demoConfig,
-              authGateway: ref.watch(authGatewayProvider),
-              dio: demoDio,
+              sessionManager: ref.watch(sessionManagerProvider),
+              httpClientAdapter: demoDio.httpClientAdapter,
             ),
           ),
           mapTileProviderProvider.overrideWithValue(TestTileProvider()),
@@ -693,9 +693,6 @@ void main() {
       }
 
       final container = _buildPhase6Container(
-        authGateway: FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p6-rt'),
-        ),
         socketClient: socketClient,
         apiHandler: (opts) async {
           if (opts.path == '/api/patient/auth/me') {
@@ -766,7 +763,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('My Medicine Requests'));
+      await tester.ensureVisible(find.text('View All'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View All'));
       await tester.pumpAndSettle();
       expect(find.text('Pending Review'), findsOneWidget);
 
@@ -779,15 +778,42 @@ void main() {
           medicineRequest: MedicineRequest.fromJson(currentReqPayload()),
         ),
       );
+      socketClient.emitEvent(
+        TrackingSocketEvent(
+          type: 'notification:new',
+          notification: PatientNotificationItem(
+            id: 'NTF-APPR-1',
+            title: 'Request Approved',
+            message: 'Request approved for preparation.',
+            timestamp: DateTime.now(),
+            severity: PatientNotificationSeverity.success,
+            requestId: 'REQ-20261206-LIVE01',
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.text('Approved'), findsOneWidget);
 
-      // Same status returned via REST refresh must NOT create a duplicate notification
+      // Re-emitting same notificationId must NOT create a duplicate notification
+      socketClient.emitEvent(
+        TrackingSocketEvent(
+          type: 'notification:new',
+          notification: PatientNotificationItem(
+            id: 'NTF-APPR-1',
+            title: 'Request Approved',
+            message: 'Request approved for preparation.',
+            timestamp: DateTime.now(),
+            severity: PatientNotificationSeverity.success,
+            requestId: 'REQ-20261206-LIVE01',
+          ),
+        ),
+      );
       await tester.drag(find.text('Amoxicillin'), const Offset(0, 300));
       await tester.pumpAndSettle();
       final approvedNotifs = container
           .read(notificationsProvider)
+          .items
           .where((n) => n.title == 'Request Approved')
           .toList();
       expect(approvedNotifs.length, 1);
@@ -873,9 +899,6 @@ void main() {
     testWidgets(
       'RequestDetailsScreen shows waiting state cleanly, updates via Socket.IO on delivery assignment, and navigates to DeliveryDetailsScreen via Track Delivery',
       (tester) async {
-        final authGateway = FakeAuthGateway(
-          initialUser: const AuthSessionUser(id: 'u-p2-del'),
-        );
         final socketClient = FakeTrackingSocketClient();
 
         String? serverDeliveryId;
@@ -894,7 +917,6 @@ void main() {
         };
 
         final container = _buildPhase6Container(
-          authGateway: authGateway,
           socketClient: socketClient,
           apiHandler: (options) async {
             if (options.path == '/api/patient/auth/me') {
@@ -979,7 +1001,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('My Medicine Requests'));
+        await tester.ensureVisible(find.text('View All'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('View All'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Epinephrine Injection'));
         await tester.pumpAndSettle();

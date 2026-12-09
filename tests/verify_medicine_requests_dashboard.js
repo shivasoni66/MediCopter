@@ -193,10 +193,7 @@ function setupDashboardHarness({ apiBaseUrl }) {
 
 (async () => {
     const mongo = await startEphemeralMongod();
-    const tokens = new Map([
-        ['tok-pat-1', { uid: 'uid-pat-1', phone_number: '+919855551111' }],
-        ['tok-pat-2', { uid: 'uid-pat-2', phone_number: '+919855552222' }]
-    ]);
+    const TEST_PAT_JWT_SECRET = 'test-medreq-dash-patient-jwt-secret-0123456789';
     const app = createBackendApp(
         {
             port: 0,
@@ -206,17 +203,10 @@ function setupDashboardHarness({ apiBaseUrl }) {
             deviceToken: TEST_DEVICE_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             defaultDeviceId: 'MEDICOPTER-01',
             allowedDeviceIds: ['MEDICOPTER-01'],
             allowedOrigins: [TEST_ORIGIN]
-        },
-        {
-            firebaseAuth: {
-                async verifyIdToken(t) {
-                    if (!tokens.has(t)) throw Object.assign(new Error('bad'), { code: 'auth/argument-error' });
-                    return tokens.get(t);
-                }
-            }
         }
     );
 
@@ -224,10 +214,12 @@ function setupDashboardHarness({ apiBaseUrl }) {
         const { port } = await app.start();
         const baseUrl = `http://127.0.0.1:${port}`;
         await Promise.all([Patient.deleteMany({}), MedicineRequest.deleteMany({})]);
-        await Patient.create([
-            { patientId: 'PAT-DASH-1', firebaseUid: null, phoneE164: '+919855551111', displayName: 'Meera Kapoor', status: 'active' },
-            { patientId: 'PAT-DASH-2', firebaseUid: null, phoneE164: '+919855552222', displayName: 'Arjun Nair', status: 'active' }
+        const [patDash1, patDash2] = await Patient.create([
+            { patientId: 'PAT-DASH-1', phoneE164: '+919855551111', displayName: 'Meera Kapoor', status: 'active' },
+            { patientId: 'PAT-DASH-2', phoneE164: '+919855552222', displayName: 'Arjun Nair', status: 'active' }
         ]);
+        const tokPat1 = (await app.patientAuthService.createSessionForPatient(patDash1)).tokens.accessToken;
+        const tokPat2 = (await app.patientAuthService.createSessionForPatient(patDash2)).tokens.accessToken;
 
         const { elems, svc } = setupDashboardHarness({ apiBaseUrl: baseUrl });
         const Pages = global.window.MedicopterPages;
@@ -262,7 +254,7 @@ function setupDashboardHarness({ apiBaseUrl }) {
 
         const req1 = (await (await fetch(`${baseUrl}/api/patient/medicine-requests`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-pat-1' },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokPat1}` },
             body: JSON.stringify({
                 medicineName: 'Dolo', strength: '650 mg', medicineForm: 'tablet', quantity: 2, quantityUnit: 'strips',
                 instructions: 'Urgent fever dose', deliveryAddress: '10 Park Lane', locality: 'Indiranagar', pinCode: '560038', landmark: 'Near Metro'
@@ -271,7 +263,7 @@ function setupDashboardHarness({ apiBaseUrl }) {
 
         const req2 = (await (await fetch(`${baseUrl}/api/patient/medicine-requests`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-pat-2' },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokPat2}` },
             body: JSON.stringify({
                 medicineName: 'Cetirizine', medicineForm: 'syrup', quantity: 1, quantityUnit: 'bottles',
                 deliveryAddress: '22 Sector 4', locality: 'HSR Layout', pinCode: '560102'

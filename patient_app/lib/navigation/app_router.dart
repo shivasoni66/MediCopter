@@ -3,8 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../models/medicine_request.dart';
-import '../screens/auth/otp_verification_screen.dart';
-import '../screens/auth/phone_login_screen.dart';
+import '../screens/auth/forgot_password_screen.dart';
+import '../screens/auth/login_screen.dart';
+import '../screens/auth/register_screen.dart';
 import '../screens/details/delivery_details_screen.dart';
 import '../screens/history/delivery_history_screen.dart';
 import '../screens/home/home_screen.dart';
@@ -24,7 +25,8 @@ class AppRoutes {
 
   static const String splash = '/splash';
   static const String login = '/login';
-  static const String otp = '/otp';
+  static const String register = '/register';
+  static const String forgotPassword = '/forgot-password';
   static const String home = '/home';
   static const String tracking = '/tracking';
   static const String history = '/history';
@@ -59,7 +61,9 @@ final routerProvider = Provider<GoRouter>((ref) {
         return loc == AppRoutes.splash ? null : AppRoutes.splash;
       }
 
-      final isAuthRoute = loc == AppRoutes.login || loc == AppRoutes.otp;
+      final isAuthRoute = loc == AppRoutes.login ||
+          loc == AppRoutes.register ||
+          loc == AppRoutes.forgotPassword;
       if (!authState.isSignedIn) {
         if (loc == AppRoutes.splash) return AppRoutes.login;
         return isAuthRoute ? null : AppRoutes.login;
@@ -77,11 +81,15 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: AppRoutes.login,
-        builder: (context, state) => const PhoneLoginScreen(),
+        builder: (context, state) => const LoginScreen(),
       ),
       GoRoute(
-        path: AppRoutes.otp,
-        builder: (context, state) => const OtpVerificationScreen(),
+        path: AppRoutes.register,
+        builder: (context, state) => const RegisterScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.forgotPassword,
+        builder: (context, state) => const ForgotPasswordScreen(),
       ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
@@ -172,10 +180,7 @@ class _PatientShellScaffold extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final unreadCount = ref
-        .watch(notificationsProvider)
-        .where((n) => !n.isRead)
-        .length;
+    final unreadCount = ref.watch(unreadNotificationsCountProvider);
     final currentIndex = navigationShell.currentIndex;
 
     void selectBranch(int index) {

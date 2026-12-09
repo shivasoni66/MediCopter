@@ -177,7 +177,7 @@ function defaultStatusMessage(status) {
     }
 }
 
-function createDeliveryService({ config, telemetryService, emitter }) {
+function createDeliveryService({ config, telemetryService, emitter, patientNotificationService = null }) {
     let indexesReadyPromise = null;
     function ensureDeliveryIndexes() {
         if (mongoose.connection.readyState !== 1) {
@@ -253,6 +253,9 @@ function createDeliveryService({ config, telemetryService, emitter }) {
             );
             if (updatedReq) {
                 await emitLinkedMedicineRequestSync(updatedReq);
+                if (patientNotificationService) {
+                    await patientNotificationService.notifyMedicineRequestEvent(updatedReq, 'fulfilled');
+                }
             }
             return updatedReq;
         }
@@ -283,6 +286,9 @@ function createDeliveryService({ config, telemetryService, emitter }) {
             );
             if (updatedReq) {
                 await emitLinkedMedicineRequestSync(updatedReq);
+                if (patientNotificationService) {
+                    await patientNotificationService.notifyMedicineRequestEvent(updatedReq, 'fulfilled');
+                }
             }
             return updatedReq;
         }
@@ -640,6 +646,9 @@ function createDeliveryService({ config, telemetryService, emitter }) {
             if (syncedRequestDoc) {
                 await emitLinkedMedicineRequestSync(syncedRequestDoc);
             }
+            if (patientNotificationService) {
+                await patientNotificationService.notifyDeliveryEvent(created, 'assigned');
+            }
             emitPatientDeliveryUpdate(created);
             emitOperatorDeliveryUpdate(created);
             return { ok: true, delivery: created };
@@ -764,6 +773,9 @@ function createDeliveryService({ config, telemetryService, emitter }) {
             deliveryId: updatedDelivery.deliveryId,
             status: updatedDelivery.status
         });
+        if (patientNotificationService) {
+            await patientNotificationService.notifyDeliveryEvent(updatedDelivery, targetStatus);
+        }
         emitPatientDeliveryUpdate(updatedDelivery);
         emitOperatorDeliveryUpdate(updatedDelivery);
         return { ok: true, delivery: updatedDelivery };

@@ -155,10 +155,7 @@ const MIME = {
     });
     await waitPort(dbPort);
 
-    const tokenMap = new Map([
-        ['tok-ops-1', { uid: 'uid-ops-1', phone_number: '+919800010001' }],
-        ['tok-ops-2', { uid: 'uid-ops-2', phone_number: '+919800010002' }]
-    ]);
+    const TEST_PAT_JWT_SECRET = 'test-p2-patient-jwt-secret-0123456789abcdef';
 
     const app = createBackendApp(
         {
@@ -169,17 +166,10 @@ const MIME = {
             deviceToken: TEST_DEV_TOKEN,
             operatorToken: TEST_OP_TOKEN,
             operatorSessionSecret: 'test-p2-session-secret-0123456789abcdef',
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             defaultDeviceId: 'MEDICOPTER-01',
             allowedDeviceIds: ['MEDICOPTER-01', 'MEDICOPTER-02', 'MEDICOPTER-03'],
             allowedOrigins: [`http://127.0.0.1:${dashPort}`]
-        },
-        {
-            firebaseAuth: {
-                async verifyIdToken(token) {
-                    if (!tokenMap.has(token)) throw Object.assign(new Error('bad'), { code: 'auth/id-token-expired' });
-                    return tokenMap.get(token);
-                }
-            }
         }
     );
 
@@ -224,10 +214,12 @@ const MIME = {
             Delivery.deleteMany({})
         ]);
 
-        await Patient.create([
-            { patientId: 'PAT-OPS-1', firebaseUid: null, phoneE164: '+919800010001', displayName: 'Kavita Verma', status: 'active' },
-            { patientId: 'PAT-OPS-2', firebaseUid: null, phoneE164: '+919800010002', displayName: 'Rohan Joshi', status: 'active' }
+        const [patOps1, patOps2] = await Patient.create([
+            { patientId: 'PAT-OPS-1', phoneE164: '+919800010001', displayName: 'Kavita Verma', status: 'active' },
+            { patientId: 'PAT-OPS-2', phoneE164: '+919800010002', displayName: 'Rohan Joshi', status: 'active' }
         ]);
+        const tokOps1 = (await app.patientAuthService.createSessionForPatient(patOps1)).tokens.accessToken;
+        const tokOps2 = (await app.patientAuthService.createSessionForPatient(patOps2)).tokens.accessToken;
 
         const opLogin = await (await fetch(`${apiBase}/api/auth/login`, {
             method: 'POST',
@@ -246,7 +238,7 @@ const MIME = {
             return (await res.json()).request;
         };
 
-        const reqPending = await submitReq('tok-ops-1', {
+        const reqPending = await submitReq(tokOps1, {
             medicineName: 'Azithromycin',
             strength: '500 mg',
             medicineForm: 'tablet',
@@ -256,7 +248,7 @@ const MIME = {
             locality: 'Arera Colony',
             pinCode: '462016'
         });
-        const reqAppr1 = await submitReq('tok-ops-1', {
+        const reqAppr1 = await submitReq(tokOps1, {
             medicineName: 'Insulin Lispro',
             strength: '100 IU/mL',
             medicineForm: 'injection',
@@ -268,7 +260,7 @@ const MIME = {
             pinCode: '462039',
             landmark: 'Opposite Community Clinic'
         });
-        const reqAppr2 = await submitReq('tok-ops-2', {
+        const reqAppr2 = await submitReq(tokOps2, {
             medicineName: 'Salbutamol Inhaler',
             strength: '100 mcg',
             medicineForm: 'other',
@@ -278,7 +270,7 @@ const MIME = {
             locality: 'Kolar Road',
             pinCode: '462042'
         });
-        const reqConflict = await submitReq('tok-ops-2', {
+        const reqConflict = await submitReq(tokOps2, {
             medicineName: 'ORS Sachets',
             strength: '21.8 g',
             medicineForm: 'other',

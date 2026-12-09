@@ -188,7 +188,7 @@ function assertSanitizedPatientDelivery(d) {
     process.env.LOG_LEVEL = 'silent';
 
     const mongo = await startEphemeralMongod();
-    const fakeFirebaseAuth = createFakeFirebaseAuth();
+    const TEST_PAT_JWT_SECRET = 'test-delivery-patient-jwt-secret-0123456789abcdef';
     const appInstance = createBackendApp(
         {
             port: 0,
@@ -198,12 +198,12 @@ function assertSanitizedPatientDelivery(d) {
             deviceToken: TEST_DEVICE_TOKEN,
             operatorToken: TEST_OPERATOR_TOKEN,
             operatorSessionSecret: TEST_OP_SESSION_SECRET,
+            patientJwtSecret: TEST_PAT_JWT_SECRET,
             defaultDeviceId: TEST_DEVICE_ID,
             allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02', 'MEDICOPTER-03'],
             allowedOrigins: [TEST_ORIGIN],
             staleThresholdMs: 600
-        },
-        { firebaseAuth: fakeFirebaseAuth }
+        }
     );
 
     try {
@@ -213,17 +213,17 @@ function assertSanitizedPatientDelivery(d) {
 
         await Promise.all([Patient.deleteMany({}), Mission.deleteMany({}), Delivery.deleteMany({}), MedicineRequest.deleteMany({})]);
 
-        // Seed distinct enrolled patients (A active, B active, C suspended)
-        await Patient.create([
-            { patientId: 'PAT-A', firebaseUid: null, phoneE164: '+919811111111', displayName: 'Patient Alpha', languagePref: 'en', status: 'active' },
-            { patientId: 'PAT-B', firebaseUid: null, phoneE164: '+919822222222', displayName: 'Patient Beta', languagePref: 'hi', status: 'active' },
-            { patientId: 'PAT-C', firebaseUid: null, phoneE164: '+919844444444', displayName: 'Patient Gamma', languagePref: 'en', status: 'active' },
-            { patientId: 'PAT-SUSP', firebaseUid: null, phoneE164: '+919833333333', displayName: 'Patient Suspended', languagePref: 'en', status: 'suspended' }
+        // Seed distinct enrolled patients (A active, B active, C active, SUSP suspended)
+        const [patA, patB, patC] = await Patient.create([
+            { patientId: 'PAT-A', phoneE164: '+919811111111', displayName: 'Patient Alpha', languagePref: 'en', status: 'active' },
+            { patientId: 'PAT-B', phoneE164: '+919822222222', displayName: 'Patient Beta', languagePref: 'hi', status: 'active' },
+            { patientId: 'PAT-C', phoneE164: '+919844444444', displayName: 'Patient Gamma', languagePref: 'en', status: 'active' },
+            { patientId: 'PAT-SUSP', phoneE164: '+919833333333', displayName: 'Patient Suspended', languagePref: 'en', status: 'suspended' }
         ]);
 
-        fakeFirebaseAuth.tokens.set('tok-patient-a', { uid: 'fb-uid-a', phone_number: '+919811111111' });
-        fakeFirebaseAuth.tokens.set('tok-patient-b', { uid: 'fb-uid-b', phone_number: '+919822222222' });
-        fakeFirebaseAuth.tokens.set('tok-patient-c', { uid: 'fb-uid-c', phone_number: '+919844444444' });
+        const tokPatientA = (await appInstance.patientAuthService.createSessionForPatient(patA)).tokens.accessToken;
+        const tokPatientB = (await appInstance.patientAuthService.createSessionForPatient(patB)).tokens.accessToken;
+        const tokPatientC = (await appInstance.patientAuthService.createSessionForPatient(patC)).tokens.accessToken;
 
         // Sign in operator
         const opLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
@@ -234,8 +234,8 @@ function assertSanitizedPatientDelivery(d) {
         assert.strictEqual(opLoginRes.status, 200);
         const opSessionToken = (await opLoginRes.json()).sessionToken;
         const opHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${opSessionToken}` };
-        const patAHeaders = { Authorization: 'Bearer tok-patient-a' };
-        const patBHeaders = { Authorization: 'Bearer tok-patient-b' };
+        const patAHeaders = { Authorization: `Bearer ${tokPatientA}` };
+        const patBHeaders = { Authorization: `Bearer ${tokPatientB}` };
 
         // Create operator missions (one Active/Saved Config, one Cancelled)
         const mis1Res = await fetch(`${baseUrl}/api/missions`, {
@@ -273,7 +273,7 @@ function assertSanitizedPatientDelivery(d) {
         assert.strictEqual((await fetch(`${baseUrl}/api/patient/deliveries/current`, { headers: { Authorization: `Bearer ${TEST_DEVICE_TOKEN}` } })).status, 401);
 
         assert.strictEqual((await fetch(`${baseUrl}/api/deliveries`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
-        assert.strictEqual((await fetch(`${baseUrl}/api/deliveries`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-patient-a' }, body: JSON.stringify({ patientId: 'PAT-A', missionId: mis1.id }) })).status, 401);
+        assert.strictEqual((await fetch(`${baseUrl}/api/deliveries`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokPatientA}` }, body: JSON.stringify({ patientId: 'PAT-A', missionId: mis1.id }) })).status, 401);
         assert.strictEqual((await fetch(`${baseUrl}/api/deliveries`, { headers: patAHeaders })).status, 401);
 
         // Patient A & B initially have empty active delivery
@@ -356,11 +356,11 @@ function assertSanitizedPatientDelivery(d) {
             listenEvents: ['telemetry:update', 'delivery:tracking', 'delivery:status', 'delivery:current']
         });
         const { sock: patASock, events: patAEvents } = await connectSocket(`${baseUrl}/patient`, {
-            token: 'tok-patient-a',
+            token: tokPatientA,
             listenEvents: ['delivery:current', 'delivery:tracking', 'delivery:status', 'telemetry:update', 'alert:new', 'mission:update', 'device:status']
         });
         const { sock: patBSock, events: patBEvents } = await connectSocket(`${baseUrl}/patient`, {
-            token: 'tok-patient-b',
+            token: tokPatientB,
             listenEvents: ['delivery:current', 'delivery:tracking', 'delivery:status', 'telemetry:update', 'alert:new', 'mission:update', 'device:status']
         });
 
@@ -548,7 +548,7 @@ function assertSanitizedPatientDelivery(d) {
         // Simulate patient app disconnect & reconnect (background/resume)
         patASock.disconnect();
         const { sock: patAReconnectedSock, events: patAReconnEvents } = await connectSocket(`${baseUrl}/patient`, {
-            token: 'tok-patient-a',
+            token: tokPatientA,
             listenEvents: ['delivery:current', 'delivery:tracking', 'delivery:status']
         });
         const reconnInit = await waitForEvent(patAReconnEvents, 'delivery:current', (p) => p.hasActiveDelivery && p.delivery && p.delivery.deliveryId === del2.deliveryId);
@@ -629,12 +629,12 @@ function assertSanitizedPatientDelivery(d) {
                 deviceToken: TEST_DEVICE_TOKEN,
                 operatorToken: TEST_OPERATOR_TOKEN,
                 operatorSessionSecret: TEST_OP_SESSION_SECRET,
+                patientJwtSecret: TEST_PAT_JWT_SECRET,
                 defaultDeviceId: TEST_DEVICE_ID,
                 allowedDeviceIds: [TEST_DEVICE_ID, 'MEDICOPTER-02', 'MEDICOPTER-03'],
                 allowedOrigins: [TEST_ORIGIN],
                 staleThresholdMs: 600
-            },
-            { firebaseAuth: fakeFirebaseAuth }
+            }
         );
         try {
             const { port: restartedPort } = await restartedApp.start();
@@ -654,7 +654,7 @@ function assertSanitizedPatientDelivery(d) {
 
             // Socket.IO on restarted backend also emits sanitized OFFLINE tracking with persisted coords
             const { sock: patARestartSock, events: patARestartEvents } = await connectSocket(`${restartedUrl}/patient`, {
-                token: 'tok-patient-a',
+                token: tokPatientA,
                 listenEvents: ['delivery:current']
             });
             const restartInitEvt = await waitForEvent(patARestartEvents, 'delivery:current', (p) => p.hasActiveDelivery);
@@ -687,7 +687,7 @@ function assertSanitizedPatientDelivery(d) {
             const opHeaders2 = { 'Content-Type': 'application/json', Authorization: `Bearer ${opLogin2.sessionToken}` };
             const patAJsonHeaders = { 'Content-Type': 'application/json', ...patAHeaders };
             const patBJsonHeaders = { 'Content-Type': 'application/json', ...patBHeaders };
-            const patCJsonHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer tok-patient-c' };
+            const patCJsonHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${tokPatientC}` };
 
             // Create saved missions specifically configured for MEDICOPTER-02 & MEDICOPTER-03
             const misDev2Res = await fetch(`${restartedUrl}/api/missions`, {
@@ -813,11 +813,11 @@ function assertSanitizedPatientDelivery(d) {
                 listenEvents: ['delivery:updated', 'medicine-request:updated']
             });
             const { sock: patASock2, events: patAEvents2 } = await connectSocket(`${restartedUrl}/patient`, {
-                token: 'tok-patient-a',
+                token: tokPatientA,
                 listenEvents: ['delivery:status', 'medicine-request:updated']
             });
             const { sock: patBSock2, events: patBEvents2 } = await connectSocket(`${restartedUrl}/patient`, {
-                token: 'tok-patient-b',
+                token: tokPatientB,
                 listenEvents: ['delivery:status', 'medicine-request:updated']
             });
 

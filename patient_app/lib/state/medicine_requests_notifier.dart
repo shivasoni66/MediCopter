@@ -90,6 +90,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
           }
         });
     ref.onDispose(() {
+      _sessionGeneration += 1;
       _realtimeSub?.cancel();
       _realtimeSub = null;
     });
@@ -133,6 +134,8 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         );
   }
 
+  Future<void> startSession() => refreshRequests();
+
   Future<void> refreshRequests({bool silent = false}) async {
     final generation = _sessionGeneration;
     if (!silent) {
@@ -141,7 +144,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
 
     try {
       final page = await _repo.getMyRequests(page: 1, limit: 20);
-      if (generation != _sessionGeneration) return;
+      if (!ref.mounted || generation != _sessionGeneration) return;
 
       // Capture state after the await so real-time updates that landed while
       // the GET was in flight are preserved rather than clobbered.
@@ -185,7 +188,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         lastSubmittedRequest: refreshedLast,
       );
     } on AppException catch (e) {
-      if (generation != _sessionGeneration) return;
+      if (!ref.mounted || generation != _sessionGeneration) return;
       if (e.requiresSignOut) {
         state = state.copyWith(
           hasLoaded: true,
@@ -194,7 +197,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         );
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       state = state.copyWith(
@@ -203,7 +206,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         errorMessage: e.message,
       );
     } catch (_) {
-      if (generation != _sessionGeneration) return;
+      if (!ref.mounted || generation != _sessionGeneration) return;
       state = state.copyWith(
         hasLoaded: true,
         isLoading: false,
@@ -239,7 +242,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
         state = state.copyWith(isLoadingMore: false, errorMessage: e.message);
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       state = state.copyWith(isLoadingMore: false, errorMessage: e.message);
@@ -261,7 +264,7 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
 
     try {
       final created = await _repo.submitRequest(input);
-      if (generation != _sessionGeneration) return null;
+      if (!ref.mounted || generation != _sessionGeneration) return null;
       final updatedList = <MedicineRequest>[
         created,
         ...state.requests.where((item) => item.requestId != created.requestId),
@@ -277,20 +280,25 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       ref
           .read(notificationsProvider.notifier)
           .observeMedicineRequestSubmitted(created);
+      if (!ref.read(isDemoModeProvider)) {
+        ref
+            .read(notificationsProvider.notifier)
+            .refreshNotifications(silent: true);
+      }
       return created;
     } on AppException catch (e) {
-      if (generation != _sessionGeneration) return null;
+      if (!ref.mounted || generation != _sessionGeneration) return null;
       if (e.requiresSignOut) {
         state = state.copyWith(isSubmitting: false, submitError: e.message);
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return null;
       }
       state = state.copyWith(isSubmitting: false, submitError: e.message);
       return null;
     } catch (_) {
-      if (generation != _sessionGeneration) return null;
+      if (!ref.mounted || generation != _sessionGeneration) return null;
       state = state.copyWith(
         isSubmitting: false,
         submitError: 'Unable to submit your medicine request. Please retry.',

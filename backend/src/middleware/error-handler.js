@@ -118,7 +118,9 @@ function errorHandler(err, req, res, _next) {
     const KNOWN_5XX_CODES = new Set([
         'DB_UNAVAILABLE',
         'OPERATOR_AUTH_UNCONFIGURED',
-        'FIREBASE_AUTH_UNAVAILABLE',
+        'PATIENT_AUTH_UNCONFIGURED',
+        'EMAIL_PROVIDER_UNCONFIGURED',
+        'EMAIL_DELIVERY_FAILED',
         'SERVICE_UNAVAILABLE'
     ]);
     const rawCode = err && typeof err.code === 'string' ? err.code : '';

@@ -64,7 +64,7 @@ backend/
 - **Device WebSocket**: `WSS /device` (authenticated via `x-device-token` or `Authorization: Bearer <DEVICE_TOKEN>`, plus `x-device-id`)
 - **Camera WebSocket**: `WSS /camera` (authenticated via `x-camera-token` or `Authorization: Bearer <CAMERA_TOKEN>`, plus `x-camera-id`; on-demand JPEG relay via `GET /api/cameras`, `GET /api/cameras/:deviceId/status`)
 - **Dashboard Socket.IO**: `/socket.io` (`device:status`, `telemetry:update`, `telemetry:stale`, `mission:update`, `flight:completed`, `alert:new`, `alert:resolved`, `medicine-request:updated`, `camera:list`, `camera:status`, `camera:frame`, `camera:error`; enforces operator auth)
-- **Patient Auth & Delivery / Request APIs**: Firebase Admin ID token verification (`/api/patient/auth/*`), patient medicine requests (`/api/patient/medicine-requests/*`), patient live delivery tracking (`/api/patient/deliveries/*`, Socket.IO `/patient`), and operator dispatch/review (`/api/deliveries/*`, `/api/medicine-requests/*`)
+- **Patient Auth & Delivery / Request APIs**: Email + password registration/login & rotating JWT access/refresh session authentication (`/api/patient/auth/register`, `/login`, `/refresh`, `/logout`, `/logout-all`, `/me`, `/forgot-password`, `/reset-password` with bcrypt password hashing and optional transactional email reset), patient medicine requests (`/api/patient/medicine-requests/*`), patient live delivery tracking (`/api/patient/deliveries/*`, Socket.IO `/patient`), persistent patient notifications (`/api/patient/notifications/*`), and operator dispatch/review (`/api/deliveries/*`, `/api/medicine-requests/*`)
 
 ## Environment Variables
 
@@ -113,4 +113,4 @@ npm test
 - **Build Command**: `npm ci`
 - **Start Command**: `npm start`
 - **Health Check Path**: `/health`
-- Set `NODE_ENV=production`, `MONGODB_URI`, `DEVICE_TOKEN`, `OPERATOR_TOKEN`, `OPERATOR_SESSION_SECRET`, `DEVICE_ID`, `ALLOWED_DEVICE_IDS`, `ALLOWED_ORIGINS`, `CAMERA_TOKEN`, `ALLOWED_CAMERA_IDS`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` in Render Environment Variables.
+- Set `NODE_ENV=production`, `MONGODB_URI`, `DEVICE_TOKEN`, `OPERATOR_TOKEN`, `OPERATOR_SESSION_SECRET`, `DEVICE_ID`, `ALLOWED_DEVICE_IDS`, `ALLOWED_ORIGINS`, `CAMERA_TOKEN`, `ALLOWED_CAMERA_IDS`, `PATIENT_JWT_SECRET`, `PATIENT_JWT_REFRESH_SECRET`, and (optional for Forgot Password) email provider credentials (`EMAIL_PROVIDER` + `EMAIL_FROM` + `EMAIL_API_KEY` or `EMAIL_WEBHOOK_URL`) in Render Environment Variables.

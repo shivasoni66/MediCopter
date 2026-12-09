@@ -111,7 +111,7 @@ function validateMissionPayload(body, isUpdate = false) {
     return errors.length > 0 ? { ok: false, error: errors.join('; ') } : { ok: true, data };
 }
 
-function createMissionController({ config, emitter }) {
+function createMissionController({ config, emitter, flightService = null }) {
     async function nextMissionId() {
         const docs = await Mission.find({}, { missionId: 1 }).sort({ createdAt: -1 }).limit(500).lean();
         let maxNum = docs.length;
@@ -129,13 +129,39 @@ function createMissionController({ config, emitter }) {
         return `OP-${String(n).padStart(3, '0')}`;
     }
 
+    async function stopOtherActiveMissions(deviceId, excludeMissionId) {
+        if (!flightService) return;
+        const otherActives = await Mission.find({
+            deviceId,
+            status: 'Active',
+            missionId: { $ne: excludeMissionId }
+        });
+        for (const other of otherActives) {
+            await flightService.stopMissionSession(other, {
+                markStatusInDb: true,
+                nextStatus: 'Completed'
+            });
+            const refreshed = await Mission.findOne({ missionId: other.missionId }).select('-routePoints');
+            if (refreshed) {
+                emitter.emit('mission:update', { action: 'updated', mission: refreshed.toApiJson() });
+            }
+        }
+        const memSess = flightService.getActiveMissionSession ? flightService.getActiveMissionSession(deviceId) : null;
+        if (memSess && memSess.missionId !== excludeMissionId) {
+            await flightService.stopMissionSessionById(deviceId, memSess.missionId, {
+                markStatusInDb: true,
+                nextStatus: 'Completed'
+            });
+        }
+    }
+
     async function listMissions(req, res, next) {
         try {
             const query = {};
             if (typeof req.query.deviceId === 'string' && req.query.deviceId.trim()) {
                 query.deviceId = req.query.deviceId.trim();
             }
-            const docs = await Mission.find(query).sort({ createdAt: -1 }).limit(100);
+            const docs = await Mission.find(query).select('-routePoints').sort({ createdAt: -1 }).limit(100);
             res.status(200).json({ ok: true, missions: docs.map((d) => d.toApiJson()) });
         } catch (err) {
             next(err);
@@ -148,11 +174,33 @@ function createMissionController({ config, emitter }) {
             if (!missionParam) {
                 return res.status(400).json({ ok: false, error: 'Invalid mission identifier.', code: 'VALIDATION_ERROR' });
             }
-            const doc = await Mission.findOne(buildMissionFilter(missionParam));
+            const doc = await Mission.findOne(buildMissionFilter(missionParam)).select('-routePoints');
             if (!doc) {
                 return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
             }
             return res.status(200).json({ ok: true, mission: doc.toApiJson() });
+        } catch (err) {
+            return next(err);
+        }
+    }
+
+    async function getMissionRoute(req, res, next) {
+        try {
+            const missionParam = normalizeIdParam(req.params.id, 64);
+            if (!missionParam) {
+                return res.status(400).json({ ok: false, error: 'Invalid mission identifier.', code: 'VALIDATION_ERROR' });
+            }
+            let route = null;
+            if (flightService && typeof flightService.getMissionRoute === 'function') {
+                route = await flightService.getMissionRoute(missionParam);
+            } else {
+                const doc = await Mission.findOne(buildMissionFilter(missionParam));
+                route = doc ? doc.toRouteJson() : null;
+            }
+            if (!route) {
+                return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
+            }
+            return res.status(200).json({ ok: true, route });
         } catch (err) {
             return next(err);
         }
@@ -167,22 +215,35 @@ function createMissionController({ config, emitter }) {
 
             const d = validation.data;
             const missionId = await nextMissionId();
+            const targetDeviceId = d.deviceId || config.defaultDeviceId;
+            const initialStatus = d.status || 'Saved Config';
             const now = new Date();
             const nowStr = formatTime(now);
+
+            if (initialStatus === 'Active') {
+                await stopOtherActiveMissions(targetDeviceId, missionId);
+            }
+
             const doc = await Mission.create({
                 missionId,
-                deviceId: d.deviceId || config.defaultDeviceId,
+                deviceId: targetDeviceId,
                 title: d.title,
                 destinationName: d.destinationName,
                 lat: d.lat,
                 lng: d.lng,
                 payloadName: d.payloadName,
                 priority: d.priority || 'Urgent',
-                status: d.status || 'Saved Config',
+                status: initialStatus,
                 storageType: 'MongoDB Atlas',
                 waypoints: d.waypoints && d.waypoints.length ? d.waypoints : [{ lat: d.lat, lng: d.lng, label: d.destinationName }],
+                startedAt: initialStatus === 'Active' ? now : null,
+                routeStatus: initialStatus === 'Active' ? 'recording' : 'none',
                 events: [{ time: nowStr, timestamp: now.toISOString(), stage: 'Config', message: `Mission ${missionId} created (${d.destinationName}).` }]
             });
+
+            if (initialStatus === 'Active' && flightService && typeof flightService.startMissionSession === 'function') {
+                await flightService.startMissionSession(doc);
+            }
 
             const json = doc.toApiJson();
             emitter.emit('mission:update', { action: 'created', mission: json });
@@ -224,6 +285,8 @@ function createMissionController({ config, emitter }) {
                 }
             }
 
+            const prevStatus = existing.status;
+            const prevDeviceId = existing.deviceId;
             if (d.deviceId !== undefined) existing.deviceId = d.deviceId;
             if (d.title !== undefined) existing.title = d.title;
             if (d.destinationName !== undefined) existing.destinationName = d.destinationName;
@@ -239,6 +302,22 @@ function createMissionController({ config, emitter }) {
             }
 
             const updNow = new Date();
+            const nextStatus = existing.status;
+            const startingActive = nextStatus === 'Active' && prevStatus !== 'Active';
+            const activeMemSess = flightService && typeof flightService.getActiveMissionSession === 'function'
+                ? flightService.getActiveMissionSession(prevDeviceId)
+                : null;
+            const isClosingActiveMission =
+                (prevStatus === 'Active' && nextStatus !== 'Active') ||
+                (activeMemSess && activeMemSess.missionId === existing.missionId && (nextStatus === 'Completed' || nextStatus === 'Cancelled' || nextStatus !== 'Active'));
+
+            if (startingActive) {
+                await stopOtherActiveMissions(existing.deviceId, existing.missionId);
+                existing.startedAt = existing.startedAt || updNow;
+                existing.endedAt = null;
+                existing.routeStatus = 'recording';
+            }
+
             existing.events.unshift({
                 time: formatTime(updNow),
                 timestamp: updNow.toISOString(),
@@ -248,7 +327,20 @@ function createMissionController({ config, emitter }) {
             if (existing.events.length > 50) existing.events = existing.events.slice(0, 50);
 
             await existing.save();
-            const json = existing.toApiJson();
+
+            let finalDoc = existing;
+            if (startingActive && flightService && typeof flightService.startMissionSession === 'function') {
+                await flightService.startMissionSession(existing);
+            } else if (isClosingActiveMission && flightService && typeof flightService.stopMissionSession === 'function') {
+                await flightService.stopMissionSession(existing, {
+                    markStatusInDb: false,
+                    nextStatus,
+                    endedAt: updNow
+                });
+                finalDoc = (await Mission.findOne({ missionId: existing.missionId }).select('-routePoints')) || existing;
+            }
+
+            const json = finalDoc.toApiJson();
             emitter.emit('mission:update', { action: 'updated', mission: json });
             return res.status(200).json({ ok: true, mission: json });
         } catch (err) {
@@ -277,6 +369,12 @@ function createMissionController({ config, emitter }) {
                     error: `Cannot delete mission '${target.missionId}' while active delivery '${activeDelivery.deliveryId}' references it.`
                 });
             }
+            if (flightService && typeof flightService.stopMissionSessionById === 'function' && target.status === 'Active') {
+                await flightService.stopMissionSessionById(target.deviceId || 'MEDICOPTER-01', target.missionId, {
+                    markStatusInDb: false,
+                    skipCreateFlight: true
+                });
+            }
             const deleted = await Mission.findOneAndDelete({ missionId: target.missionId });
             if (!deleted) {
                 return res.status(404).json({ ok: false, error: 'Mission not found.', code: 'MISSION_NOT_FOUND' });
@@ -292,6 +390,7 @@ function createMissionController({ config, emitter }) {
     return {
         listMissions,
         getMissionById,
+        getMissionRoute,
         createMission,
         updateMission,
         deleteMission

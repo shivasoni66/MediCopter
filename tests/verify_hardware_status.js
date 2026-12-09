@@ -17,8 +17,9 @@ const fixtures = require('./fixtures/hardware-packets');
 const ROOT = path.resolve(__dirname, '..');
 
 function createDashboardSandbox() {
+    const hwSummary = { innerHTML: '' };
     const hwGrid = { innerHTML: '' };
-    const elems = { 'hw-cards-grid': hwGrid };
+    const elems = { 'hw-summary-grid': hwSummary, 'hw-cards-grid': hwGrid };
     const store = {};
     let mockNow = 1700000000000;
 
@@ -84,13 +85,14 @@ function createDashboardSandbox() {
     const render = () => {
         const snap = svc.getSnapshot();
         sandbox.window.MedicopterPages.renderHardwarePage(snap);
-        return { snap, html: hwGrid.innerHTML };
+        return { snap, html: hwGrid.innerHTML, summaryHtml: hwSummary.innerHTML };
     };
 
     return {
         sandbox,
         svc,
         hwGrid,
+        hwSummary,
         render,
         advanceClock(ms) { mockNow += ms; },
         getNow() { return mockNow; }
@@ -116,16 +118,20 @@ function getCardHtml(fullHtml, titleText) {
 
         // 1. Valid RC channel inputs + missing RSSI (255 -> null) + strong Wi-Fi RSSI (-37 dBm)
         assert.strictEqual(svc.ingestTelemetryPacket({ ...fixtures.flySkyRcNoRssiSimonKPwm }), true);
-        let { snap, html } = render();
+        let { snap, html, summaryHtml } = render();
         let rc = snap.hardwareComponents.find((c) => c.id === 'rc');
         assert.strictEqual(rc.status, 'RC Input Detected');
         assert.strictEqual(rc.rssiStatus, 'RSSI Unavailable');
         assert.strictEqual(snap.rssiDbm, null);
         let rcHtml = getCardHtml(html, 'FlySky FS-i6S Transmitter');
         assert.ok(rcHtml.includes('RC Input Detected'), 'FlySky badge must show RC Input Detected');
-        assert.ok(rcHtml.includes('RC input detected at Pixhawk. Signal strength unavailable.'), 'FlySky must show clear no-RSSI description');
-        assert.ok(rcHtml.includes('RSSI Unavailable'), 'FlySky must show RSSI Unavailable separately');
-        assert.ok(rcHtml.includes('8 ch active'), 'FlySky must show active channel count');
+        assert.ok(rcHtml.includes('Receiving control signals from the pilot remote.'), 'FlySky must show clear student-friendly RC description');
+        assert.ok(!rcHtml.includes('Installed: Yes'), 'Default card view must omit repeated Installed: Yes row');
+        assert.ok(rcHtml.includes('data-hw-details="rc" class="hidden'), 'Technical details must stay collapsed until clicked');
+        assert.ok(rcHtml.includes('RSSI Unavailable'), 'FlySky expandable details must show RSSI Unavailable separately');
+        assert.ok(rcHtml.includes('8 ch active'), 'FlySky expandable details must show active channel count');
+        // Summary strip reflects actual live counts without hardcoded numbers or false Connected inflation
+        assert.ok(summaryHtml.includes('Total Components') && summaryHtml.includes('>12<'), 'Summary strip must compute actual total components');
         // 6. Never show ESP32 Wi-Fi RSSI (-37) on FlySky card
         assert.ok(!rcHtml.includes('-37') && !rc.diagnostic.includes('-37') && !rc.telemetryAvailability.includes('-37'), 'ESP32 Wi-Fi RSSI must NEVER appear on FlySky card');
         assert.ok(rcHtml.includes('bg-[#F0FDF4]'), 'RC Input Detected should render healthy green status badge');
@@ -182,11 +188,12 @@ function getCardHtml(fullHtml, titleText) {
 
         // 5a. Disconnected telemetry bridge
         svc.deviceWsOpen = false;
-        ({ snap, html } = render());
+        ({ snap, html, summaryHtml } = render());
         rc = snap.hardwareComponents.find((c) => c.id === 'rc');
         assert.strictEqual(rc.status, 'Disconnected');
         rcHtml = getCardHtml(html, 'FlySky FS-i6S Transmitter');
-        assert.ok(rcHtml.includes('Transmitter link not connected.'));
+        assert.ok(rcHtml.includes('No connection detected.'));
+        assert.ok(summaryHtml.includes('>0<') && summaryHtml.includes('>11<'), 'Disconnected bridge must show 0 Connected and 11 Disconnected (1 Unknown camera)');
 
         // 5b. Connected bridge with missing RC fields (never reported)
         const envMissing = createDashboardSandbox();
@@ -215,6 +222,7 @@ function getCardHtml(fullHtml, titleText) {
         assert.deepStrictEqual(Array.from(snap.motorOutputsUs), [1000, 1000, 1000, 1000]);
         let escHtml = getCardHtml(html, 'ESC & Motors (M1–M4)');
         assert.ok(escHtml.includes('PWM Output Detected'));
+        assert.ok(escHtml.includes('Controls motor speed signals (RPM feedback not reported).'));
         assert.ok(escHtml.includes('Pixhawk motor output signals detected. RPM feedback is not supported or not received from the current ESC configuration.'));
         assert.ok(escHtml.includes('1000/1000/1000/1000 µs'));
         assert.ok(escHtml.includes('bg-[#EFF6FF]'), 'PWM Output Detected should use distinct info badge, not Connected green or Unavailable gray');
@@ -312,7 +320,7 @@ function getCardHtml(fullHtml, titleText) {
             env.svc.backendConnected = true;
             env.svc.applyBackendSnapshot(ingRes.snapshot, false);
             env.sandbox.window.MedicopterI18n.setLanguage('hi', { persist: false });
-            const { snap, html } = env.render();
+            const { snap, html, summaryHtml } = env.render();
 
             const rc = snap.hardwareComponents.find((c) => c.id === 'rc');
             const esc = snap.hardwareComponents.find((c) => c.id === 'esc');
@@ -322,10 +330,14 @@ function getCardHtml(fullHtml, titleText) {
             assert.strictEqual(esc.motorPwmStatus, 'Motor PWM Output Detected');
             assert.strictEqual(esc.escRpmStatus, 'ESC RPM Telemetry Unavailable');
 
+            assert.ok(html.includes('A. उड़ान और नेविगेशन') && html.includes('E. रिमोट कंट्रोल'), 'Hindi section headers A..E must render');
+            assert.ok(summaryHtml.includes('कुल घटक') && summaryHtml.includes('कनेक्टेड'), 'Hindi summary strip must translate');
+
             const rcHi = getCardHtml(html, 'FlySky FS-i6S ट्रांसमीटर');
             const escHi = getCardHtml(html, 'ESC और मोटर्स (M1–M4)');
             assert.ok(rcHi.includes('RC इनपुट सक्रिय'), 'Hindi UI must translate RC Input Detected');
-            assert.ok(rcHi.includes('सिग्नल स्ट्रेंथ अनुपलब्ध है'), 'Hindi UI must translate no-RSSI RC description');
+            assert.ok(rcHi.includes('पायलट रिमोट से नियंत्रण सिग्नल प्राप्त हो रहे हैं।'), 'Hindi UI must translate student-friendly RC description');
+            assert.ok(rcHi.includes('RSSI अनुपलब्ध'), 'Hindi UI must translate RSSI unavailable in details');
             assert.ok(escHi.includes('PWM आउटपुट सक्रिय'), 'Hindi UI must translate PWM Output Detected');
             assert.ok(escHi.includes('मोटर PWM') && escHi.includes('ESC RPM'), 'Hindi UI must translate ESC sub-availability');
         }

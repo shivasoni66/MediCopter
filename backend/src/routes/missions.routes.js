@@ -9,6 +9,7 @@ function createMissionsRoutes({ missionController, requireDb, requireOperatorAut
     router.use(requireDb);
     router.get('/', missionController.listMissions);
     router.post('/', missionController.createMission);
+    router.get('/:id/route', missionController.getMissionRoute);
     router.get('/:id', missionController.getMissionById);
     router.put('/:id', missionController.updateMission);
     router.delete('/:id', missionController.deleteMission);

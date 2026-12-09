@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -53,28 +52,27 @@ void main() {
 
   group('Demo Auth & Zero Backend / Socket.IO isolation', () {
     test(
-      'DemoAuthGateway refuses Firebase OTP calls and issues no ID token',
+      'DemoPatientAuthRepository stays strictly local and manages DemoAuthSessionManager',
       () async {
-        final demoAuth = DemoAuthGateway();
-        addTearDown(demoAuth.dispose);
+        final demoSession = DemoAuthSessionManager(initiallySignedIn: true);
+        final bundle = buildTestPatientBundle(
+          apiHandler: (_) async =>
+              const MockResponse(statusCode: 500, body: <String, dynamic>{}),
+          isDemoMode: true,
+        );
+        final demoAuth = DemoPatientAuthRepository(
+          demoSession: demoSession,
+          apiService: bundle.api,
+          sessionManager: bundle.sessionManager,
+          prefsService: bundle.prefs,
+        );
 
-        expect(demoAuth.isConfigured, isTrue);
-        expect(await demoAuth.getIdToken(), isNull);
-        expect(
-          () => demoAuth.verifyPhoneNumber(
-            phoneE164: '+919999999999',
-            onAutoVerified: () {},
-            onCodeSent: (_, _) {},
-            onVerificationFailed: (_) {},
-            onAutoRetrievalTimeout: (_) {},
-          ),
-          throwsUnsupportedError,
-        );
-        expect(
-          () =>
-              demoAuth.verifyOtpCode(verificationId: 'vid', smsCode: '123456'),
-          throwsUnsupportedError,
-        );
+        expect(await demoAuth.hasStoredSession(), isTrue);
+        final prof = await demoAuth.fetchCurrentProfile();
+        expect(prof.displayName, DemoDataFactory.demoPatient.displayName);
+
+        await demoAuth.logout();
+        expect(await demoAuth.hasStoredSession(), isFalse);
       },
     );
   });
@@ -89,8 +87,6 @@ void main() {
             body: <String, dynamic>{'ok': false},
           );
         });
-        final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid'))
-          ..httpClientAdapter = adapter;
 
         const demoConfig = AppConfig(
           apiBaseUrl: 'https://example.invalid',
@@ -101,14 +97,14 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             appConfigProvider.overrideWithValue(demoConfig),
-            firebaseConfiguredProvider.overrideWithValue(false),
+            tokenStorageProvider.overrideWithValue(DemoTokenStorage()),
             securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
             demoTrackingSimulatorProvider.overrideWithValue(sim),
             patientApiServiceProvider.overrideWith(
               (ref) => PatientApiService(
                 config: demoConfig,
-                authGateway: ref.watch(authGatewayProvider),
-                dio: dio,
+                sessionManager: ref.watch(sessionManagerProvider),
+                httpClientAdapter: adapter,
               ),
             ),
             mapTileProviderProvider.overrideWithValue(TestTileProvider()),
@@ -123,10 +119,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Lands directly on Home (Phone Login & OTP skipped), shows DEMO MODE & sample delivery
-        expect(find.text('Patient Sign In'), findsNothing);
-        expect(find.text('Hello, MEDICOPTER Demo Patient'), findsOneWidget);
-        expect(find.text('DEMO MODE'), findsOneWidget);
+        // 1. Lands directly on Home (Demo Mode), shows Demo Mode Active & sample delivery
+        expect(find.text('Sign in to your account'), findsNothing);
+        expect(find.text('Welcome, MEDICOPTER Demo Patient'), findsOneWidget);
+        expect(find.textContaining('Demo Mode Active'), findsOneWidget);
         expect(find.text('DEMO-2026-001'), findsOneWidget);
         expect(find.text('Medical Supply Delivery'), findsOneWidget);
         expect(
@@ -139,6 +135,8 @@ void main() {
         );
 
         // 2. Live Tracking -> LIVE state renders simulated drone & destination without real Socket.IO
+        await tester.ensureVisible(find.text('Track Delivery'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
         expect(find.byType(FlutterMap), findsOneWidget);
@@ -185,23 +183,20 @@ void main() {
         await tester.tap(find.text('Profile'));
         await tester.pumpAndSettle();
         expect(find.text('MEDICOPTER Demo Patient'), findsOneWidget);
-        expect(find.text('DEMO (+91 ••••••0000)'), findsOneWidget);
         await tester.scrollUntilVisible(
-          find.byType(DropdownButtonFormField<DemoScenario>),
+          find.text('Stale Location (DEMO)'),
           250,
         );
-        await tester.ensureVisible(
-          find.byType(DropdownButtonFormField<DemoScenario>),
-        );
+        await tester.ensureVisible(find.text('Stale Location (DEMO)'));
         await tester.pumpAndSettle();
-        expect(find.text('Demo Scenarios'), findsOneWidget);
+        expect(find.text('Development Demo Controls'), findsOneWidget);
 
-        // Verify STALE scenario via Profile dropdown
-        await tester.tap(find.byType(DropdownButtonFormField<DemoScenario>));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Stale Location (DEMO)').last);
+        // Verify STALE scenario via Profile ChoiceChip
+        await tester.tap(find.text('Stale Location (DEMO)'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Track Delivery'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
@@ -214,6 +209,8 @@ void main() {
         await container
             .read(demoScenarioProvider.notifier)
             .setScenario(DemoScenario.offline);
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Track Delivery'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
@@ -230,6 +227,8 @@ void main() {
             .read(demoScenarioProvider.notifier)
             .setScenario(DemoScenario.noGps);
         await tester.pumpAndSettle();
+        await tester.ensureVisible(find.text('Track Delivery'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
         expect(find.byType(FlutterMap), findsNothing);
@@ -243,7 +242,9 @@ void main() {
             .read(demoScenarioProvider.notifier)
             .setScenario(DemoScenario.empty);
         await tester.pumpAndSettle();
-        expect(find.text('No active medical delivery'), findsOneWidget);
+        await tester.drag(find.byType(ListView), const Offset(0, 350));
+        await tester.pumpAndSettle();
+        expect(find.text('No active drone delivery'), findsOneWidget);
 
         // Verify HISTORY ERROR scenario
         await container
@@ -252,25 +253,39 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('History'));
         await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.textContaining('Simulated history error'),
+          -400,
+        );
+        await tester.pumpAndSettle();
         expect(find.textContaining('Simulated history error'), findsOneWidget);
 
         // 7. Reset Demo returns cleanly to DEMO-2026-001
         await tester.tap(find.text('Profile'));
         await tester.pumpAndSettle();
-        await tester.scrollUntilVisible(find.text('Reset Demo'), 200);
-        await tester.tap(find.text('Reset Demo'));
+        await tester.scrollUntilVisible(find.text('Reset Demo Data'), 200);
+        await tester.ensureVisible(find.text('Reset Demo Data'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Reset Demo Data'));
         await tester.pumpAndSettle();
         expect(container.read(demoScenarioProvider), DemoScenario.live);
 
-        // 8. Exit Demo Mode leaves cleanly to Login without real API or Firebase calls
-        await tester.scrollUntilVisible(find.text('Exit Demo'), 200);
-        await tester.tap(find.text('Exit Demo'));
+        // 8. Sign Out leaves cleanly to Login without real API calls
+        await tester.scrollUntilVisible(find.text('Sign Out'), 200);
+        await tester.ensureVisible(find.text('Sign Out'));
         await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(FilledButton, 'Exit Demo'));
+        await tester.tap(find.text('Sign Out'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.widgetWithText(FilledButton, 'Sign Out'),
+          ),
+        );
         await tester.pumpAndSettle();
 
-        expect(find.text('Patient Sign In'), findsOneWidget);
-        expect(find.text('Resume Demo Mode'), findsOneWidget);
+        expect(find.text('Sign in to your account'), findsOneWidget);
+        expect(find.text('Enter Demo Mode'), findsOneWidget);
 
         // Zero real HTTP calls occurred throughout the entire Demo journey
         expect(adapter.recordedRequests, isEmpty);
@@ -319,7 +334,7 @@ void main() {
         final container = ProviderContainer(
           overrides: [
             appConfigProvider.overrideWithValue(demoConfig),
-            firebaseConfiguredProvider.overrideWithValue(false),
+            tokenStorageProvider.overrideWithValue(DemoTokenStorage()),
             securePrefsProvider.overrideWithValue(FakeSecurePrefsService()),
             demoTrackingSimulatorProvider.overrideWithValue(sim),
             mapTileProviderProvider.overrideWithValue(TestTileProvider()),
@@ -341,6 +356,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('MEDICOPTER'), findsOneWidget);
+        await tester.scrollUntilVisible(find.text('Track Delivery'), 120);
         await tester.ensureVisible(find.text('Track Delivery'));
         await tester.pumpAndSettle();
         expect(find.text('Track Delivery'), findsOneWidget);
@@ -375,7 +391,7 @@ void main() {
           isNull,
           reason: 'DeliveryHistoryScreen layout',
         );
-        expect(find.text('Delivery History'), findsOneWidget);
+        expect(find.text('History'), findsWidgets);
 
         await tester.tap(find.text('Updates'));
         await tester.pumpAndSettle();
@@ -384,7 +400,7 @@ void main() {
           isNull,
           reason: 'NotificationsScreen layout',
         );
-        expect(find.text('Delivery Updates'), findsOneWidget);
+        expect(find.text('Updates'), findsWidgets);
 
         await tester.tap(find.text('Profile'));
         await tester.pumpAndSettle();
@@ -393,7 +409,7 @@ void main() {
           isNull,
           reason: 'ProfileHelpScreen layout',
         );
-        expect(find.text('Patient Information'), findsOneWidget);
+        expect(find.text('Patient Account'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await sim.disconnect();

@@ -451,6 +451,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
         if (alertService) {
             await alertService.resolveConnectionAlerts(rec.deviceId);
         }
+        if (flightService && typeof flightService.observeStale === 'function') {
+            await flightService.observeStale(rec.deviceId, Date.now());
+        }
         const status = buildDeviceStatus(rec);
         emitter.emit('device:status', status);
         return status;
@@ -480,6 +483,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             });
         }
 
+        if (flightService && typeof flightService.observeStale === 'function') {
+            await flightService.observeStale(rec.deviceId, Date.now());
+        }
         const status = buildDeviceStatus(rec);
         emitter.emit('device:status', status);
         return status;
@@ -914,8 +920,22 @@ function createTelemetryService({ config, dbManager, alertService, flightService
             }
         }
 
+        const snapshot = buildSnapshot(rec, nowMs);
+
         if (flightService) {
-            await flightService.observeTelemetry(rec.deviceId, s);
+            await flightService.observeTelemetry(
+                rec.deviceId,
+                {
+                    ...snapshot,
+                    trail: s.trail,
+                    payloadStatus: s.payload ? s.payload.medicineStatus : 'UNKNOWN'
+                },
+                {
+                    nowMs,
+                    gpsUpdated: n.hasValidGpsFix,
+                    hasGpsPacketData: n.flags.hasGpsPacketData
+                }
+            );
         }
 
         s.prevHwArmed = s.armed;
@@ -924,7 +944,6 @@ function createTelemetryService({ config, dbManager, alertService, flightService
 
         await persistSampleIfDue(rec, n, nowMs);
 
-        const snapshot = buildSnapshot(rec, nowMs);
         emitter.emit('telemetry:update', snapshot);
         if (prevConnState !== rec.connectionState) {
             emitter.emit('device:status', buildDeviceStatus(rec, nowMs));
@@ -950,6 +969,9 @@ function createTelemetryService({ config, dbManager, alertService, flightService
                     });
                 }
                 const status = buildDeviceStatus(rec, nowMs);
+                if (flightService && typeof flightService.observeStale === 'function') {
+                    await flightService.observeStale(rec.deviceId, nowMs);
+                }
                 emitter.emit('telemetry:stale', {
                     deviceId: rec.deviceId,
                     staleAt: new Date(nowMs).toISOString(),

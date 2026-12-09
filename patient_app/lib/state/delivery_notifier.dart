@@ -93,6 +93,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
   StreamSubscription<SocketConnectionStatus>? _statusSub;
   StreamSubscription<TrackingSocketEvent>? _eventSub;
   Timer? _fallbackTimer;
+  Future<void>? _startFuture;
   bool _sessionStarted = false;
   int _sessionGeneration = 0;
   final Set<String> _recentlyTerminatedIds = <String>{};
@@ -103,13 +104,27 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
     return const DeliveryState();
   }
 
-  Future<void> startSession() async {
-    if (_sessionStarted) return;
+  Future<void> startSession() {
+    if (_startFuture != null) {
+      return _startFuture!;
+    }
+    if (_sessionStarted) {
+      return Future<void>.value();
+    }
+    final future = _runStartSession();
+    _startFuture = future;
+    return future;
+  }
+
+  Future<void> _runStartSession() async {
     _sessionStarted = true;
     _sessionGeneration += 1;
     final generation = _sessionGeneration;
 
     _statusSub = _repo.socketStatusStream.listen((status) async {
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
       final prevStatus = state.socketStatus;
       state = state.copyWith(socketStatus: status);
 
@@ -120,8 +135,10 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
           _repo.subscribeToDelivery(activeId);
         }
         if (state.hasLoadedCurrent && !state.isLoadingCurrent) {
-          // Refresh via REST immediately on reconnect before relying on live stream
           await refreshCurrentDelivery(silent: true);
+          if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+            return;
+          }
           if (!ref.read(isDemoModeProvider) &&
               ref.read(medicineRequestsProvider).hasLoaded) {
             await ref
@@ -132,14 +149,17 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
       } else if (status == SocketConnectionStatus.authError) {
         final ok = await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
-        if (ok && _sessionStarted) {
+            .authorizeExistingSession();
+        if (ok && ref.mounted && _sessionStarted && generation == _sessionGeneration) {
           await _repo.connectRealtime();
         }
       }
     });
 
     _eventSub = _repo.deliveryEventsStream.listen((evt) {
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
       if (evt.type == 'current' && evt.hasActiveDelivery == false) {
         state = state.copyWith(
           clearCurrentDelivery: true,
@@ -157,6 +177,14 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
       ref
           .read(notificationsProvider.notifier)
           .observeDeliveryUpdate(previous, delivery);
+      if (!ref.read(isDemoModeProvider) &&
+          (previous == null ||
+              previous.deliveryId != delivery.deliveryId ||
+              previous.status != delivery.status)) {
+        ref
+            .read(notificationsProvider.notifier)
+            .refreshNotifications(silent: true);
+      }
 
       if (delivery.isActive) {
         _recentlyTerminatedIds.remove(delivery.deliveryId);
@@ -174,7 +202,6 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
           lastSyncedAt: DateTime.now(),
         );
       } else {
-        // Delivery completed, cancelled, or reached an unknown terminal status: clear active slot and refresh history
         if (delivery.deliveryId.isNotEmpty) {
           _recentlyTerminatedIds.add(delivery.deliveryId);
         }
@@ -189,17 +216,25 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
     });
 
     _fallbackTimer = Timer.periodic(_fallbackPollInterval, (_) {
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) {
+        return;
+      }
       if (state.socketStatus != SocketConnectionStatus.connected) {
         refreshCurrentDelivery(silent: true);
       }
     });
 
-    await Future.wait<void>(<Future<void>>[
-      refreshCurrentDelivery(),
-      refreshHistory(),
-      _repo.connectRealtime(),
-    ]);
+    try {
+      await Future.wait<void>(<Future<void>>[
+        refreshCurrentDelivery(),
+        refreshHistory(),
+        _repo.connectRealtime(),
+      ]);
+    } finally {
+      if (generation == _sessionGeneration) {
+        _startFuture = null;
+      }
+    }
   }
 
   Future<void> refreshCurrentDelivery({bool silent = false}) async {
@@ -210,7 +245,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
 
     try {
       final delivery = await _repo.getCurrentDelivery();
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       if (delivery != null &&
           _recentlyTerminatedIds.contains(delivery.deliveryId)) {
         state = state.copyWith(
@@ -245,7 +280,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         lastSyncedAt: DateTime.now(),
       );
     } on AppException catch (e) {
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       if (e.requiresSignOut) {
         state = state.copyWith(
           hasLoadedCurrent: true,
@@ -254,7 +289,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         );
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       state = state.copyWith(
@@ -263,7 +298,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         currentError: e.message,
       );
     } catch (_) {
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       state = state.copyWith(
         hasLoadedCurrent: true,
         isLoadingCurrent: false,
@@ -281,7 +316,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
 
     try {
       final page = await _repo.getDeliveryHistory(page: 1, limit: 20);
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       state = state.copyWith(
         history: page.deliveries,
         historyTotal: page.total,
@@ -291,7 +326,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         clearHistoryError: true,
       );
     } on AppException catch (e) {
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       if (e.requiresSignOut) {
         state = state.copyWith(
           isLoadingHistory: false,
@@ -299,12 +334,12 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         );
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       state = state.copyWith(isLoadingHistory: false, historyError: e.message);
     } catch (_) {
-      if (!_sessionStarted || generation != _sessionGeneration) return;
+      if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
       state = state.copyWith(
         isLoadingHistory: false,
         historyError: 'Could not load past deliveries. Please retry.',
@@ -341,7 +376,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
         );
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       state = state.copyWith(
@@ -359,7 +394,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
   Future<void> handleAppResumed() async {
     if (!_sessionStarted) return;
     if (ref.read(authProvider).status == AuthStatus.backendOffline) {
-      await ref.read(authProvider.notifier).authorizeExistingFirebaseSession();
+      await ref.read(authProvider.notifier).authorizeExistingSession();
     }
     if (state.socketStatus != SocketConnectionStatus.connected) {
       await _repo.connectRealtime();
@@ -438,6 +473,9 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
   }
 
   void _teardownListeners() {
+    _sessionStarted = false;
+    _sessionGeneration += 1;
+    _startFuture = null;
     _fallbackTimer?.cancel();
     _fallbackTimer = null;
     _statusSub?.cancel();

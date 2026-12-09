@@ -10,6 +10,7 @@ import '../../navigation/app_router.dart';
 import '../../state/auth_notifier.dart';
 import '../../state/delivery_notifier.dart';
 import '../../state/providers.dart';
+import '../../widgets/delivery_progress_stepper.dart';
 import '../../widgets/state_views.dart';
 import '../../widgets/status_badge.dart';
 
@@ -58,7 +59,7 @@ class _DeliveryDetailsScreenState extends ConsumerState<DeliveryDetailsScreen> {
         });
         await ref
             .read(authProvider.notifier)
-            .authorizeExistingFirebaseSession();
+            .authorizeExistingSession();
         return;
       }
       setState(() {
@@ -236,6 +237,8 @@ class _DeliveryDetailsScreenState extends ConsumerState<DeliveryDetailsScreen> {
             ),
           ),
           const SizedBox(height: 20),
+          DeliveryProgressStepper(status: delivery.status),
+          const SizedBox(height: 16),
           const SectionHeader(title: 'Package & Destination'),
           const SizedBox(height: 10),
           Card(

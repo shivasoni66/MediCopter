@@ -128,10 +128,25 @@ class DeliveryTimelineEntry {
   }
 }
 
+class DeliveryRoutePoint {
+  const DeliveryRoutePoint({required this.lat, required this.lng});
+
+  final double lat;
+  final double lng;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DeliveryRoutePoint && other.lat == lat && other.lng == lng;
+
+  @override
+  int get hashCode => Object.hash(lat, lng);
+}
+
 class Delivery {
   const Delivery({
     required this.deliveryId,
     this.medicineRequestId,
+    this.droneLabel,
     required this.status,
     required this.title,
     required this.payloadSummary,
@@ -143,10 +158,12 @@ class Delivery {
     this.updatedAt,
     required this.tracking,
     required this.timeline,
+    this.routePoints = const <DeliveryRoutePoint>[],
   });
 
   final String deliveryId;
   final String? medicineRequestId;
+  final String? droneLabel;
   final String status;
   final String title;
   final String payloadSummary;
@@ -158,6 +175,7 @@ class Delivery {
   final DateTime? updatedAt;
   final DeliveryTracking tracking;
   final List<DeliveryTimelineEntry> timeline;
+  final List<DeliveryRoutePoint> routePoints;
 
   bool get isActive =>
       status == 'assigned' ||
@@ -185,9 +203,33 @@ class Delivery {
         ? rawMedReqId.trim()
         : null;
 
+    final rawDrone =
+        json['droneLabel'] ??
+        json['droneName'] ??
+        json['droneId'] ??
+        json['deviceId'];
+    final droneLabel = rawDrone is String && rawDrone.trim().isNotEmpty
+        ? rawDrone.trim()
+        : null;
+
+    final rawRoute = json['routePoints'] ?? json['route'];
+    final routePoints = <DeliveryRoutePoint>[];
+    if (rawRoute is List) {
+      for (final item in rawRoute) {
+        if (item is Map) {
+          final lat = _toDouble(item['lat']);
+          final lng = _toDouble(item['lng']);
+          if (isValidGpsCoordinate(lat, lng)) {
+            routePoints.add(DeliveryRoutePoint(lat: lat!, lng: lng!));
+          }
+        }
+      }
+    }
+
     return Delivery(
       deliveryId: (json['deliveryId'] ?? '').toString().trim(),
       medicineRequestId: medicineRequestId,
+      droneLabel: droneLabel,
       status: (json['status'] ?? 'assigned').toString().trim(),
       title: (json['title'] ?? 'Medical Delivery').toString().trim(),
       payloadSummary: (json['payloadSummary'] ?? '').toString().trim(),
@@ -207,6 +249,7 @@ class Delivery {
             : null,
       ),
       timeline: timeline,
+      routePoints: routePoints,
     );
   }
 }

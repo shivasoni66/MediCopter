@@ -62,13 +62,23 @@ class _MyRequestsScreenState extends ConsumerState<MyRequestsScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text('My Medicine Requests'),
+        title: const Text(
+          'My Medicine Requests',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: <Widget>[
           if (isDemoMode)
             const Padding(
               padding: EdgeInsets.only(right: 4),
               child: DemoModeBadge(label: 'DEMO DATA'),
             ),
+          IconButton(
+            key: const Key('my-requests-history-button'),
+            tooltip: 'Past requests & history',
+            onPressed: () => context.push(AppRoutes.history),
+            icon: const Icon(Icons.history_outlined),
+          ),
           IconButton(
             tooltip: 'New medicine request',
             icon: const Icon(Icons.add_circle_outline),
@@ -128,6 +138,17 @@ class _MyRequestsScreenState extends ConsumerState<MyRequestsScreen> {
           ),
           const SizedBox(height: 14),
         ],
+        Card(
+          child: ListTile(
+            key: const Key('open-past-history-tile'),
+            leading: const Icon(Icons.history_outlined, color: AppColors.medicalRed),
+            title: const Text('Past Requests & Delivery History'),
+            subtitle: const Text('View completed deliveries and archived requests'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.push(AppRoutes.history),
+          ),
+        ),
+        const SizedBox(height: 14),
         if (state.isLoading && state.requests.isEmpty)
           const AppLoadingView(message: 'Loading your medicine requests...')
         else if (state.requests.isEmpty)

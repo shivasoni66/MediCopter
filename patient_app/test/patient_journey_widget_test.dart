@@ -441,7 +441,7 @@ void main() {
       expect(find.byType(FlutterMap), findsOneWidget);
       expect(find.byType(DroneMapMarker), findsOneWidget);
       expect(find.byType(DestinationMapMarker), findsOneWidget);
-      expect(find.text('LIVE'), findsOneWidget);
+      expect(find.text('Live Connected'), findsOneWidget);
       expect(find.textContaining('ETA'), findsNothing);
       expect(find.textContaining('Altitude'), findsNothing);
 
@@ -453,9 +453,7 @@ void main() {
       await tester.scrollUntilVisible(find.text('Delivery Timeline'), 200);
       expect(find.text('Delivery Timeline'), findsOneWidget);
 
-      // Navigate back to Home, then Profile & Sign Out
-      await tester.pageBack();
-      await tester.pumpAndSettle();
+      // Navigate back to Track tab, then Profile & Sign Out
       await tester.pageBack();
       await tester.pumpAndSettle();
 
@@ -629,9 +627,8 @@ void main() {
       await tester.tap(find.text('Track Delivery'));
       await tester.pumpAndSettle();
 
-      expect(find.text('STALE'), findsOneWidget);
-      expect(find.text('LIVE'), findsNothing);
-      expect(find.textContaining('Location may be outdated'), findsOneWidget);
+      expect(find.text('Location not updated recently'), findsOneWidget);
+      expect(find.text('Live Connected'), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
@@ -714,7 +711,10 @@ void main() {
 
       expect(find.byType(FlutterMap), findsNothing);
       expect(find.byType(DroneMapMarker), findsNothing);
-      expect(find.text('GPS location not available yet'), findsOneWidget);
+      expect(
+        find.text('Drone location is currently unavailable'),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();
@@ -842,16 +842,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Track Delivery'));
       await tester.pumpAndSettle();
-      expect(find.text('OFFLINE'), findsOneWidget);
       expect(
-        find.textContaining('Drone connection unavailable'),
+        find.textContaining('Drone location is currently unavailable'),
         findsOneWidget,
       );
-      await tester.pageBack();
-      await tester.pumpAndSettle();
 
-      // Open History tab & load page 2
-      await tester.tap(find.text('History'));
+      // Open History via My Requests & load page 2
+      await tester.tap(find.text('My Requests'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('my-requests-history-button')));
       await tester.pumpAndSettle();
       expect(find.text('Past Consignment Page 1'), findsOneWidget);
 
@@ -864,8 +863,12 @@ void main() {
       );
       expect(find.text('Past Consignment Page 2'), findsOneWidget);
 
-      // Open Updates tab & Mark all read via backend API
-      await tester.tap(find.text('Updates'));
+      // Open Updates via Home bell & Mark all read via backend API
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Home'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('home-notifications-button')));
       await tester.pumpAndSettle();
       expect(find.text('Delivery in transit'), findsOneWidget);
       await tester.tap(find.text('Mark all read'));

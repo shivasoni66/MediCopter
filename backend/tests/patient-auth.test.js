@@ -229,6 +229,14 @@ async function connectPatientSocket(url, token, events = ['notification:new', 'd
         assert.strictEqual(failResetStatus.status, 200);
         assert.strictEqual((await failResetStatus.json()).enabled, false);
 
+        const failRegRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/register`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'Test User', email: 'aarav@example.com', password: 'Password123' })
+        });
+        assert.strictEqual(failRegRes.status, 503);
+        assert.strictEqual((await failRegRes.json()).code, 'PATIENT_AUTH_UNCONFIGURED');
+
         const failForgotRes = await fetch(`http://127.0.0.1:${unconfHttpPort}/api/patient/auth/forgot-password`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

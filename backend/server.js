@@ -381,8 +381,14 @@ function createBackendApp(configOverrides = {}, deps = {}) {
             port: boundPort,
             nodeEnv: config.nodeEnv,
             allowedOrigins: config.allowedOrigins,
-            dbStatus: dbManager.getStatus().status
+            dbStatus: dbManager.getStatus().status,
+            patientAuthConfigured: patientAuthService.isConfigured()
         });
+        if (!patientAuthService.isConfigured()) {
+            log.warn(
+                'Patient auth routes disabled (503 PATIENT_AUTH_UNCONFIGURED): set PATIENT_JWT_SECRET (>= 16 chars) in server environment.'
+            );
+        }
         return { port: boundPort, address: addr };
     }
 

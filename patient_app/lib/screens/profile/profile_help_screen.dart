@@ -20,7 +20,7 @@ class ProfileHelpScreen extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Sign Out'),
         content: const Text(
-          'Sign out of MEDICOPTER on this device? You can sign back in any time with your registered mobile number.',
+          'Sign out of MEDICOPTER on this device? You can sign back in any time with your email and password.',
         ),
         actions: <Widget>[
           TextButton(
@@ -45,7 +45,7 @@ class ProfileHelpScreen extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Sign Out All Devices'),
         content: const Text(
-          'Revoke every active MEDICOPTER login session for your phone number across all devices?',
+          'Revoke every active MEDICOPTER login session across all your devices?',
         ),
         actions: <Widget>[
           TextButton(
@@ -156,7 +156,29 @@ class ProfileHelpScreen extends ConsumerWidget {
                     'Review submission status and linked drone deliveries',
                   ),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => context.push(AppRoutes.myRequests),
+                  onTap: () => context.go(AppRoutes.myRequests),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  key: const Key('profile-history-tile'),
+                  leading: const Icon(Icons.history_outlined),
+                  title: const Text('Delivery & Request History'),
+                  subtitle: const Text(
+                    'Browse completed deliveries and past requests',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push(AppRoutes.history),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  key: const Key('profile-notifications-tile'),
+                  leading: const Icon(Icons.notifications_outlined),
+                  title: const Text('Updates & Notifications'),
+                  subtitle: const Text(
+                    'View status alerts and mark updates as read',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push(AppRoutes.notifications),
                 ),
               ],
             ),

@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../config/app_config.dart';
 import '../core/errors/app_exception.dart';
@@ -359,20 +360,65 @@ class PatientApiService {
   Future<MedicineRequest> submitMedicineRequest(
     CreateMedicineRequestInput input,
   ) async {
+    final payload = input.toJson();
+    final apiHost = Uri.tryParse(_dio.options.baseUrl)?.host ?? 'unknown';
+    if (kDebugMode) {
+      debugPrint(
+        '[MedicopterApi] POST /api/patient/medicine-requests '
+        '(host=$apiHost payloadKeys=${payload.keys.join(",")} '
+        'form=${payload["medicineForm"]} unit=${payload["quantityUnit"]})',
+      );
+    }
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/api/patient/medicine-requests',
-        data: input.toJson(),
+        data: payload,
       );
+      final authHeader = response.requestOptions.headers['Authorization'];
+      final hasJwt = authHeader is String && authHeader.startsWith('Bearer ');
       final data = _requireMap(response.data);
+      if (data['ok'] != true) {
+        if (kDebugMode) {
+          debugPrint(
+            '[MedicopterApi] POST /api/patient/medicine-requests '
+            'unexpected ok=${data["ok"]} status=${response.statusCode} hasJwt=$hasJwt',
+          );
+        }
+        throw AppException(
+          code: (data['code'] as String?)?.trim().isNotEmpty == true
+              ? (data['code'] as String).trim()
+              : 'INVALID_RESPONSE',
+          statusCode: response.statusCode,
+          message:
+              (data['error'] as String?)?.trim().isNotEmpty == true
+              ? (data['error'] as String).trim()
+              : 'MEDICOPTER could not confirm saving your medicine request.',
+        );
+      }
       final rawReq = data['request'];
       if (rawReq is! Map<String, dynamic>) {
-        throw const AppException(
+        throw AppException(
           code: 'INVALID_RESPONSE',
+          statusCode: response.statusCode,
           message: 'Unexpected medicine request response from MEDICOPTER.',
         );
       }
-      return MedicineRequest.fromJson(rawReq);
+      final created = MedicineRequest.fromJson(rawReq);
+      if (created.requestId.trim().isEmpty) {
+        throw AppException(
+          code: 'INVALID_RESPONSE',
+          statusCode: response.statusCode,
+          message: 'Server did not return a valid medicine request ID.',
+        );
+      }
+      if (kDebugMode) {
+        debugPrint(
+          '[MedicopterApi] POST /api/patient/medicine-requests '
+          'status=${response.statusCode} hasJwt=$hasJwt ok=true '
+          'requestId=${created.requestId} requestStatus=${created.status}',
+        );
+      }
+      return created;
     } on DioException catch (e) {
       throw AppException.fromDioException(e);
     }
@@ -468,7 +514,9 @@ class PatientApiService {
     if (data is Map<String, dynamic>) return data;
     throw const AppException(
       code: 'INVALID_RESPONSE',
-      message: 'Unexpected response format from MEDICOPTER server.',
+      statusCode: 502,
+      isTransientNetwork: true,
+      message: 'An unexpected server error occurred. Please try again later.',
     );
   }
 }

@@ -18,7 +18,6 @@ import '../screens/requests/request_medicine_screen.dart';
 import '../screens/splash/splash_screen.dart';
 import '../screens/tracking/live_tracking_screen.dart';
 import '../state/auth_notifier.dart';
-import '../state/notifications_notifier.dart';
 
 class AppRoutes {
   const AppRoutes._();
@@ -107,16 +106,19 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(
             routes: <RouteBase>[
               GoRoute(
-                path: AppRoutes.history,
-                builder: (context, state) => const DeliveryHistoryScreen(),
+                path: AppRoutes.tracking,
+                builder: (context, state) => LiveTrackingScreen(
+                  initialDeliveryId: state.uri.queryParameters['deliveryId'],
+                  initialRequestId: state.uri.queryParameters['requestId'],
+                ),
               ),
             ],
           ),
           StatefulShellBranch(
             routes: <RouteBase>[
               GoRoute(
-                path: AppRoutes.notifications,
-                builder: (context, state) => const NotificationsScreen(),
+                path: AppRoutes.myRequests,
+                builder: (context, state) => const MyRequestsScreen(),
               ),
             ],
           ),
@@ -131,8 +133,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(
-        path: AppRoutes.tracking,
-        builder: (context, state) => const LiveTrackingScreen(),
+        path: AppRoutes.history,
+        builder: (context, state) => const DeliveryHistoryScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.notifications,
+        builder: (context, state) => const NotificationsScreen(),
       ),
       GoRoute(
         path: '/deliveries/:deliveryId',
@@ -153,10 +159,6 @@ final routerProvider = Provider<GoRouter>((ref) {
             request: extra is MedicineRequest ? extra : null,
           );
         },
-      ),
-      GoRoute(
-        path: AppRoutes.myRequests,
-        builder: (context, state) => const MyRequestsScreen(),
       ),
       GoRoute(
         path: '/medicine-requests/:requestId',
@@ -180,7 +182,6 @@ class _PatientShellScaffold extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final unreadCount = ref.watch(unreadNotificationsCountProvider);
     final currentIndex = navigationShell.currentIndex;
 
     void selectBranch(int index) {
@@ -217,9 +218,9 @@ class _PatientShellScaffold extends ConsumerWidget {
                   ),
                   Expanded(
                     child: _NavTabButton(
-                      icon: Icons.history_outlined,
-                      selectedIcon: Icons.history,
-                      label: 'History',
+                      icon: Icons.location_on_outlined,
+                      selectedIcon: Icons.location_on,
+                      label: 'Track',
                       selected: currentIndex == 1,
                       onTap: () => selectBranch(1),
                     ),
@@ -231,11 +232,10 @@ class _PatientShellScaffold extends ConsumerWidget {
                   ),
                   Expanded(
                     child: _NavTabButton(
-                      icon: Icons.notifications_outlined,
-                      selectedIcon: Icons.notifications,
-                      label: 'Updates',
+                      icon: Icons.list_alt_outlined,
+                      selectedIcon: Icons.list_alt,
+                      label: 'My Requests',
                       selected: currentIndex == 2,
-                      badgeCount: unreadCount,
                       onTap: () => selectBranch(2),
                     ),
                   ),
@@ -265,7 +265,6 @@ class _NavTabButton extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
-    this.badgeCount = 0,
   });
 
   final IconData icon;
@@ -273,7 +272,6 @@ class _NavTabButton extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  final int badgeCount;
 
   @override
   Widget build(BuildContext context) {
@@ -311,13 +309,7 @@ class _NavTabButton extends StatelessWidget {
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(14),
                   ),
-                  child: badgeCount > 0
-                      ? Badge(
-                          isLabelVisible: true,
-                          label: Text('$badgeCount'),
-                          child: iconWidget,
-                        )
-                      : iconWidget,
+                  child: iconWidget,
                 ),
                 const SizedBox(height: 2),
                 FittedBox(

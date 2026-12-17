@@ -49,6 +49,7 @@
             searchQuery: '',
             dateFrom: '',
             dateTo: '',
+            sortOrder: 'newest',
             loading: false,
             error: null,
             authError: false,
@@ -60,6 +61,8 @@
             actionFeedback: null,
             seenVersion: 0
         };
+        let medReqLoadSeq = 0;
+        let medReqReloadQueued = false;
         let medReqSearchTimer = null;
         let editingMissionId = null;
 
@@ -288,10 +291,16 @@
         }
 
         async function loadMedicineRequests() {
-            if (medReqState.loading) return;
+            if (medReqState.loading) {
+                medReqReloadQueued = true;
+                return;
+            }
             medReqState.loading = true;
+            medReqReloadQueued = false;
             medReqState.error = null;
             medReqState.authError = false;
+            const loadSeq = ++medReqLoadSeq;
+            const versionAtStart = latestSnap ? (latestSnap.medicineRequestVersion || 0) : 0;
             if (currentRoute === 'missions' && activeMissionSection === 'medicine-requests') {
                 Pages.renderMedicineRequestsPage(latestSnap, medReqState);
             }
@@ -301,12 +310,14 @@
                 search: medReqState.searchQuery,
                 dateFrom: medReqState.dateFrom,
                 dateTo: medReqState.dateTo,
+                sort: medReqState.sortOrder,
                 page: medReqState.page,
                 limit: medReqState.limit
             });
 
             medReqState.loading = false;
-            medReqState.seenVersion = latestSnap ? (latestSnap.medicineRequestVersion || 0) : medReqState.seenVersion;
+            if (loadSeq !== medReqLoadSeq) return;
+            medReqState.seenVersion = versionAtStart;
 
             if (!res.ok) {
                 if (res.status === 401 || res.status === 403) {
@@ -331,8 +342,18 @@
                     if (updatedMatch) medReqState.selectedDetail = updatedMatch;
                 }
             }
+            const shouldReloadAfter = medReqReloadQueued || (
+                currentRoute === 'missions' &&
+                activeMissionSection === 'medicine-requests' &&
+                latestSnap &&
+                (latestSnap.medicineRequestVersion || 0) !== medReqState.seenVersion
+            );
+            medReqReloadQueued = false;
             if (currentRoute === 'missions' && activeMissionSection === 'medicine-requests') {
                 Pages.renderMedicineRequestsPage(latestSnap, medReqState);
+                if (shouldReloadAfter) {
+                    loadMedicineRequests();
+                }
             }
         }
 
@@ -1356,7 +1377,8 @@
                 Pages.renderTelemetryPage(snap);
             } else if (currentRoute === 'missions') {
                 if (activeMissionSection === 'medicine-requests') {
-                    if ((snap.medicineRequestVersion || 0) !== medReqState.seenVersion && !medReqState.loading) {
+                    const authCleared = medReqState.authError && (!snap.operatorAuthRequired || snap.operatorAuthenticated);
+                    if ((authCleared || (snap.medicineRequestVersion || 0) !== medReqState.seenVersion) && !medReqState.loading) {
                         medReqState.seenVersion = snap.medicineRequestVersion || 0;
                         loadMedicineRequests();
                     }
@@ -1921,17 +1943,27 @@
                 });
             }
             const medReqClearFiltersBtn = document.getElementById('btn-medreq-clear-filters');
+            const medReqSortSelect = document.getElementById('medreq-filter-sort');
+            if (medReqSortSelect) {
+                medReqSortSelect.addEventListener('change', () => {
+                    medReqState.sortOrder = medReqSortSelect.value || 'newest';
+                    medReqState.page = 1;
+                    loadMedicineRequests();
+                });
+            }
             if (medReqClearFiltersBtn) {
                 medReqClearFiltersBtn.addEventListener('click', () => {
                     medReqState.statusFilter = 'all';
                     medReqState.searchQuery = '';
                     medReqState.dateFrom = '';
                     medReqState.dateTo = '';
+                    medReqState.sortOrder = 'newest';
                     medReqState.page = 1;
                     if (medReqStatusFilter) medReqStatusFilter.value = 'all';
                     if (medReqSearchInput) medReqSearchInput.value = '';
                     if (medReqDateFrom) medReqDateFrom.value = '';
                     if (medReqDateTo) medReqDateTo.value = '';
+                    if (medReqSortSelect) medReqSortSelect.value = 'newest';
                     loadMedicineRequests();
                 });
             }
@@ -1957,6 +1989,12 @@
             const medReqTableBody = document.getElementById('medreq-table-body');
             if (medReqTableBody) {
                 medReqTableBody.addEventListener('click', (e) => {
+                    const gotoBtn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-goto]') : null;
+                    const gotoTarget = gotoBtn && gotoBtn.getAttribute ? gotoBtn.getAttribute('data-goto') : null;
+                    if (gotoTarget) {
+                        navigateTo(gotoTarget);
+                        return;
+                    }
                     const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-medreq-view]') : e.target;
                     const reqId = btn && btn.getAttribute ? btn.getAttribute('data-medreq-view') : null;
                     if (reqId) openMedicineRequestDetail(reqId);

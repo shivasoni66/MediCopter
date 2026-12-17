@@ -14,11 +14,13 @@ import 'providers.dart';
 class DeliveryState {
   const DeliveryState({
     this.currentDelivery,
+    this.lastTerminatedDelivery,
     this.hasLoadedCurrent = false,
     this.isLoadingCurrent = false,
     this.currentError,
     this.socketStatus = SocketConnectionStatus.disconnected,
     this.lastSyncedAt,
+    this.recordedTrailsByDelivery = const <String, List<DeliveryRoutePoint>>{},
     this.history = const <Delivery>[],
     this.historyTotal = 0,
     this.historyPage = 1,
@@ -29,11 +31,13 @@ class DeliveryState {
   });
 
   final Delivery? currentDelivery;
+  final Delivery? lastTerminatedDelivery;
   final bool hasLoadedCurrent;
   final bool isLoadingCurrent;
   final String? currentError;
   final SocketConnectionStatus socketStatus;
   final DateTime? lastSyncedAt;
+  final Map<String, List<DeliveryRoutePoint>> recordedTrailsByDelivery;
 
   final List<Delivery> history;
   final int historyTotal;
@@ -43,15 +47,26 @@ class DeliveryState {
   final bool isLoadingMoreHistory;
   final String? historyError;
 
+  List<DeliveryRoutePoint> trailForDelivery(Delivery delivery) {
+    if (delivery.routePoints.length >= 2) {
+      return delivery.routePoints;
+    }
+    return recordedTrailsByDelivery[delivery.deliveryId] ??
+        const <DeliveryRoutePoint>[];
+  }
+
   DeliveryState copyWith({
     Delivery? currentDelivery,
     bool clearCurrentDelivery = false,
+    Delivery? lastTerminatedDelivery,
+    bool clearLastTerminatedDelivery = false,
     bool? hasLoadedCurrent,
     bool? isLoadingCurrent,
     String? currentError,
     bool clearCurrentError = false,
     SocketConnectionStatus? socketStatus,
     DateTime? lastSyncedAt,
+    Map<String, List<DeliveryRoutePoint>>? recordedTrailsByDelivery,
     List<Delivery>? history,
     int? historyTotal,
     int? historyPage,
@@ -65,6 +80,9 @@ class DeliveryState {
       currentDelivery: clearCurrentDelivery
           ? null
           : (currentDelivery ?? this.currentDelivery),
+      lastTerminatedDelivery: clearLastTerminatedDelivery
+          ? null
+          : (lastTerminatedDelivery ?? this.lastTerminatedDelivery),
       hasLoadedCurrent: hasLoadedCurrent ?? this.hasLoadedCurrent,
       isLoadingCurrent: isLoadingCurrent ?? this.isLoadingCurrent,
       currentError: clearCurrentError
@@ -72,6 +90,8 @@ class DeliveryState {
           : (currentError ?? this.currentError),
       socketStatus: socketStatus ?? this.socketStatus,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      recordedTrailsByDelivery:
+          recordedTrailsByDelivery ?? this.recordedTrailsByDelivery,
       history: history ?? this.history,
       historyTotal: historyTotal ?? this.historyTotal,
       historyPage: historyPage ?? this.historyPage,
@@ -163,6 +183,7 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
       if (evt.type == 'current' && evt.hasActiveDelivery == false) {
         state = state.copyWith(
           clearCurrentDelivery: true,
+          clearLastTerminatedDelivery: true,
           hasLoadedCurrent: true,
           clearCurrentError: true,
           lastSyncedAt: DateTime.now(),
@@ -188,28 +209,34 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
 
       if (delivery.isActive) {
         _recentlyTerminatedIds.remove(delivery.deliveryId);
-        final merged = _reconcileActiveDelivery(
-          state.currentDelivery,
-          delivery,
-        );
+        final merged = !ref.read(isDemoModeProvider)
+            ? _reconcileActiveDelivery(state.currentDelivery, delivery)
+            : delivery;
         if (previous?.deliveryId != merged.deliveryId) {
           _repo.subscribeToDelivery(merged.deliveryId);
         }
         state = state.copyWith(
           currentDelivery: merged,
+          clearLastTerminatedDelivery: true,
           hasLoadedCurrent: true,
           clearCurrentError: true,
           lastSyncedAt: DateTime.now(),
+          recordedTrailsByDelivery: _appendTrailPoint(merged),
         );
       } else {
         if (delivery.deliveryId.isNotEmpty) {
           _recentlyTerminatedIds.add(delivery.deliveryId);
         }
+        final remainingTrails = Map<String, List<DeliveryRoutePoint>>.of(
+          state.recordedTrailsByDelivery,
+        )..remove(delivery.deliveryId);
         state = state.copyWith(
           clearCurrentDelivery: true,
+          lastTerminatedDelivery: delivery,
           hasLoadedCurrent: true,
           clearCurrentError: true,
           lastSyncedAt: DateTime.now(),
+          recordedTrailsByDelivery: remainingTrails,
         );
         refreshHistory(silent: true);
       }
@@ -274,10 +301,14 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
       state = state.copyWith(
         currentDelivery: nextDelivery,
         clearCurrentDelivery: nextDelivery == null,
+        clearLastTerminatedDelivery: nextDelivery != null,
         hasLoadedCurrent: true,
         isLoadingCurrent: false,
         clearCurrentError: true,
         lastSyncedAt: DateTime.now(),
+        recordedTrailsByDelivery: nextDelivery != null
+            ? _appendTrailPoint(nextDelivery)
+            : null,
       );
     } on AppException catch (e) {
       if (!ref.mounted || !_sessionStarted || generation != _sessionGeneration) return;
@@ -417,6 +448,67 @@ class DeliveryNotifier extends Notifier<DeliveryState> {
       _repo.requestRealtimeCurrent();
     }
     await refreshCurrentDelivery(silent: true);
+  }
+
+  void dismissLastTerminatedDelivery() {
+    if (state.lastTerminatedDelivery != null) {
+      state = state.copyWith(clearLastTerminatedDelivery: true);
+    }
+  }
+
+  void clearRecordedTrails() {
+    if (state.recordedTrailsByDelivery.isNotEmpty) {
+      state = state.copyWith(
+        recordedTrailsByDelivery: const <String, List<DeliveryRoutePoint>>{},
+      );
+    }
+  }
+
+  Future<Delivery?> fetchOwnedDeliveryById(String deliveryId) async {
+    final cleanId = deliveryId.trim();
+    if (cleanId.isEmpty) return null;
+    final current = state.currentDelivery;
+    if (current != null && current.deliveryId == cleanId) {
+      return current;
+    }
+    final delivery = await _repo.getDeliveryById(cleanId);
+    if (delivery.isActive && state.socketStatus == SocketConnectionStatus.connected) {
+      _repo.subscribeToDelivery(cleanId);
+    }
+    if (delivery.isActive && delivery.tracking.hasValidCoordinates) {
+      state = state.copyWith(
+        recordedTrailsByDelivery: _appendTrailPoint(delivery),
+      );
+    }
+    return delivery;
+  }
+
+  Map<String, List<DeliveryRoutePoint>> _appendTrailPoint(Delivery delivery) {
+    if (!delivery.isActive || !delivery.tracking.hasValidCoordinates) {
+      return state.recordedTrailsByDelivery;
+    }
+    final nextPoint = DeliveryRoutePoint(
+      lat: delivery.tracking.lat!,
+      lng: delivery.tracking.lng!,
+    );
+    final existing =
+        state.recordedTrailsByDelivery[delivery.deliveryId] ??
+        const <DeliveryRoutePoint>[];
+    if (existing.isNotEmpty) {
+      final last = existing.last;
+      if ((last.lat - nextPoint.lat).abs() < 1e-6 &&
+          (last.lng - nextPoint.lng).abs() < 1e-6) {
+        return state.recordedTrailsByDelivery;
+      }
+    }
+    final updated = <DeliveryRoutePoint>[...existing, nextPoint];
+    if (updated.length > 400) {
+      updated.removeRange(0, updated.length - 400);
+    }
+    return <String, List<DeliveryRoutePoint>>{
+      ...state.recordedTrailsByDelivery,
+      delivery.deliveryId: updated,
+    };
   }
 
   Delivery _reconcileActiveDelivery(Delivery? existing, Delivery incoming) {

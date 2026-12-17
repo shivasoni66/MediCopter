@@ -12,6 +12,7 @@ import 'package:medicopter_patient/models/patient_notification.dart';
 import 'package:medicopter_patient/screens/tracking/live_tracking_screen.dart';
 import 'package:medicopter_patient/services/patient_api_service.dart';
 import 'package:medicopter_patient/services/tracking_socket_service.dart';
+import 'package:medicopter_patient/state/medicine_requests_notifier.dart';
 import 'package:medicopter_patient/state/notifications_notifier.dart';
 import 'package:medicopter_patient/state/providers.dart';
 
@@ -131,9 +132,9 @@ void main() {
 
       // Verify all 5 bottom navigation items + center PLUS >= 48dp touch target
       expect(find.text('Home'), findsOneWidget);
-      expect(find.text('History'), findsOneWidget);
+      expect(find.text('Track'), findsOneWidget);
       expect(find.text('Request'), findsOneWidget);
-      expect(find.text('Updates'), findsOneWidget);
+      expect(find.text('My Requests'), findsOneWidget);
       expect(find.text('Profile'), findsOneWidget);
 
       final plusFinder = find.byKey(
@@ -150,10 +151,10 @@ void main() {
           tester.view.physicalSize.width / tester.view.devicePixelRatio;
       expect(plusRect.center.dx, closeTo(screenWidth / 2, 16));
 
-      // Select History tab, then tap center PLUS -> returns to History when backed out
-      await tester.tap(find.text('History'));
+      // Select Track tab, then tap center PLUS -> returns to Track when backed out
+      await tester.tap(find.text('Track'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'History'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Track Delivery'), findsOneWidget);
 
       await tester.tap(plusFinder);
       await tester.pumpAndSettle();
@@ -162,7 +163,7 @@ void main() {
 
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'History'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Track Delivery'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       socketClient.dispose();
@@ -454,12 +455,12 @@ void main() {
       expect(find.text('Opposite Community Clinic'), findsOneWidget);
       expect(find.text('462039'), findsOneWidget);
 
-      // Navigate back to Home shell and tap notification in Updates -> Request Details (not Delivery Details 404)
+      // Navigate back to My Requests -> Home -> Notifications bell -> Request Details (not Delivery Details 404)
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.pageBack();
+      await tester.tap(find.text('Home'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Updates'));
+      await tester.tap(find.byKey(const Key('home-notifications-button')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Medicine Request Submitted'));
       await tester.pumpAndSettle();
@@ -1038,6 +1039,79 @@ void main() {
         expect(find.text('Track on Live Map'), findsOneWidget);
 
         await tester.pumpWidget(const SizedBox.shrink());
+        socketClient.dispose();
+        container.dispose();
+      },
+    );
+
+    test(
+      'submitRequest refuses false ok=false or empty requestId responses without fake success',
+      () async {
+        final socketClient = FakeTrackingSocketClient();
+        var mode = 'ok_false';
+        final container = _buildPhase6Container(
+          socketClient: socketClient,
+          apiHandler: (opts) async {
+            if (opts.path == '/api/patient/medicine-requests' &&
+                opts.method.toUpperCase() == 'POST') {
+              if (mode == 'ok_false') {
+                return const MockResponse(
+                  statusCode: 200,
+                  body: <String, dynamic>{
+                    'ok': false,
+                    'code': 'PERSISTENCE_FAILED',
+                    'error': 'Simulated backend persistence failure.',
+                  },
+                );
+              }
+              return MockResponse(
+                statusCode: 201,
+                body: <String, dynamic>{
+                  'ok': true,
+                  'request': <String, dynamic>{
+                    ..._sampleMedicineRequestJson(requestId: ''),
+                  },
+                },
+              );
+            }
+            return MockResponse(statusCode: 200, body: _signedInMeResponse());
+          },
+        );
+
+        final notifier = container.read(medicineRequestsProvider.notifier);
+        const input = CreateMedicineRequestInput(
+          medicineName: 'Paracetamol',
+          medicineForm: MedicineForm.tablet,
+          quantity: 1,
+          quantityUnit: QuantityUnit.strips,
+          deliveryAddress: '12 Lake View Road',
+          locality: 'Arera Colony',
+          pinCode: '462016',
+        );
+
+        final res1 = await notifier.submitRequest(input);
+        expect(res1, isNull);
+        expect(
+          container.read(medicineRequestsProvider).submitError,
+          'Simulated backend persistence failure.',
+        );
+        expect(
+          container.read(medicineRequestsProvider).lastSubmittedRequest,
+          isNull,
+        );
+
+        mode = 'empty_id';
+        final res2 = await notifier.submitRequest(input);
+        expect(res2, isNull);
+        expect(
+          container.read(medicineRequestsProvider).submitError,
+          'Server did not return a valid medicine request ID.',
+        );
+        expect(
+          container.read(medicineRequestsProvider).lastSubmittedRequest,
+          isNull,
+        );
+
         socketClient.dispose();
         container.dispose();
       },

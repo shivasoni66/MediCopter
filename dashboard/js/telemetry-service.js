@@ -640,6 +640,8 @@
             this.databaseStatus = { configured: false, connected: false, status: 'unconfigured', error: null };
             this.medicineRequestPendingCount = 0;
             this.medicineRequestVersion = 0;
+            this._lastMedReqSummarySig = null;
+            this._lastMedReqFallbackPollAt = 0;
             this.deliveryVersion = 0;
             this.availableDevices = [];
             this.allowedDeviceIds = [];
@@ -1394,6 +1396,9 @@
             this.deliveryVersion += 1;
             this._operatorToken = '';
             this.operatorSessionExpiresAt = null;
+            this.medicineRequestPendingCount = 0;
+            this._lastMedReqSummarySig = null;
+            this._lastMedReqFallbackPollAt = 0;
             this.operatorAuthenticated = false;
             this.operatorAuthRequired = Boolean(this._getResolvedApiUrl());
             safeSessionSet(OPERATOR_SESSION_KEY, null);
@@ -1477,11 +1482,23 @@
                 this._apiRequest(`/api/missions?deviceId=${droneId}`),
                 this._apiRequest(`/api/flights?deviceId=${droneId}`),
                 this._apiRequest(`/api/alerts?deviceId=${droneId}`),
-                this._getOperatorAuthToken() ? this._apiRequest('/api/medicine-requests?limit=1') : Promise.resolve({ ok: false })
+                (this._getOperatorAuthToken() || !this.operatorAuthRequired)
+                    ? this._apiRequest('/api/medicine-requests?limit=1')
+                    : Promise.resolve({ ok: false })
             ]);
 
             if (authRes.status === 'fulfilled' && authRes.value.ok && authRes.value.data) {
                 this._applyAuthStatusPayload(authRes.value.data);
+            }
+
+            let effectiveReqSummaryRes = reqSummaryRes;
+            if (
+                (!effectiveReqSummaryRes || effectiveReqSummaryRes.status !== 'fulfilled' || !effectiveReqSummaryRes.value.ok) &&
+                !this.operatorAuthRequired &&
+                this._fetch
+            ) {
+                const retrySummary = await this._apiRequest('/api/medicine-requests?limit=1').catch(() => ({ ok: false }));
+                effectiveReqSummaryRes = { status: 'fulfilled', value: retrySummary };
             }
 
             if (healthRes.status === 'fulfilled' && healthRes.value.ok && healthRes.value.data.database) {
@@ -1538,11 +1555,22 @@
                     }
                 });
             }
-            if (reqSummaryRes && reqSummaryRes.status === 'fulfilled' && reqSummaryRes.value.ok && reqSummaryRes.value.data.summary) {
-                this.medicineRequestPendingCount = Number(reqSummaryRes.value.data.summary.pending_review || 0);
+            let bumpedMedReqVersion = false;
+            if (
+                effectiveReqSummaryRes &&
+                effectiveReqSummaryRes.status === 'fulfilled' &&
+                effectiveReqSummaryRes.value.ok &&
+                effectiveReqSummaryRes.value.data
+            ) {
+                bumpedMedReqVersion = this._applyMedReqSummaryPayload(effectiveReqSummaryRes.value.data, {
+                    bumpOnChange: true,
+                    forceBump: Boolean(opts && opts.fromReconnect)
+                });
             }
             if (opts && opts.fromReconnect) {
-                this.medicineRequestVersion += 1;
+                if (!bumpedMedReqVersion) {
+                    this.medicineRequestVersion += 1;
+                }
                 this.deliveryVersion += 1;
             }
             this._emit();
@@ -1718,12 +1746,35 @@
             return true;
         }
 
-        async fetchMedicineRequests({ status, search, dateFrom, dateTo, page = 1, limit = 20 } = {}) {
+        _applyMedReqSummaryPayload(data, { bumpOnChange = true, forceBump = false } = {}) {
+            const summary = data && data.summary && typeof data.summary === 'object' ? data.summary : null;
+            if (!summary) return false;
+            this.medicineRequestPendingCount = Number(summary.pending_review || 0);
+            const sig = [
+                Number(summary.total || 0),
+                Number(summary.pending_review || 0),
+                Number(summary.under_review || 0),
+                Number(summary.approved || 0),
+                Number(summary.rejected || 0),
+                Number(summary.cancelled || 0),
+                Number(summary.fulfilled || 0)
+            ].join(':');
+            const changed = this._lastMedReqSummarySig !== null && this._lastMedReqSummarySig !== sig;
+            this._lastMedReqSummarySig = sig;
+            if (forceBump || (bumpOnChange && changed)) {
+                this.medicineRequestVersion += 1;
+                return true;
+            }
+            return false;
+        }
+
+        async fetchMedicineRequests({ status, search, dateFrom, dateTo, sort, page = 1, limit = 20 } = {}) {
             const params = new URLSearchParams();
             params.set('page', String(page));
             params.set('limit', String(limit));
             if (status && status !== 'all') params.set('status', String(status));
             if (search && String(search).trim()) params.set('search', String(search).trim());
+            if (sort && sort !== 'newest') params.set('sort', String(sort));
             if (dateFrom) {
                 const startIso = new Date(`${dateFrom}T00:00:00.000Z`).toISOString();
                 params.set('dateFrom', startIso);
@@ -1736,9 +1787,7 @@
             if (res.ok) {
                 this.operatorAuthRequired = false;
                 if (this._getOperatorAuthToken()) this.operatorAuthenticated = true;
-                if (res.data && res.data.summary) {
-                    this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
-                }
+                this._applyMedReqSummaryPayload(res.data, { bumpOnChange: false });
                 this._emit();
             }
             return res;
@@ -2139,11 +2188,21 @@
             this._restPollCount += 1;
             this._lastRestPollAt = Date.now();
 
+            const nowMs = Date.now();
+            const shouldPollMedReq = !this.operatorAuthRequired &&
+                (this._lastMedReqFallbackPollAt === 0 || (nowMs - this._lastMedReqFallbackPollAt) >= 3000);
+            if (shouldPollMedReq) {
+                this._lastMedReqFallbackPollAt = nowMs;
+            }
+
             try {
-                const [healthRes, devRes, latestRes] = await Promise.allSettled([
+                const [healthRes, devRes, latestRes, reqSummaryRes] = await Promise.allSettled([
                     this._apiRequest('/api/health'),
                     this._apiRequest(`/api/devices/${droneId}/status`),
-                    this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`)
+                    this._apiRequest(`/api/telemetry/latest?deviceId=${droneId}`),
+                    shouldPollMedReq
+                        ? this._apiRequest('/api/medicine-requests?limit=1')
+                        : Promise.resolve({ ok: false, skipped: true })
                 ]);
                 if (this._stopped) return false;
 
@@ -2162,6 +2221,11 @@
                         if (t.lastPacketAt !== null || this.deviceWsOpen) {
                             if (this.applyBackendSnapshot(t, false)) changed = true;
                         }
+                    }
+                }
+                if (reqSummaryRes && reqSummaryRes.status === 'fulfilled' && reqSummaryRes.value.ok && reqSummaryRes.value.data) {
+                    if (this._applyMedReqSummaryPayload(reqSummaryRes.value.data, { bumpOnChange: true })) {
+                        changed = true;
                     }
                 }
                 if (changed) this._emit();
@@ -2521,11 +2585,11 @@
                 sock.on('medicine-request:updated', () => {
                     if (!isCurrentSock()) return;
                     this.medicineRequestVersion += 1;
-                    if (this._getOperatorAuthToken()) {
+                    if (this._getOperatorAuthToken() || !this.operatorAuthRequired) {
                         this._apiRequest('/api/medicine-requests?limit=1').then((res) => {
                             if (!isCurrentSock()) return;
                             if (res && res.ok && res.data && res.data.summary) {
-                                this.medicineRequestPendingCount = Number(res.data.summary.pending_review || 0);
+                                this._applyMedReqSummaryPayload(res.data, { bumpOnChange: false });
                                 this._emit();
                             }
                         }).catch(() => { });

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/errors/app_exception.dart';
@@ -263,8 +264,15 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
     state = state.copyWith(isSubmitting: true, clearSubmitError: true);
 
     try {
+      final isDemo = ref.read(isDemoModeProvider);
       final created = await _repo.submitRequest(input);
       if (!ref.mounted || generation != _sessionGeneration) return null;
+      if (kDebugMode) {
+        debugPrint(
+          '[MedicineRequests] Submit succeeded (demo=$isDemo '
+          'requestId=${created.requestId} status=${created.status})',
+        );
+      }
       final updatedList = <MedicineRequest>[
         created,
         ...state.requests.where((item) => item.requestId != created.requestId),
@@ -287,6 +295,11 @@ class MedicineRequestsNotifier extends Notifier<MedicineRequestsState> {
       }
       return created;
     } on AppException catch (e) {
+      if (kDebugMode) {
+        debugPrint(
+          '[MedicineRequests] Submit failed: code=${e.code} status=${e.statusCode ?? "none"}',
+        );
+      }
       if (!ref.mounted || generation != _sessionGeneration) return null;
       if (e.requiresSignOut) {
         state = state.copyWith(isSubmitting: false, submitError: e.message);

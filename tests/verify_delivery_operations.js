@@ -352,9 +352,42 @@ const MIME = {
         await cdp.eval(`new Promise(r => { const t = setInterval(() => { if (document.getElementById('mc-tab-delivery-operations') && window.MedicopterApp && document.getElementById('btn-operator-login')) { clearInterval(t); r(); } }, 100); })`);
         await cdp.eval(`window.__p2Errors = []; window.addEventListener('error', (e) => window.__p2Errors.push(e.message || 'error'));`);
 
-        // Authenticate via Settings UI
+        // 0. Open Delivery Operations BEFORE operator sign-in:
+        // verify removed explanatory text is gone while Operator Sign-In & Settings buttons still work
+        await cdp.eval(`document.querySelector('[data-route="missions"]').click();`);
+        await delay(250);
+        await cdp.eval(`document.getElementById('mc-tab-delivery-operations').click();`);
+        await delay(400);
+        const unauthDelOps = await cdp.eval(`(() => {
+            const notice = document.getElementById('delops-auth-notice');
+            const signInBtn = notice ? notice.querySelector('[data-goto="settings"]') : null;
+            const hdrBtn = document.getElementById('hdr-operator-auth-badge');
+            return {
+                pageVisible: !document.getElementById('page-delivery-operations').classList.contains('hidden'),
+                noticeHidden: notice ? notice.classList.contains('hidden') : true,
+                noticeText: notice ? notice.textContent.trim() : '',
+                hasSettingsBtn: Boolean(signInBtn),
+                hasHeaderSignIn: Boolean(hdrBtn && !hdrBtn.classList.contains('hidden')),
+                headerText: hdrBtn ? hdrBtn.textContent.trim() : '',
+                bodyHasOldMsg: document.body.innerText.includes('Operator sign-in required to manage deliveries.'),
+                overflow: document.documentElement.scrollWidth > window.innerWidth
+            };
+        })()`);
+        assert.strictEqual(unauthDelOps.pageVisible, true);
+        assert.strictEqual(unauthDelOps.noticeHidden, false);
+        assert.strictEqual(unauthDelOps.hasSettingsBtn, true);
+        assert.ok(unauthDelOps.noticeText.includes('Sign In in Settings'), `Expected Sign In in Settings label, got: ${unauthDelOps.noticeText}`);
+        assert.strictEqual(unauthDelOps.hasHeaderSignIn, true);
+        assert.ok(unauthDelOps.headerText.includes('Operator Sign In'));
+        assert.strictEqual(unauthDelOps.bodyHasOldMsg, false, 'Removed auth notice copy must not appear in DOM');
+        assert.strictEqual(unauthDelOps.overflow, false);
+        await saveShot('delops_unauth_light.png');
+
+        // Click Sign In in Settings button inside Delivery Operations and authenticate via Settings UI
+        await cdp.eval(`document.querySelector('#delops-auth-notice [data-goto="settings"]').click();`);
+        await delay(250);
+        assert.strictEqual(await cdp.eval(`!document.getElementById('page-settings').classList.contains('hidden')`), true);
         await cdp.eval(`
-            document.querySelector('[data-route="settings"]').click();
             document.getElementById('set-operator-token').value = '${TEST_OP_TOKEN}';
             document.getElementById('btn-operator-login').click();
         `);

@@ -15,10 +15,13 @@ class DroneMapMarker extends StatelessWidget {
     final ringColor = isLive ? AppColors.medicalRed : AppColors.staleAmber;
     final angleRad = heading != null ? (heading! * math.pi / 180.0) : 0.0;
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Container(
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.bottomCenter,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
           decoration: BoxDecoration(
             color: AppColors.textPrimary,
@@ -57,7 +60,8 @@ class DroneMapMarker extends StatelessWidget {
             ),
           ),
         ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -69,10 +73,13 @@ class DestinationMapMarker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        ConstrainedBox(
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.bottomCenter,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 146),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -115,7 +122,67 @@ class DestinationMapMarker extends StatelessWidget {
             size: 18,
           ),
         ),
-      ],
+        ],
+      ),
+    );
+  }
+}
+
+class StartMapMarker extends StatelessWidget {
+  const StartMapMarker({super.key, this.label = 'Start'});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.bottomCenter,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: AppColors.liveGreenBorder),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.liveGreen,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(height: 3),
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            color: AppColors.liveGreen,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 2.5),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x280F172A),
+                blurRadius: 4,
+                offset: Offset(0, 2),
+              ),
+            ],
+          ),
+          child: const Icon(
+            Icons.flight_takeoff_rounded,
+            color: Colors.white,
+            size: 13,
+          ),
+        ),
+        ],
+      ),
     );
   }
 }

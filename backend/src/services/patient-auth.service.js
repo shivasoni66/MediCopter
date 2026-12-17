@@ -873,6 +873,7 @@ function createPatientAuthService({ config, dbManager, emailProvider = null, onS
     }
 
     return {
+        isConfigured: ensureJwtConfigured,
         registerPatient,
         loginPatient,
         getPasswordResetStatus,

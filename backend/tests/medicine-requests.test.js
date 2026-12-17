@@ -490,6 +490,51 @@ async function main() {
         patBSock.disconnect();
         dashSock.disconnect();
         console.log('[PASS] 13-14. Operator detail, status transitions, note validation, Socket.IO room isolation & zero delivery side-effects verified');
+
+        // 15. Post-persistence Socket.IO / notification failures never fail request save, plus sort options
+        const isolatedSvc = createMedicineRequestService({
+            emitter: {
+                emit: () => { throw new Error('Simulated Socket.IO emitter failure'); }
+            },
+            patientNotificationService: {
+                notifyMedicineRequestEvent: async () => { throw new Error('Simulated notification service failure'); }
+            }
+        });
+        const isoCreateRes = await isolatedSvc.createPatientRequest('PAT-REQ-A', {
+            medicineName: 'Isolated Persist Med',
+            medicineForm: 'tablet',
+            quantity: 1,
+            quantityUnit: 'packs',
+            deliveryAddress: '99 Safe Storage Lane',
+            locality: 'Central Sector',
+            pinCode: '462016'
+        });
+        assert.strictEqual(isoCreateRes.ok, true);
+        assert.strictEqual(isoCreateRes.request.status, 'pending_review');
+        const isoInDb = await MedicineRequest.findOne({ requestId: isoCreateRes.request.requestId }).lean();
+        assert.ok(isoInDb && isoInDb.medicineName === 'Isolated Persist Med');
+
+        const isoPatchRes = await isolatedSvc.updateRequestStatus({
+            requestId: isoCreateRes.request.requestId,
+            nextStatus: 'under_review',
+            note: 'Safe even if socket throws',
+            operatorAuth: { ok: true, method: 'token' }
+        });
+        assert.strictEqual(isoPatchRes.ok, true);
+        assert.strictEqual(isoPatchRes.request.status, 'under_review');
+
+        const oldestSortJson = await (await fetch(`${baseUrl}/api/medicine-requests?sort=oldest&limit=10`, { headers: opHeaders })).json();
+        const newestSortJson = await (await fetch(`${baseUrl}/api/medicine-requests?sort=newest&limit=10`, { headers: opHeaders })).json();
+        assert.strictEqual(oldestSortJson.ok, true);
+        assert.strictEqual(newestSortJson.ok, true);
+        assert.ok(oldestSortJson.requests.length >= 2);
+        assert.strictEqual(
+            oldestSortJson.requests[0].requestId,
+            newestSortJson.requests[newestSortJson.requests.length - 1].requestId
+        );
+        const badSortRes = await fetch(`${baseUrl}/api/medicine-requests?sort=bogus`, { headers: opHeaders });
+        assert.strictEqual(badSortRes.status, 400);
+        console.log('[PASS] 15. Post-persistence Socket.IO/notification failure isolation & sort validation verified');
         console.log('\n[ALL MEDICINE REQUEST TESTS PASSED]');
     } finally {
         await appInstance.stop();

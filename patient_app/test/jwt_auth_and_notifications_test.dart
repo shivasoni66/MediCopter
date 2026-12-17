@@ -241,8 +241,10 @@ void main() {
         expect(find.byType(DeliveryProgressStepper), findsOneWidget);
         expect(find.text('2 new'), findsOneWidget);
 
-        // History screen shows BOTH completed delivery AND rejected medicine request
-        await tester.tap(find.text('History'));
+        // History screen (via My Requests -> History) shows BOTH completed delivery AND rejected medicine request
+        await tester.tap(find.text('My Requests'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('my-requests-history-button')));
         await tester.pumpAndSettle();
         expect(find.text('Completed Insulin Drop'), findsOneWidget);
         expect(find.text('Dolo 650'), findsOneWidget);
@@ -252,8 +254,12 @@ void main() {
         expect(find.text('Completed Insulin Drop'), findsNothing);
         expect(find.text('Dolo 650'), findsOneWidget);
 
-        // Notifications: server failure keeps unread state and displays error visibly
-        await tester.tap(find.text('Updates'));
+        // Notifications (via Home AppBar bell): server failure keeps unread state and displays error visibly
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('home-notifications-button')));
         await tester.pumpAndSettle();
         expect(find.text('2 unread notifications'), findsOneWidget);
 
@@ -269,7 +275,9 @@ void main() {
         expect(container.read(notificationsProvider).unreadCount, 0);
         expect(find.text('All caught up'), findsOneWidget);
 
-        // Profile -> Sign Out From All Devices revokes all sessions
+        // Return from Notifications to shell, then Profile -> Sign Out From All Devices revokes all sessions
+        await tester.pageBack();
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Profile'));
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(

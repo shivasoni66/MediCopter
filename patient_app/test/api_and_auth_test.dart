@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:medicopter_patient/core/errors/app_exception.dart';
 import 'package:medicopter_patient/models/patient_notification.dart';
@@ -463,6 +465,112 @@ void main() {
         expect(socketClient.disconnectCalls, 1);
         expect(container.read(deliveryProvider).currentDelivery, isNull);
         expect(container.read(notificationsProvider).items, isEmpty);
+      },
+    );
+  });
+
+  group('Registration Error Classification & Safe Diagnostics', () {
+    test(
+      'maps duplicate email, validation errors, timeouts, connection errors, 503/500 & never logs secrets',
+      () {
+        final loggedLines = <String>[];
+        final prevDebugPrint = debugPrint;
+        debugPrint = (String? message, {int? wrapWidth}) {
+          if (message != null) loggedLines.add(message);
+        };
+        addTearDown(() {
+          debugPrint = prevDebugPrint;
+        });
+
+        const secretPassword = 'SuperSecretPassword!99';
+        const secretBearer = 'Bearer eyJ.secret.jwt.token';
+        final reqOpts = RequestOptions(
+          path: '/api/patient/auth/register',
+          baseUrl: 'https://medicopter-backend.onrender.com',
+          method: 'POST',
+          data: <String, dynamic>{
+            'name': 'Aarav',
+            'email': 'aarav@example.com',
+            'password': secretPassword,
+          },
+          headers: <String, dynamic>{'Authorization': secretBearer},
+        );
+
+        AppException mapWithBody(
+          int statusCode,
+          Map<String, dynamic>? body,
+        ) {
+          return AppException.fromDioException(
+            DioException(
+              requestOptions: reqOpts,
+              type: DioExceptionType.badResponse,
+              response: Response<dynamic>(
+                requestOptions: reqOpts,
+                statusCode: statusCode,
+                data: body,
+              ),
+            ),
+          );
+        }
+
+        final dup = mapWithBody(409, <String, dynamic>{
+          'ok': false,
+          'code': 'EMAIL_ALREADY_EXISTS',
+        });
+        expect(dup.code, 'EMAIL_ALREADY_EXISTS');
+        expect(dup.message, contains('already registered'));
+
+        final weak = mapWithBody(400, <String, dynamic>{
+          'ok': false,
+          'code': 'WEAK_PASSWORD',
+        });
+        expect(weak.code, 'WEAK_PASSWORD');
+        expect(weak.message, contains('at least 8 characters'));
+
+        final longPw = mapWithBody(400, <String, dynamic>{
+          'ok': false,
+          'code': 'PASSWORD_TOO_LONG',
+        });
+        expect(longPw.code, 'PASSWORD_TOO_LONG');
+
+        final generic400 = mapWithBody(400, <String, dynamic>{});
+        expect(generic400.message, contains('check your entered information'));
+
+        final unconf = mapWithBody(503, <String, dynamic>{
+          'ok': false,
+          'code': 'PATIENT_AUTH_UNCONFIGURED',
+          'error': 'Patient authentication is not configured on the server.',
+        });
+        expect(unconf.code, 'PATIENT_AUTH_UNCONFIGURED');
+        expect(unconf.message, contains('temporarily unavailable'));
+        expect(unconf.message, isNot(contains('PATIENT_JWT_SECRET')));
+
+        final err500 = mapWithBody(500, <String, dynamic>{});
+        expect(err500.message, contains('unexpected server error'));
+
+        final netErr = AppException.fromDioException(
+          DioException(
+            requestOptions: reqOpts,
+            type: DioExceptionType.connectionError,
+          ),
+        );
+        expect(netErr.code, 'NETWORK_UNAVAILABLE');
+        expect(netErr.message, contains('Unable to connect'));
+
+        final timeoutErr = AppException.fromDioException(
+          DioException(
+            requestOptions: reqOpts,
+            type: DioExceptionType.connectionTimeout,
+          ),
+        );
+        expect(timeoutErr.code, 'NETWORK_TIMEOUT');
+        expect(timeoutErr.message, contains('timed out'));
+
+        final allLogs = loggedLines.join('\n');
+        expect(allLogs, contains('/api/patient/auth/register'));
+        expect(allLogs, contains('PATIENT_AUTH_UNCONFIGURED'));
+        expect(allLogs, isNot(contains(secretPassword)));
+        expect(allLogs, isNot(contains(secretBearer)));
       },
     );
   });

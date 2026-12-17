@@ -202,7 +202,7 @@ class _RequestMedicineScreenState extends ConsumerState<RequestMedicineScreen> {
           TextButton(
             onPressed: reqState.isSubmitting
                 ? null
-                : () => context.push(AppRoutes.myRequests),
+                : () => context.go(AppRoutes.myRequests),
             child: const Text('My Requests'),
           ),
         ],

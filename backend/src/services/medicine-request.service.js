@@ -13,6 +13,10 @@ const Patient = require('../models/Patient');
 const { maskPhoneNumber } = require('../models/Patient');
 const Delivery = require('../models/Delivery');
 const { ACTIVE_DELIVERY_STATUSES } = require('../models/Delivery');
+const { createLogger } = require('../utils/logger');
+
+const log = createLogger('medicine-request-service');
+const SORT_OPTIONS = Object.freeze(['newest', 'oldest', 'status']);
 
 const REQUEST_FIELD_LIMITS = Object.freeze({
     medicineNameMin: 2,
@@ -300,15 +304,34 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
                         }
                     ]
                 });
+                log.info('Medicine request persisted', {
+                    requestId: created.requestId,
+                    patientId: created.patientId,
+                    status: created.status
+                });
                 const patientJson = created.toPatientJson();
                 if (emitter) {
-                    const summaryMap = await loadSafePatientSummaryMap([cleanPatientId]);
-                    emitter.emit('medicine-request:updated', {
-                        request: created.toOperatorJson(summaryMap.get(cleanPatientId) || null)
-                    });
+                    try {
+                        const summaryMap = await loadSafePatientSummaryMap([cleanPatientId]);
+                        emitter.emit('medicine-request:updated', {
+                            request: created.toOperatorJson(summaryMap.get(cleanPatientId) || null)
+                        });
+                    } catch (emitErr) {
+                        log.warn('Non-fatal operator notification emit failure after saving medicine request', {
+                            requestId: created.requestId,
+                            error: emitErr && emitErr.message ? emitErr.message : String(emitErr)
+                        });
+                    }
                 }
                 if (patientNotificationService) {
-                    await patientNotificationService.notifyMedicineRequestEvent(created);
+                    try {
+                        await patientNotificationService.notifyMedicineRequestEvent(created);
+                    } catch (notifyErr) {
+                        log.warn('Non-fatal patient notification failure after saving medicine request', {
+                            requestId: created.requestId,
+                            error: notifyErr && notifyErr.message ? notifyErr.message : String(notifyErr)
+                        });
+                    }
                 }
                 return { ok: true, request: patientJson };
             } catch (err) {
@@ -369,9 +392,24 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
         search,
         dateFrom,
         dateTo,
+        sort = 'newest',
         page = 1,
         limit = 50
     } = {}) {
+        const cleanSort = typeof sort === 'string' && sort.trim() ? sort.trim().toLowerCase() : 'newest';
+        if (!SORT_OPTIONS.includes(cleanSort)) {
+            return {
+                ok: false,
+                statusCode: 400,
+                code: 'VALIDATION_ERROR',
+                error: `sort must be one of: ${SORT_OPTIONS.join(', ')}.`
+            };
+        }
+        const sortSpec = cleanSort === 'oldest'
+            ? { createdAt: 1, requestId: 1 }
+            : cleanSort === 'status'
+                ? { status: 1, createdAt: -1, requestId: -1 }
+                : { createdAt: -1, requestId: -1 };
         const filter = {};
         if (status !== undefined) {
             if (!MEDICINE_REQUEST_STATUSES.includes(status)) {
@@ -429,7 +467,7 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
 
         const [docs, total, summary] = await Promise.all([
             MedicineRequest.find(filter)
-                .sort({ createdAt: -1, requestId: -1 })
+                .sort(sortSpec)
                 .skip(skip)
                 .limit(safeLimit),
             MedicineRequest.countDocuments(filter),
@@ -606,16 +644,30 @@ function createMedicineRequestService({ idGenerator = generateRequestId, emitter
         const patientDto = updatedDoc.toPatientJson();
 
         if (emitter) {
-            emitter.emit('medicine-request:patient_update', {
-                patientId: updatedDoc.patientId,
-                request: patientDto
-            });
-            emitter.emit('medicine-request:updated', {
-                request: operatorDto
-            });
+            try {
+                emitter.emit('medicine-request:patient_update', {
+                    patientId: updatedDoc.patientId,
+                    request: patientDto
+                });
+                emitter.emit('medicine-request:updated', {
+                    request: operatorDto
+                });
+            } catch (emitErr) {
+                log.warn('Non-fatal Socket.IO emit failure after medicine request status update', {
+                    requestId: updatedDoc.requestId,
+                    error: emitErr && emitErr.message ? emitErr.message : String(emitErr)
+                });
+            }
         }
         if (patientNotificationService) {
-            await patientNotificationService.notifyMedicineRequestEvent(updatedDoc);
+            try {
+                await patientNotificationService.notifyMedicineRequestEvent(updatedDoc);
+            } catch (notifyErr) {
+                log.warn('Non-fatal patient notification failure after medicine request status update', {
+                    requestId: updatedDoc.requestId,
+                    error: notifyErr && notifyErr.message ? notifyErr.message : String(notifyErr)
+                });
+            }
         }
 
         return { ok: true, request: operatorDto };

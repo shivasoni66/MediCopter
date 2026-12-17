@@ -215,6 +215,46 @@ String medicineRequestStatusExplanation(String status) {
   }
 }
 
+String trackDeliveryStatusLabel(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'assigned':
+      return 'Drone Assigned';
+    case 'approved':
+      return 'Preparing Medicine';
+    case 'dispatched':
+      return 'Delivery Started';
+    case 'in_transit':
+      return 'In Transit';
+    case 'arrived':
+      return 'Arrived';
+    case 'completed':
+      return 'Delivered';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return _formatUnknownStatusFallback(status);
+  }
+}
+
+String trackRequestStatusLabel(String status) {
+  switch (status.trim().toLowerCase()) {
+    case 'pending_review':
+      return 'Request Submitted';
+    case 'under_review':
+      return 'Preparing Medicine';
+    case 'approved':
+      return 'Request Accepted';
+    case 'fulfilled':
+      return 'Delivered';
+    case 'rejected':
+      return 'Cancelled';
+    case 'cancelled':
+      return 'Cancelled';
+    default:
+      return _formatUnknownStatusFallback(status);
+  }
+}
+
 String deliveryStatusExplanation(String status, {String? destinationName}) {
   final dest = (destinationName != null && destinationName.trim().isNotEmpty)
       ? destinationName.trim()

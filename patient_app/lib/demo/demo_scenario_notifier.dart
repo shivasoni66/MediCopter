@@ -13,6 +13,7 @@ class DemoScenarioNotifier extends Notifier<DemoScenario> {
 
   Future<void> setScenario(DemoScenario next) async {
     state = next;
+    ref.read(deliveryProvider.notifier).clearRecordedTrails();
     ref.read(demoTrackingSimulatorProvider)?.setScenario(next);
     final reqRepo = ref.read(medicineRequestRepositoryProvider);
     if (reqRepo is DemoMedicineRequestRepository) {
@@ -44,6 +45,7 @@ class DemoScenarioNotifier extends Notifier<DemoScenario> {
 
   Future<void> resetDemo() async {
     state = DemoScenario.live;
+    ref.read(deliveryProvider.notifier).clearRecordedTrails();
     ref.read(notificationsProvider.notifier).clear();
     ref.read(demoTrackingSimulatorProvider)?.resetScenario();
     final reqRepo = ref.read(medicineRequestRepositoryProvider);

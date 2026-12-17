@@ -127,7 +127,7 @@ class RequestConfirmationScreen extends ConsumerWidget {
             ],
             const SizedBox(height: 20),
             FilledButton(
-              onPressed: () => context.pushReplacement(AppRoutes.myRequests),
+              onPressed: () => context.go(AppRoutes.myRequests),
               child: const Text('View My Requests'),
             ),
             const SizedBox(height: 10),

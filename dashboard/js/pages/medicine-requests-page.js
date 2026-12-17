@@ -155,21 +155,37 @@
             loadingEl.classList.toggle('hidden', !(state.loading && !state.items.length));
         }
 
+        const sortEl = document.getElementById('medreq-filter-sort');
+        if (sortEl && state.sortOrder) {
+            sortEl.value = state.sortOrder;
+        }
+
         const tbody = document.getElementById('medreq-table-body');
         if (tbody) {
             if (state.loading && !state.items.length) {
                 tbody.innerHTML = '';
             } else if (!state.items.length) {
-                const hasActiveFilters = Boolean(
-                    (state.statusFilter && state.statusFilter !== 'all') ||
-                    state.searchQuery ||
-                    state.dateFrom ||
-                    state.dateTo
-                );
-                const emptyText = hasActiveFilters
-                    ? tr('medreq.noFilterResults', 'No medicine requests match the current filters.')
-                    : tr('medreq.empty', 'No medicine requests.');
-                tbody.innerHTML = `<tr><td colspan="7" class="px-4 py-10 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
+                if (state.authError) {
+                    const authMsg = tr('medreq.authRequired', 'Operator sign-in required to manage requests.');
+                    const signInLabel = tr('delops.signInSettings', 'Sign In in Settings');
+                    tbody.innerHTML = `<tr><td colspan="7" class="px-4 py-8 text-center">
+                        <div class="flex flex-col items-center gap-3">
+                            <span class="mc-body-text text-[#92400E]">${escapeHtml(authMsg)}</span>
+                            <button type="button" data-goto="settings" class="mc-btn-compact h-8 px-3 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors">${escapeHtml(signInLabel)}</button>
+                        </div>
+                    </td></tr>`;
+                } else {
+                    const hasActiveFilters = Boolean(
+                        (state.statusFilter && state.statusFilter !== 'all') ||
+                        state.searchQuery ||
+                        state.dateFrom ||
+                        state.dateTo
+                    );
+                    const emptyText = hasActiveFilters
+                        ? tr('medreq.noFilterResults', 'No medicine requests match the current filters.')
+                        : tr('medreq.empty', 'No medicine requests.');
+                    tbody.innerHTML = `<tr><td colspan="7" class="px-4 py-10 text-center mc-body-text text-[#64748B]">${escapeHtml(emptyText)}</td></tr>`;
+                }
             } else {
                 tbody.innerHTML = state.items.map((item) => {
                     const st = getStatusMeta(item.status, tr, item);
@@ -178,9 +194,16 @@
                     const patientLabel = item.patientDisplayName || item.patientId || 'N/A';
                     const medTitle = item.strength ? `${item.medicineName} (${item.strength})` : item.medicineName;
                     const qtyText = `${item.quantity} ${formatReqUnit(item.quantityUnit)}`;
+                    const isWaitingAssignment = !item.deliveryId &&
+                        (item.status === 'pending_review' || item.status === 'under_review' || item.status === 'approved');
                     const deliveryCell = item.deliveryId
                         ? `<span class="mc-tech-value font-medium text-[#2563EB]">${escapeHtml(item.deliveryId)}</span>`
-                        : '<span class="text-[#94A3B8]">—</span>';
+                        : isWaitingAssignment
+                            ? `<span class="mc-supporting-text text-[#64748B]">${escapeHtml(tr('medreq.delivery.waiting', 'Waiting for drone assignment'))}</span>`
+                            : '<span class="text-[#94A3B8]">—</span>';
+                    const statusExtra = item.status === 'pending_review' && !item.deliveryId
+                        ? `<div class="mc-supporting-text text-[#64748B] mt-1">${escapeHtml(tr('medreq.delivery.waiting', 'Waiting for drone assignment'))}</div>`
+                        : '';
                     return `<tr class="${rowHighlight} transition-colors">
                         <td class="px-4 py-3.5 text-[#1E293B] min-w-[140px]">
                             <div class="font-medium">${escapeHtml(patientLabel)}</div>
@@ -189,8 +212,8 @@
                         <td class="px-4 py-3.5 text-[#1E293B] min-w-[150px] font-medium">${escapeHtml(medTitle)}</td>
                         <td class="px-4 py-3.5 text-[#1E293B] whitespace-nowrap tabular-nums">${escapeHtml(formatReqForm(item.medicineForm))} · ${escapeHtml(qtyText)}</td>
                         <td class="px-4 py-3.5 text-[#64748B] whitespace-nowrap tabular-nums">${escapeHtml(formatLocalDateTime(item.createdAt, 'N/A'))}</td>
-                        <td class="px-4 py-3.5 whitespace-nowrap">${deliveryCell}</td>
-                        <td class="px-4 py-3.5 whitespace-nowrap"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span></td>
+                        <td class="px-4 py-3.5">${deliveryCell}</td>
+                        <td class="px-4 py-3.5"><span class="mc-caption-label px-2 py-0.5 rounded-[6px] border ${st.badgeCls}">${escapeHtml(st.label)}</span>${statusExtra}</td>
                         <td class="px-4 py-3.5 text-right whitespace-nowrap"><button type="button" data-medreq-view="${escapeHtml(item.requestId)}" class="mc-btn-compact h-8 px-3 rounded-[8px] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#2563EB] transition-colors">${escapeHtml(tr('medreq.viewDetails', 'View'))}</button></td>
                     </tr>`;
                 }).join('');

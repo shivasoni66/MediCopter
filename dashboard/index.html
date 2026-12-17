@@ -1118,6 +1118,16 @@
                         <input id="medreq-filter-date-to" type="date"
                             class="mc-form-control h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20" />
                     </div>
+                    <div class="flex flex-col gap-1 w-full sm:w-44">
+                        <label for="medreq-filter-sort" data-i18n="medreq.filter.sort"
+                            class="mc-form-label">Sort By</label>
+                        <select id="medreq-filter-sort"
+                            class="mc-form-control h-10 rounded-[8px] focus:border-[#2563EB] focus:ring-[#2563EB]/20">
+                            <option value="newest" data-i18n="medreq.sort.newest">Newest First</option>
+                            <option value="oldest" data-i18n="medreq.sort.oldest">Oldest First</option>
+                            <option value="status" data-i18n="medreq.sort.status">By Status</option>
+                        </select>
+                    </div>
                     <button id="btn-medreq-clear-filters" type="button" data-i18n="medreq.filter.clear"
                         class="mc-btn h-10 px-3.5 rounded-[8px] bg-[#F8FAFC] hover:bg-[#E2E8F0] border border-[#E2E8F0] text-[#1E293B] font-medium transition-colors">Clear
                         Filters</button>
@@ -1282,11 +1292,10 @@
                         </div>
                     </div>
 
-                    <!-- Auth Required Banner -->
+                    <!-- Operator Sign-In Action -->
                     <div id="delops-auth-notice"
-                        class="hidden mc-body-text bg-[#FFFBEB] border border-[#FDE68A] rounded-[8px] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                        <span data-i18n="delops.authNotice" class="text-[#92400E]">Operator sign-in required to manage deliveries.</span>
-                        <button type="button" data-goto="settings" data-i18n="medreq.openSettings"
+                        class="hidden flex flex-wrap items-center justify-start gap-3">
+                        <button type="button" data-goto="settings" data-i18n="delops.signInSettings"
                             class="mc-btn-compact h-8 px-3 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition-colors">Sign In in Settings</button>
                     </div>
 

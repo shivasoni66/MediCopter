@@ -245,7 +245,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('STALE'), findsOneWidget);
+      expect(find.text('Location not updated recently'), findsOneWidget);
 
       socketClient.emitEvent(
         TrackingSocketEvent(
@@ -263,7 +263,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('OFFLINE'), findsOneWidget);
+      expect(
+        find.textContaining('Drone location is currently unavailable'),
+        findsOneWidget,
+      );
 
       socketClient.emitEvent(
         TrackingSocketEvent(
@@ -281,7 +284,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('LIVE'), findsOneWidget);
+      expect(find.text('Live Connected'), findsWidgets);
+      expect(find.text('Location not updated recently'), findsNothing);
+      expect(
+        find.textContaining('Drone location is currently unavailable'),
+        findsNothing,
+      );
 
       // Manual map drag stops auto-follow while marker continues updating live
       await tester.drag(find.byType(FlutterMap), const Offset(35, 25));

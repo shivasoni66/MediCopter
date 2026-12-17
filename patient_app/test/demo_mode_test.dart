@@ -142,7 +142,7 @@ void main() {
         expect(find.byType(FlutterMap), findsOneWidget);
         expect(find.byType(DroneMapMarker), findsOneWidget);
         expect(find.byType(DestinationMapMarker), findsOneWidget);
-        expect(find.text('LIVE'), findsOneWidget);
+        expect(find.text('Demo Stream'), findsOneWidget);
         expect(find.textContaining('DEMO DATA'), findsOneWidget);
 
         // 3. Delivery Details from Home / Live Tracking
@@ -155,11 +155,11 @@ void main() {
 
         await tester.pageBack();
         await tester.pumpAndSettle();
-        await tester.pageBack();
-        await tester.pumpAndSettle();
 
-        // 4. Delivery History + Pagination
-        await tester.tap(find.text('History'));
+        // 4. Delivery History (via My Requests) + Pagination
+        await tester.tap(find.text('My Requests'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('my-requests-history-button')));
         await tester.pumpAndSettle();
         expect(find.text('DEMO-2026-002'), findsOneWidget);
         await tester.scrollUntilVisible(
@@ -171,13 +171,19 @@ void main() {
         await tester.scrollUntilVisible(find.text('DEMO-2026-022'), 300);
         expect(find.text('DEMO-2026-022'), findsOneWidget);
 
-        // 5. Notifications & Mark all read
-        await tester.tap(find.text('Updates'));
+        // 5. Notifications (via Home AppBar bell) & Mark all read
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('home-notifications-button')));
         await tester.pumpAndSettle();
         expect(find.textContaining('DEMO-2026-001'), findsWidgets);
         await tester.tap(find.text('Mark all read'));
         await tester.pumpAndSettle();
         expect(find.text('Mark all read'), findsNothing);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
 
         // 6. Profile & Demo Scenario Switching: STALE -> OFFLINE -> NO GPS -> EMPTY -> HISTORY ERROR
         await tester.tap(find.text('Profile'));
@@ -200,9 +206,8 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
-        expect(find.text('STALE'), findsOneWidget);
-        expect(find.textContaining('Location may be outdated'), findsOneWidget);
-        await tester.pageBack();
+        expect(find.text('Location not updated recently'), findsOneWidget);
+        await tester.tap(find.text('Home'));
         await tester.pumpAndSettle();
 
         // Verify OFFLINE scenario
@@ -214,12 +219,12 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Track Delivery'));
         await tester.pumpAndSettle();
-        expect(find.text('OFFLINE'), findsOneWidget);
+        expect(find.text('Reconnecting...'), findsWidgets);
         expect(
-          find.textContaining('Drone connection unavailable'),
+          find.textContaining('Drone location is currently unavailable'),
           findsOneWidget,
         );
-        await tester.pageBack();
+        await tester.tap(find.text('Home'));
         await tester.pumpAndSettle();
 
         // Verify NO GPS scenario (no (0,0) marker, empty GPS screen)
@@ -233,8 +238,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(FlutterMap), findsNothing);
         expect(find.byType(DroneMapMarker), findsNothing);
-        expect(find.text('GPS location not available yet'), findsOneWidget);
-        await tester.pageBack();
+        expect(
+          find.text('Drone location is currently unavailable'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Home'));
         await tester.pumpAndSettle();
 
         // Verify EMPTY active delivery scenario
@@ -251,7 +259,9 @@ void main() {
             .read(demoScenarioProvider.notifier)
             .setScenario(DemoScenario.historyError);
         await tester.pumpAndSettle();
-        await tester.tap(find.text('History'));
+        await tester.tap(find.text('My Requests'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('my-requests-history-button')));
         await tester.pumpAndSettle();
         await tester.scrollUntilVisible(
           find.textContaining('Simulated history error'),
@@ -259,6 +269,8 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.textContaining('Simulated history error'), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
 
         // 7. Reset Demo returns cleanly to DEMO-2026-001
         await tester.tap(find.text('Profile'));
@@ -381,10 +393,15 @@ void main() {
 
         await tester.pageBack();
         await tester.pumpAndSettle();
-        await tester.pageBack();
-        await tester.pumpAndSettle();
 
-        await tester.tap(find.text('History'));
+        await tester.tap(find.text('My Requests'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'MyRequestsScreen layout',
+        );
+        await tester.tap(find.byKey(const Key('my-requests-history-button')));
         await tester.pumpAndSettle();
         expect(
           tester.takeException(),
@@ -393,7 +410,11 @@ void main() {
         );
         expect(find.text('History'), findsWidgets);
 
-        await tester.tap(find.text('Updates'));
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('home-notifications-button')));
         await tester.pumpAndSettle();
         expect(
           tester.takeException(),
@@ -401,6 +422,8 @@ void main() {
           reason: 'NotificationsScreen layout',
         );
         expect(find.text('Updates'), findsWidgets);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
 
         await tester.tap(find.text('Profile'));
         await tester.pumpAndSettle();

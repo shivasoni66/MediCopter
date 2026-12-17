@@ -8,9 +8,11 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
 const net = require('net');
 const assert = require('assert');
 const { spawn } = require('child_process');
+const WebSocket = require(path.resolve(__dirname, '../backend/node_modules/ws'));
 const { createBackendApp } = require(path.resolve(__dirname, '../backend/server'));
 const Patient = require(path.resolve(__dirname, '../backend/src/models/Patient'));
 const MedicineRequest = require(path.resolve(__dirname, '../backend/src/models/MedicineRequest'));
@@ -236,6 +238,9 @@ function setupDashboardHarness({ apiBaseUrl }) {
         assert.strictEqual(elems['hdr-operator-auth-text'].textContent, 'Operator Sign In');
         assert.strictEqual(elems['hdr-operator-auth-icon'].textContent, 'lock');
         assert.ok(elems['hdr-operator-auth-badge'].className.includes('bg-[#FFFBEB]'));
+        assert.ok(elems['medreq-table-body'].innerHTML.includes('Operator sign-in required'));
+        assert.ok(elems['medreq-table-body'].innerHTML.includes('data-goto="settings"'));
+        assert.ok(elems['medreq-error-banner'].classList.contains('hidden'));
 
         Pages.renderMedicineRequestsPage(svc.getLatestTelemetry(), {
             items: [], summary: null, total: 0, page: 1, limit: 20, statusFilter: 'all', error: 'Temporary server error'
@@ -338,4 +343,386 @@ function setupDashboardHarness({ apiBaseUrl }) {
         await app.stop();
         await mongo.stop();
     }
+
+    await runOfflineDroneAndSocketFallbackE2E();
 })();
+
+function findBrowserExecutable() {
+    const candidates = [
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+    ];
+    return candidates.find((c) => c && fs.existsSync(c)) || null;
+}
+
+class CDPClient {
+    constructor(wsUrl) {
+        this.ws = new WebSocket(wsUrl);
+        this.nextId = 1;
+        this.pending = new Map();
+        this.ready = new Promise((resolve, reject) => {
+            this.ws.addEventListener('open', resolve);
+            this.ws.addEventListener('error', reject);
+        });
+        this.ws.addEventListener('message', (ev) => {
+            const msg = JSON.parse(String(ev.data));
+            if (msg.id) {
+                const p = this.pending.get(msg.id);
+                if (p) {
+                    this.pending.delete(msg.id);
+                    if (msg.error) p.reject(new Error(msg.error.message));
+                    else p.resolve(msg.result);
+                }
+            }
+        });
+    }
+
+    async send(method, params = {}) {
+        await this.ready;
+        const id = this.nextId++;
+        const payload = JSON.stringify({ id, method, params });
+        return new Promise((resolve, reject) => {
+            this.pending.set(id, { resolve, reject });
+            this.ws.send(payload);
+        });
+    }
+
+    async eval(expression) {
+        const res = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+        if (res.exceptionDetails) {
+            throw new Error(`CDP eval error: ${JSON.stringify(res.exceptionDetails)}`);
+        }
+        return res.result ? res.result.value : undefined;
+    }
+
+    close() {
+        this.ws.close();
+    }
+}
+
+async function runOfflineDroneAndSocketFallbackE2E() {
+    const browserBin = findBrowserExecutable();
+    assert.ok(browserBin, 'Chrome or Edge executable is required for real browser E2E');
+
+    const mongo = await startEphemeralMongod();
+    const dashPort = await getFreePort();
+    const profDir = fs.mkdtempSync(path.join(os.tmpdir(), 'medicopter-medreq-e2e-prof-'));
+    let apiBase = '';
+    const dashDir = path.join(ROOT, 'dashboard');
+    const MIME = {
+        '.html': 'text/html; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.png': 'image/png',
+        '.svg': 'image/svg+xml',
+        '.json': 'application/json'
+    };
+
+    const staticServer = http.createServer((req, res) => {
+        const cleanPath = (req.url || '/').split('?')[0];
+        if (cleanPath === '/js/config.js') {
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            res.end(`window.MEDICOPTER_CONFIG = { PRODUCTION_API_URL: '${apiBase}', PRODUCTION_SOCKET_URL: '${apiBase}', DEFAULT_DEVICE_ID: 'MEDICOPTER-01', SETTINGS_SCHEMA_VERSION: 2 };`);
+            return;
+        }
+        const rel = cleanPath === '/' ? 'index.html' : cleanPath.replace(/^\/+/, '');
+        const fullPath = path.resolve(dashDir, rel);
+        if (!fullPath.startsWith(dashDir) || !fs.existsSync(fullPath)) {
+            res.writeHead(404);
+            res.end('Not Found');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': MIME[path.extname(fullPath)] || 'application/octet-stream' });
+        fs.createReadStream(fullPath).pipe(res);
+    });
+    await new Promise((resolve) => staticServer.listen(dashPort, '127.0.0.1', resolve));
+
+    const app = createBackendApp({
+        port: 0,
+        nodeEnv: 'test',
+        mongodbUri: mongo.uri,
+        dbConnectTimeoutMs: 5000,
+        deviceToken: TEST_DEVICE_TOKEN,
+        operatorToken: TEST_OPERATOR_TOKEN,
+        operatorSessionSecret: TEST_OP_SESSION_SECRET,
+        patientJwtSecret: 'test-e2e-patient-jwt-secret-0123456789abcdef',
+        defaultDeviceId: 'MEDICOPTER-01',
+        allowedDeviceIds: ['MEDICOPTER-01'],
+        allowedOrigins: [`http://127.0.0.1:${dashPort}`]
+    });
+
+    const { port } = await app.start();
+    apiBase = `http://127.0.0.1:${port}`;
+    let browser = null;
+    let cdp = null;
+    let espWs = null;
+
+    async function launchChromeTab(initialHash = '#/missions?section=medicine-requests') {
+        const cdpPort = await getFreePort();
+        const url = `http://127.0.0.1:${dashPort}/${initialHash}`;
+        const child = spawn(browserBin, [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            `--remote-debugging-port=${cdpPort}`,
+            `--user-data-dir=${profDir}`,
+            '--window-size=1280,900',
+            url
+        ], { stdio: 'ignore', windowsHide: true });
+
+        let wsUrl = null;
+        for (let i = 0; i < 60; i += 1) {
+            try {
+                const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+                const pageTarget = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+                if (pageTarget) {
+                    wsUrl = pageTarget.webSocketDebuggerUrl;
+                    break;
+                }
+            } catch (_) {}
+            await delay(150);
+        }
+        assert.ok(wsUrl, 'CDP WebSocket target must open');
+        const client = new CDPClient(wsUrl);
+        await client.send('Runtime.enable');
+        for (let i = 0; i < 50; i += 1) {
+            const ready = await client.eval(`Boolean(document.body && document.body.dataset && document.body.dataset.mcReady === '1')`);
+            if (ready) break;
+            await delay(100);
+        }
+        return {
+            client,
+            closeAll: async () => {
+                client.close();
+                await new Promise((resolve) => {
+                    child.once('exit', resolve);
+                    child.kill('SIGTERM');
+                    setTimeout(resolve, 2000);
+                });
+            }
+        };
+    }
+
+    async function waitForEval(client, expr, timeoutMs = 8000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+            const val = await client.eval(expr);
+            if (val) return val;
+            await delay(120);
+        }
+        throw new Error(`Timed out waiting for: ${expr}`);
+    }
+
+    async function submitPatientRequest(token, payload) {
+        const res = await fetch(`${apiBase}/api/patient/medicine-requests`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify(payload)
+        });
+        assert.strictEqual(res.status, 201, 'Patient medicine request submission must persist even offline/unassigned');
+        return (await res.json()).request;
+    }
+
+    try {
+        await Promise.all([Patient.deleteMany({}), MedicineRequest.deleteMany({})]);
+        const [pat1, pat2] = await Patient.create([
+            { patientId: 'PAT-IND-1', phoneE164: '+919877770001', displayName: 'Ananya Sen', status: 'active' },
+            { patientId: 'PAT-IND-2', phoneE164: '+919877770002', displayName: 'Rohan Verma', status: 'active' }
+        ]);
+        const tok1 = (await app.patientAuthService.createSessionForPatient(pat1)).tokens.accessToken;
+        const tok2 = (await app.patientAuthService.createSessionForPatient(pat2)).tokens.accessToken;
+
+        // Open browser unauthenticated first -> verify explicit sign-in prompt (no silent empty illusion)
+        let session = await launchChromeTab('#/missions?section=medicine-requests');
+        browser = session;
+        cdp = session.client;
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('Operator sign-in required')`);
+
+        // Sign in via Settings UI and navigate to Medicine Requests
+        await cdp.eval(`
+            document.querySelector('#medreq-table-body [data-goto="settings"]').click();
+        `);
+        await delay(150);
+        await cdp.eval(`
+            document.getElementById('set-refresh-ms').value = '400';
+            document.getElementById('set-operator-token').value = '${TEST_OPERATOR_TOKEN}';
+            document.getElementById('btn-operator-login').click();
+        `);
+        await waitForEval(cdp, `document.getElementById('hdr-operator-auth-text').textContent.trim() === 'Operator Signed In'`);
+        await cdp.eval(`location.hash = '#/missions?section=medicine-requests';`);
+
+        // TEST 1: Quadcopter connected + patient submits -> appears in Dashboard
+        espWs = new WebSocket(`ws://127.0.0.1:${port}/device`, {
+            headers: { Authorization: `Bearer ${TEST_DEVICE_TOKEN}` }
+        });
+        await new Promise((resolve) => espWs.once('open', resolve));
+        espWs.send(JSON.stringify({
+            deviceId: 'MEDICOPTER-01',
+            timestampMs: Date.now(),
+            flightMode: 'STABILIZE',
+            armed: false,
+            lat: 23.2599,
+            lng: 77.4126,
+            gpsFix: '3D Fix',
+            satellites: 10
+        }));
+        await waitForEval(cdp, `document.getElementById('hdr-conn-text').textContent.includes('Live telemetry')`);
+        const reqT1 = await submitPatientRequest(tok1, {
+            medicineName: 'Test1Paracetamol',
+            strength: '500 mg',
+            medicineForm: 'tablet',
+            quantity: 2,
+            quantityUnit: 'strips',
+            deliveryAddress: '11 Connected Ward',
+            locality: 'TT Nagar',
+            pinCode: '462003'
+        });
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT1.requestId}')`);
+
+        // TEST 2: Quadcopter completely disconnected -> patient submits -> still saved & appears
+        espWs.close();
+        espWs = null;
+        await waitForEval(cdp, `document.getElementById('hdr-conn-text').textContent.includes('disconnected')`);
+        const reqT2 = await submitPatientRequest(tok1, {
+            medicineName: 'Test2Amoxicillin',
+            medicineForm: 'capsule',
+            quantity: 1,
+            quantityUnit: 'packs',
+            deliveryAddress: '22 Offline Drone Ave',
+            locality: 'Arera Colony',
+            pinCode: '462016'
+        });
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT2.requestId}')`);
+        assert.ok(await cdp.eval(`document.getElementById('medreq-table-body').innerText.includes('Waiting for drone assignment')`));
+        console.log('[PASS] TEST 1 & TEST 2: Request submission & live dashboard display work with quadcopter connected AND disconnected');
+
+        // TEST 3 & TEST 4: Fresh dashboard with NO ESP32 ever connected + Dashboard Socket.IO disconnected -> REST fallback polling retrieves request automatically
+        await browser.closeAll();
+        browser = null;
+        session = await launchChromeTab('#/missions?section=medicine-requests');
+        browser = session;
+        cdp = session.client;
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('Operator sign-in required')`);
+        await cdp.eval(`
+            location.hash = '#/settings';
+        `);
+        await delay(100);
+        await cdp.eval(`
+            document.getElementById('set-refresh-ms').value = '400';
+            document.getElementById('settings-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        `);
+        await delay(100);
+        await cdp.eval(`
+            document.getElementById('set-operator-token').value = '${TEST_OPERATOR_TOKEN}';
+            document.getElementById('btn-operator-login').click();
+        `);
+        await waitForEval(cdp, `document.getElementById('hdr-operator-auth-text').textContent.trim() === 'Operator Signed In'`);
+        await cdp.eval(`location.hash = '#/missions?section=medicine-requests';`);
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT2.requestId}')`);
+
+        // Confirm TEST 3 state (ESP32 never connected in this session, yet requests load cleanly)
+        assert.ok(await cdp.eval(`document.getElementById('hdr-conn-text').textContent.includes('disconnected')`));
+        const reqT3 = await submitPatientRequest(tok2, {
+            medicineName: 'Test3InsulinPack',
+            medicineForm: 'injection',
+            quantity: 3,
+            quantityUnit: 'units',
+            deliveryAddress: '33 Bridge Offline Lane',
+            locality: 'MP Nagar',
+            pinCode: '462011'
+        });
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT3.requestId}')`);
+        console.log('[PASS] TEST 3: With ESP32 bridge never connected, patient requests still persist & appear');
+
+        // TEST 4: Block Socket.IO realtime transport -> REST fallback polling retrieves new request automatically
+        await cdp.send('Network.enable');
+        await cdp.send('Network.setBlockedURLs', { urls: ['*/socket.io/*'] });
+        for (const s of app.dashboardSocket.io.sockets.sockets.values()) {
+            s.disconnect(true);
+        }
+        await waitForEval(cdp, `!document.getElementById('set-conn-text') || true`);
+        await delay(250);
+        const reqT4 = await submitPatientRequest(tok2, {
+            medicineName: 'Test4Azithromycin',
+            medicineForm: 'syrup',
+            quantity: 1,
+            quantityUnit: 'bottles',
+            deliveryAddress: '44 NoSocket Way',
+            locality: 'Kolar Road',
+            pinCode: '462042'
+        });
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT4.requestId}')`, 10000);
+        await cdp.send('Network.setBlockedURLs', { urls: [] });
+        console.log('[PASS] TEST 4: With Socket.IO disconnected, dashboard fallback REST polling discovers & renders new request');
+
+        // TEST 5: Dashboard completely closed while patient submits -> reopened dashboard shows saved request via initial REST load
+        await browser.closeAll();
+        browser = null;
+        const reqT5 = await submitPatientRequest(tok1, {
+            medicineName: 'Test5Salbutamol',
+            medicineForm: 'other',
+            quantity: 1,
+            quantityUnit: 'packs',
+            deliveryAddress: '55 Closed Browser Blvd',
+            locality: 'Shahpura',
+            pinCode: '462039'
+        });
+        session = await launchChromeTab('#/settings');
+        browser = session;
+        cdp = session.client;
+        await cdp.eval(`
+            document.getElementById('set-operator-token').value = '${TEST_OPERATOR_TOKEN}';
+            document.getElementById('btn-operator-login').click();
+        `);
+        await waitForEval(cdp, `document.getElementById('hdr-operator-auth-text').textContent.trim() === 'Operator Signed In'`);
+        await cdp.eval(`location.hash = '#/missions?section=medicine-requests';`);
+        await waitForEval(cdp, `document.getElementById('medreq-table-body').innerText.includes('${reqT5.requestId}')`);
+        console.log('[PASS] TEST 5: Request submitted while dashboard was closed appears cleanly upon reopen & REST load');
+
+        // TEST 6: Unassigned request remains visible through review/acceptance without drone assigned
+        await cdp.eval(`document.querySelector('[data-medreq-view="${reqT5.requestId}"]').click();`);
+        await waitForEval(cdp, `document.getElementById('medreq-det-id').textContent === '${reqT5.requestId}'`);
+        await cdp.eval(`document.querySelector('[data-medreq-action="under_review"]').click();`);
+        await waitForEval(cdp, `document.getElementById('medreq-det-status-badge').textContent === 'Under Review'`);
+        await cdp.eval(`document.querySelector('[data-medreq-action="approved"]').click();`);
+        await waitForEval(cdp, `document.getElementById('medreq-det-status-badge').textContent === 'Approved'`);
+        assert.ok(await cdp.eval(`document.getElementById('medreq-table-body').innerText.includes('${reqT5.requestId}')`));
+        assert.ok(await cdp.eval(`document.getElementById('medreq-table-body').innerText.includes('Waiting for drone assignment')`));
+        console.log('[PASS] TEST 6: Unassigned request stays visible with Waiting for drone assignment across transitions');
+
+        // TEST 7: Multiple patients' requests displayed separately without mixing patient data & sort control works
+        const tableSnapshot = await cdp.eval(`document.getElementById('medreq-table-body').innerText`);
+        assert.ok(tableSnapshot.includes('Ananya Sen') && tableSnapshot.includes('Test5Salbutamol'));
+        assert.ok(tableSnapshot.includes('Rohan Verma') && tableSnapshot.includes('Test4Azithromycin'));
+        assert.strictEqual(await cdp.eval(`document.getElementById('medreq-stat-total').textContent`), '5');
+
+        await cdp.eval(`
+            const sortEl = document.getElementById('medreq-filter-sort');
+            sortEl.value = 'oldest';
+            sortEl.dispatchEvent(new Event('change', { bubbles: true }));
+        `);
+        await waitForEval(cdp, `document.querySelector('#medreq-table-body tr').innerText.includes('${reqT1.requestId}')`);
+
+        // Patient 1 cannot read Patient 2's request
+        const crossPatRes = await fetch(`${apiBase}/api/patient/medicine-requests/${reqT3.requestId}`, {
+            headers: { Authorization: `Bearer ${tok1}` }
+        });
+        assert.strictEqual(crossPatRes.status, 404);
+        const pat1ListJson = await (await fetch(`${apiBase}/api/patient/medicine-requests`, {
+            headers: { Authorization: `Bearer ${tok1}` }
+        })).json();
+        assert.ok(pat1ListJson.requests.every((r) => !['Test3InsulinPack', 'Test4Azithromycin'].includes(r.medicineName)));
+        console.log('[PASS] TEST 7: Multi-patient dashboard visibility, sorting & cross-patient privacy isolation verified');
+        console.log('\n[ALL 7 HARDWARE-INDEPENDENT MEDICINE REQUEST SCENARIOS PASSED]');
+    } finally {
+        if (espWs && espWs.readyState === WebSocket.OPEN) espWs.close();
+        if (browser) await browser.closeAll();
+        await app.stop();
+        await mongo.stop();
+        staticServer.close();
+        fs.rmSync(profDir, { recursive: true, force: true });
+    }
+}

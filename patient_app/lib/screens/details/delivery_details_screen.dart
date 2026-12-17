@@ -227,7 +227,9 @@ class _DeliveryDetailsScreenState extends ConsumerState<DeliveryDetailsScreen> {
                   if (delivery.isActive) ...<Widget>[
                     const SizedBox(height: 16),
                     FilledButton.icon(
-                      onPressed: () => context.push(AppRoutes.tracking),
+                      onPressed: () => context.go(
+                        '${AppRoutes.tracking}?deliveryId=${Uri.encodeComponent(delivery.deliveryId)}',
+                      ),
                       icon: const Icon(Icons.map_outlined, size: 20),
                       label: const Text('Track on Live Map'),
                     ),

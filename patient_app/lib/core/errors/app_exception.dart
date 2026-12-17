@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 class AppException implements Exception {
   const AppException({
@@ -19,12 +20,38 @@ class AppException implements Exception {
   String toString() => 'AppException($code, status=$statusCode): $message';
 
   factory AppException.fromDioException(DioException err) {
+    final req = err.requestOptions;
+    final uri = req.uri;
+    final statusCode = err.response?.statusCode;
+    final data = err.response?.data;
+    String? serverCode;
+    String? serverMessage;
+    if (data is Map) {
+      final rawCode = data['code'];
+      if (rawCode is String && rawCode.trim().isNotEmpty) {
+        serverCode = rawCode.trim();
+      }
+      final rawMsg = data['error'] ?? data['message'];
+      if (rawMsg is String && rawMsg.trim().isNotEmpty) {
+        serverMessage = rawMsg.trim();
+      }
+    }
+
+    if (kDebugMode) {
+      debugPrint(
+        '[MedicopterApi] ${req.method} ${req.path} (host=${uri.host}) '
+        'failed: dioType=${err.type.name} status=${statusCode ?? "none"} '
+        'code=${serverCode ?? "none"}',
+      );
+    }
+
     if (err.type == DioExceptionType.connectionTimeout ||
         err.type == DioExceptionType.sendTimeout ||
         err.type == DioExceptionType.receiveTimeout) {
       return const AppException(
         code: 'NETWORK_TIMEOUT',
-        message: 'MEDICOPTER server is taking longer than usual to respond. Please check your internet connection and retry.',
+        message:
+            'The request timed out while contacting the MEDICOPTER server. Please check your internet connection and try again.',
         isTransientNetwork: true,
       );
     }
@@ -48,24 +75,10 @@ class AppException implements Exception {
     if (err.type == DioExceptionType.connectionError) {
       return const AppException(
         code: 'NETWORK_UNAVAILABLE',
-        message: 'Unable to reach the MEDICOPTER server. Check mobile data or Wi-Fi and try again.',
+        message:
+            'Unable to connect to the MEDICOPTER server. Check mobile data or Wi-Fi and try again.',
         isTransientNetwork: true,
       );
-    }
-
-    final statusCode = err.response?.statusCode;
-    final data = err.response?.data;
-    String? serverCode;
-    String? serverMessage;
-    if (data is Map) {
-      final rawCode = data['code'];
-      if (rawCode is String && rawCode.trim().isNotEmpty) {
-        serverCode = rawCode.trim();
-      }
-      final rawMsg = data['error'] ?? data['message'];
-      if (rawMsg is String && rawMsg.trim().isNotEmpty) {
-        serverMessage = rawMsg.trim();
-      }
     }
 
     return AppException.fromServerCode(
@@ -112,13 +125,19 @@ class AppException implements Exception {
           message:
               serverMessage ?? 'Password must be at least 8 characters long.',
         );
+      case 'PASSWORD_TOO_LONG':
+        return AppException(
+          code: code,
+          statusCode: statusCode ?? 400,
+          message: serverMessage ?? 'Password must not exceed 128 characters.',
+        );
       case 'EMAIL_ALREADY_EXISTS':
         return AppException(
           code: code,
           statusCode: statusCode ?? 409,
           message:
               serverMessage ??
-              'An account with this email already exists. Sign in instead.',
+              'An account with this email is already registered. Please sign in instead.',
         );
       case 'INVALID_CREDENTIALS':
         return AppException(
@@ -230,7 +249,8 @@ class AppException implements Exception {
           code: code,
           statusCode: statusCode ?? 503,
           isTransientNetwork: true,
-          message: 'Patient sign-in is temporarily unavailable on the server. Please try again later.',
+          message:
+              'Patient account service is temporarily unavailable on the server. Please try again later.',
         );
       case 'DB_UNAVAILABLE':
         return AppException(
@@ -248,15 +268,22 @@ class AppException implements Exception {
               'Too many requests. Please wait a moment before trying again.',
         );
       default:
-        final transient = statusCode == null || statusCode >= 500;
+        final isServiceUnavailable =
+            statusCode == 502 || statusCode == 503 || statusCode == 504;
+        final isServerError = statusCode == null || statusCode >= 500;
+        final isValidationError = statusCode == 400 || statusCode == 422;
         return AppException(
           code: code,
           statusCode: statusCode,
-          isTransientNetwork: transient,
+          isTransientNetwork: isServerError,
           message:
               serverMessage ??
-              (transient
-                  ? 'MEDICOPTER service is temporarily unavailable. Please retry shortly.'
+              (isServiceUnavailable
+                  ? 'MEDICOPTER server is temporarily unavailable. Please retry shortly.'
+                  : isServerError
+                  ? 'An unexpected server error occurred. Please try again later.'
+                  : isValidationError
+                  ? 'Please check your entered information and try again.'
                   : 'Unable to complete your request. Please try again.'),
         );
     }

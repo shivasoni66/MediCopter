@@ -23,6 +23,9 @@ function createOperatorMedicineRequestController({ medicineRequestService }) {
             const dateTo = typeof req.query.dateTo === 'string' && req.query.dateTo.trim()
                 ? req.query.dateTo.trim()
                 : undefined;
+            const sort = typeof req.query.sort === 'string' && req.query.sort.trim()
+                ? req.query.sort.trim().toLowerCase()
+                : undefined;
 
             const page = req.query.page !== undefined ? Number(req.query.page) : 1;
             const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
@@ -63,6 +66,7 @@ function createOperatorMedicineRequestController({ medicineRequestService }) {
                 search,
                 dateFrom,
                 dateTo,
+                sort,
                 page,
                 limit
             });

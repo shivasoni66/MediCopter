@@ -30,11 +30,25 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
-      - key: FIREBASE_PROJECT_ID
+      - key: PATIENT_JWT_SECRET
         sync: false
-      - key: FIREBASE_CLIENT_EMAIL
+      - key: PATIENT_JWT_REFRESH_SECRET
         sync: false
-      - key: FIREBASE_PRIVATE_KEY
+      - key: PATIENT_JWT_ISSUER
+        value: medicopter-backend
+      - key: PATIENT_JWT_AUDIENCE
+        value: medicopter-patient-app
+      - key: PATIENT_ACCESS_TOKEN_TTL_SEC
+        value: 900
+      - key: PATIENT_REFRESH_TOKEN_TTL_SEC
+        value: 2592000
+      - key: BCRYPT_ROUNDS
+        value: 10
+      - key: EMAIL_PROVIDER
+        value: disabled
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_API_KEY
         sync: false
       - key: CAMERA_TOKEN
         sync: false

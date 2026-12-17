@@ -88,6 +88,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ],
         ),
         actions: <Widget>[
+          IconButton(
+            key: const Key('home-notifications-button'),
+            tooltip: 'Updates & Notifications',
+            onPressed: () => context.push(AppRoutes.notifications),
+            icon: unreadCount > 0
+                ? Badge(
+                    isLabelVisible: true,
+                    label: Text('$unreadCount'),
+                    child: const Icon(Icons.notifications_outlined),
+                  )
+                : const Icon(Icons.notifications_outlined),
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: _RealtimeChip(
@@ -177,7 +189,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
                     backgroundColor: AppColors.medicalRedSoft,
                     side: const BorderSide(color: AppColors.medicalRedBorder),
-                    onPressed: () => context.go(AppRoutes.notifications),
+                    onPressed: () => context.push(AppRoutes.notifications),
                   ),
               ],
             ),
@@ -220,7 +232,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               const SizedBox(height: 12),
               DeliverySummaryCard(
                 delivery: activeDelivery,
-                onTrackPressed: () => context.push(AppRoutes.tracking),
+                onTrackPressed: () => context.go(AppRoutes.tracking),
                 onDetailsPressed: () => context.push(
                   AppRoutes.deliveryDetails(activeDelivery.deliveryId),
                 ),
@@ -241,7 +253,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   TextButton(
-                    onPressed: () => context.push(AppRoutes.myRequests),
+                    onPressed: () => context.go(AppRoutes.myRequests),
                     child: const Text('View All'),
                   ),
                   TextButton.icon(
@@ -309,7 +321,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               trailing: recentHistory.isEmpty
                   ? null
                   : TextButton(
-                      onPressed: () => context.go(AppRoutes.history),
+                      onPressed: () => context.push(AppRoutes.history),
                       child: const Text('See All'),
                     ),
             ),

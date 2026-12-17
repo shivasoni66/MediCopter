@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/patient_api_service.dart';
@@ -276,11 +277,14 @@ class AuthNotifier extends Notifier<AuthState> {
         isBusy: false,
       );
       return false;
-    } catch (_) {
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AuthNotifier] loginWithEmail unexpected error (${e.runtimeType})');
+      }
       if (generation != _sessionGeneration) return false;
       state = state.copyWith(
         status: AuthStatus.unauthenticated,
-        errorMessage: 'Unable to sign in right now. Please try again.',
+        errorMessage: 'An unexpected error occurred while signing in. Please try again.',
         isBusy: false,
       );
       return false;
@@ -370,11 +374,14 @@ class AuthNotifier extends Notifier<AuthState> {
         isBusy: false,
       );
       return false;
-    } catch (_) {
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AuthNotifier] registerWithEmail unexpected error (${e.runtimeType})');
+      }
       if (generation != _sessionGeneration) return false;
       state = state.copyWith(
         status: AuthStatus.unauthenticated,
-        errorMessage: 'Unable to create your account right now. Please try again.',
+        errorMessage: 'An unexpected error occurred while creating your account. Please try again.',
         isBusy: false,
       );
       return false;
